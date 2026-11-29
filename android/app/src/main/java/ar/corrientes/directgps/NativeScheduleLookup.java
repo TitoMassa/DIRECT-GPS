@@ -85,7 +85,7 @@ public final class NativeScheduleLookup {
         return sec < SERVICE_DAY_CUTOFF_SEC ? (sec + 86400) : sec;
     }
 
-    private static int parseHHMMToServiceSec(@Nullable String raw) {
+    public static int parseHHMMToServiceSec(@Nullable String raw) {
         if (raw == null) return -1;
         String s = raw.trim();
         int pipe = s.indexOf('|');

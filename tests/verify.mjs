@@ -1918,11 +1918,136 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     );
   }
 
+  // 10l) v3.2.0 Invincible Real-Time Android Notifications for Favorite Cars & Drivers + 3x3 Settings
+  {
+    const indexHtmlSrc = await fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8');
+    for (const reqAttr of [
+      'data-fav-pos-mode="last_stop"',
+      'data-fav-pos-mode="street"',
+      'data-fav-pos-mode="street_intersection"',
+      'data-fav-progress-mode="half_lap"',
+      'data-fav-progress-mode="full_lap"',
+      'data-fav-progress-mode="full_shift"',
+      'id="fav-live-notif-modal"',
+      'id="btn-fav-live-enable"',
+      'id="btn-profile-live-notif"'
+    ]) {
+      assert.ok(indexHtmlSrc.includes(reqAttr), `docs/index.html must include ${reqAttr}`);
+    }
+
+    const nativeJsSrc = await fs.readFile(path.join(ROOT, 'docs', 'js', 'native.js'), 'utf8');
+    for (const fnName of [
+      'export async function upsertNativeFavWatch',
+      'export async function removeNativeFavWatch',
+      'export async function getNativeFavWatches',
+      'export function onNativeFavWatchesChanged'
+    ]) {
+      assert.ok(nativeJsSrc.includes(fnName), `docs/js/native.js must export ${fnName}`);
+    }
+
+    const uiExtrasSrc320 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'ui-extras.js'), 'utf8');
+    for (const token of [
+      'VALID_FAV_POS_MODES',
+      'VALID_FAV_PROGRESS_MODES',
+      'setEntityFavoriteLiveNotif',
+      'openFavLiveNotifPrompt',
+      'favPosMode',
+      'favProgressMode',
+      'onNativeFavWatchesChanged'
+    ]) {
+      assert.ok(uiExtrasSrc320.includes(token), `docs/js/ui-extras.js must include ${token}`);
+    }
+
+    const favLayoutXml = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'res', 'layout', 'notif_fav_expanded.xml'),
+      'utf8'
+    );
+    for (const viewId of [
+      'notif_title',
+      'notif_desvio_pill',
+      'notif_subtitle',
+      'notif_progress_track',
+      'notif_line_badge',
+      'notif_fav_car',
+      'notif_fav_turno',
+      'notif_fav_driver',
+      'notif_fav_pos'
+    ]) {
+      assert.ok(favLayoutXml.includes(`@+id/${viewId}`), `notif_fav_expanded.xml must define @+id/${viewId}`);
+    }
+
+    const posFmtJava = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'NativePositionFormatter.java'),
+      'utf8'
+    );
+    for (const token of ['MODE_LAST_STOP', 'MODE_STREET', 'MODE_STREET_INTERSECTION', 'Geocoder', 'cleanPureLabel']) {
+      assert.ok(posFmtJava.includes(token), `NativePositionFormatter.java must include ${token}`);
+    }
+
+    const tripSvcJava = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'),
+      'utf8'
+    );
+    for (const token of [
+      'KEY_FAV_WATCHES_JSON',
+      'ACTION_UPSERT_FAV_WATCH',
+      'ACTION_REMOVE_FAV_WATCH',
+      'FAV_PROG_HALF_LAP',
+      'FAV_PROG_FULL_LAP',
+      'FAV_PROG_FULL_SHIFT',
+      'computeFavProgress01',
+      'pollFavEntitiesOnce',
+      'buildFavEntityNotification',
+      'R.layout.notif_fav_expanded',
+      'broadcastFavWatches'
+    ]) {
+      assert.ok(tripSvcJava.includes(token), `DirectGpsTripService.java must include ${token}`);
+    }
+    // Zero redundant prefixes rule: never prepend "Últ. parada:" or "Calle:" in favorite notification strings
+    const favBuilderIdx = tripSvcJava.indexOf('private Notification buildFavEntityNotification(');
+    assert.ok(favBuilderIdx > 0, 'buildFavEntityNotification method must exist');
+    const favBuilderBody = tripSvcJava
+      .slice(favBuilderIdx, favBuilderIdx + 6000)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    assert.equal(
+      /["'][^"']*(?:Últ\.\s*parada:|Ult\.\s*parada:|Calle:|Chofer:|Bandera:)[^"']*["']/i.test(favBuilderBody),
+      false,
+      'buildFavEntityNotification must NEVER emit redundant prefixes like "Últ. parada:", "Calle:", "Chofer:", or "Bandera:"'
+    );
+
+    const pluginJava = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsNativePlugin.java'),
+      'utf8'
+    );
+    for (const method of ['upsertFavWatch', 'removeFavWatch', 'clearFavWatches', 'getFavWatches', 'favWatchesChanged']) {
+      assert.ok(pluginJava.includes(method), `DirectGpsNativePlugin.java must expose ${method}`);
+    }
+
+    const routeCalcJava = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'RouteDistanceCalculator.java'),
+      'utf8'
+    );
+    assert.ok(routeCalcJava.includes('projectUnitOnRoute'), 'RouteDistanceCalculator.java must define projectUnitOnRoute');
+  }
+
   const appJsSrc = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
-  assert.ok(appJsSrc.includes("version: 'v3.1.9'") && appJsSrc.includes('hydrateOfflineBundleMemory()') && appJsSrc.includes('applyTerminalCoords') && appJsSrc.includes('buildCitySimCorrectionGlide') && appJsSrc.includes('hasOfficialSoapEta') && appJsSrc.includes('STORAGE_ARMED_ALERTS_KEY') && appJsSrc.includes('checkAndPromptMissingPermissions'), 'app.js must include v3.1.9 changelog, startup bundle hydration, terminal snap helpers, smooth GPS recovery glide, hasOfficialSoapEta, persistent alerts, and startup permissions');
+  assert.ok(
+    appJsSrc.includes("version: 'v3.2.0'") &&
+      appJsSrc.includes('resolveFavEntityLiveEnrichment') &&
+      appJsSrc.includes('btn-fav-ent-live') &&
+      appJsSrc.includes("link.action === 'locate_fav'") &&
+      appJsSrc.includes('hydrateOfflineBundleMemory()') &&
+      appJsSrc.includes('applyTerminalCoords') &&
+      appJsSrc.includes('buildCitySimCorrectionGlide') &&
+      appJsSrc.includes('hasOfficialSoapEta') &&
+      appJsSrc.includes('STORAGE_ARMED_ALERTS_KEY') &&
+      appJsSrc.includes('checkAndPromptMissingPermissions'),
+    'app.js must include v3.2.0 fav live notification enrichment/toggles/deep-link plus all prior v3.1.x guarantees'
+  );
   assert.equal(/function pauseRealtime\(\)[\s\S]{0,400}state\.isAppPaused\s*=\s*true/.test(appJsSrc), false, 'pauseRealtime must NOT suspend the app on minimize');
 
-  console.log('  ✓ Verified v3.1.9 Complete 7-Day History Hydration & Last-Position Profile, v3.1.8 Next-Bandera-Fills-Gap 0m Connected Polylines, Terminal Snap, 3-min/5-min Schedule Rules & Smooth GPS Recovery');
+  console.log('  ✓ Verified v3.2.0 Invincible Favorite Car/Driver Live Android Notifications + 3x3 Settings, v3.1.9 7-Day History Hydration, v3.1.8 Connected Polylines & Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');

@@ -54,10 +54,14 @@ public class MainActivity extends BridgeActivity {
         String stopId = intent.getStringExtra("dgps_stop_id");
         String tab = intent.getStringExtra("dgps_tab");
         String action = intent.getStringExtra("dgps_action");
+        String favType = intent.getStringExtra("dgps_fav_type");
+        String favId = intent.getStringExtra("dgps_fav_id");
+        int codLinea = intent.getIntExtra("dgps_cod_linea", 0);
         if ((stopId != null && !stopId.isEmpty())
             || (tab != null && !tab.isEmpty())
-            || (action != null && !action.isEmpty())) {
-            DirectGpsNativePlugin.dispatchDeepLink(stopId, tab, action);
+            || (action != null && !action.isEmpty())
+            || (favId != null && !favId.isEmpty())) {
+            DirectGpsNativePlugin.dispatchDeepLink(stopId, tab, action, favType, favId, codLinea);
         }
     }
 

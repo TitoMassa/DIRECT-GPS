@@ -63,6 +63,37 @@ public final class RouteDistanceCalculator {
         }
     }
 
+    public static final class UnitRouteProjection {
+        public final int branchIndex;
+        public final int totalBranches;
+        public final String bandera;
+        public final double along;
+        public final double totalLen;
+        public final double distToLine;
+        public final String lastPassedStopId;
+        public final String lastPassedStopName;
+
+        UnitRouteProjection(
+            int branchIndex,
+            int totalBranches,
+            String bandera,
+            double along,
+            double totalLen,
+            double distToLine,
+            String lastPassedStopId,
+            String lastPassedStopName
+        ) {
+            this.branchIndex = branchIndex;
+            this.totalBranches = totalBranches;
+            this.bandera = bandera;
+            this.along = along;
+            this.totalLen = totalLen;
+            this.distToLine = distToLine;
+            this.lastPassedStopId = lastPassedStopId;
+            this.lastPassedStopName = lastPassedStopName;
+        }
+    }
+
     private static final class RouteBranch {
         final String bandera;
         final double[] lats;
@@ -297,6 +328,107 @@ public final class RouteDistanceCalculator {
         }
         if (chosen == null) chosen = branches.get(0);
         return new ArrayList<>(chosen.orderedStops);
+    }
+
+    private static String normalizeBanderaKey(@Nullable String raw) {
+        if (raw == null) return "";
+        return raw.toUpperCase(Locale.ROOT)
+            .replace('Á', 'A').replace('É', 'E').replace('Í', 'I')
+            .replace('Ó', 'O').replace('Ú', 'U').replace('Ñ', 'N')
+            .replaceAll("[^A-Z0-9]+", " ")
+            .trim();
+    }
+
+    /**
+     * Proyecta la última coordenada GPS de un colectivo sobre su ramal activo (100 % offline)
+     * para calcular el avance sobre el trazado (media vuelta / vuelta entera / turno entero)
+     * y resolver la última parada superada a lo largo del recorrido.
+     */
+    @Nullable
+    public static UnitRouteProjection projectUnitOnRoute(
+        Context ctx,
+        int codLinea,
+        @Nullable String lineName,
+        @Nullable String banderaHint,
+        double busLat,
+        double busLng
+    ) {
+        if (!Double.isFinite(busLat) || !Double.isFinite(busLng) || (busLat == 0 && busLng == 0)) {
+            return null;
+        }
+        int resolvedCod = resolveCodLinea(ctx, codLinea, lineName);
+        List<RouteBranch> branches = loadBranches(ctx, resolvedCod);
+        if (branches == null || branches.isEmpty()) return null;
+
+        String normHint = normalizeBanderaKey(banderaHint);
+        int chosenIdx = -1;
+        Projection chosenProj = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+
+        for (int i = 0; i < branches.size(); i++) {
+            RouteBranch b = branches.get(i);
+            Projection pr = projectOnBranch(b, busLat, busLng);
+            double score = pr.distToLine;
+            if (!normHint.isEmpty()) {
+                String nb = normalizeBanderaKey(b.bandera);
+                if (!nb.isEmpty() && (nb.equals(normHint) || nb.contains(normHint) || normHint.contains(nb))) {
+                    // Preferir fuertemente la bandera reportada por el GPS siempre que el bus no esté lejos
+                    score = Math.max(0.0, score - 220.0);
+                } else {
+                    score += 180.0;
+                }
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                chosenIdx = i;
+                chosenProj = pr;
+            }
+        }
+
+        if (chosenIdx < 0 || chosenProj == null) return null;
+        RouteBranch chosen = branches.get(chosenIdx);
+
+        String lastStopId = "";
+        String lastStopName = "";
+        String fallbackStopId = "";
+        String fallbackStopName = "";
+        for (StopItem st : chosen.orderedStops) {
+            if (st.along <= chosenProj.along + 45.0) {
+                fallbackStopId = st.id;
+                fallbackStopName = st.nombre;
+                if (!NativePositionFormatter.isGenericStopCode(st.nombre)) {
+                    lastStopId = st.id;
+                    lastStopName = st.nombre;
+                }
+            } else {
+                break;
+            }
+        }
+        if (lastStopName.isEmpty() && !fallbackStopName.isEmpty()) {
+            lastStopId = fallbackStopId;
+            lastStopName = fallbackStopName;
+        }
+        if (lastStopName.isEmpty() && !chosen.orderedStops.isEmpty()) {
+            // Al inicio del recorrido (antes de la primera parada), tomar la primera parada con nombre
+            for (StopItem st : chosen.orderedStops) {
+                if (!NativePositionFormatter.isGenericStopCode(st.nombre)) {
+                    lastStopId = st.id;
+                    lastStopName = st.nombre;
+                    break;
+                }
+            }
+        }
+
+        return new UnitRouteProjection(
+            chosenIdx,
+            branches.size(),
+            chosen.bandera,
+            chosenProj.along,
+            chosen.totalLen,
+            chosenProj.distToLine,
+            lastStopId,
+            lastStopName
+        );
     }
 
     /**

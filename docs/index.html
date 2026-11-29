@@ -649,6 +649,23 @@
             </div>
             <input id="chk-tts-dnd" type="checkbox" class="settings-checkbox" checked aria-label="Permitir avisos hablados incluso en modo No molestar o vibración" />
           </div>
+          <div class="settings-section-label">Notificación en vivo de favoritos (Chofer / Coche)</div>
+          <p class="modal-sub" style="margin:-2px 0 8px">
+            Seguimiento en tiempo real en la barra de Android con línea, chofer, coche, servicio, turno, vuelta, bandera y desvío horario.
+          </p>
+          <div class="settings-section-label" style="margin-top:6px">Posición actual mostrada</div>
+          <div class="settings-seg-row" role="group" aria-label="Posición actual en notificación de favoritos">
+            <button type="button" class="seg-btn seg-btn-xs" data-fav-pos-mode="last_stop" aria-pressed="false">Última parada</button>
+            <button type="button" class="seg-btn seg-btn-xs" data-fav-pos-mode="street" aria-pressed="false">Solo calle</button>
+            <button type="button" class="seg-btn seg-btn-xs active" data-fav-pos-mode="street_intersection" aria-pressed="true">Calle e intersección</button>
+          </div>
+          <div class="settings-section-label" style="margin-top:8px">Avance de la barra del bus</div>
+          <div class="settings-seg-row" role="group" aria-label="Modo de avance de la barra del bus en favoritos">
+            <button type="button" class="seg-btn seg-btn-xs active" data-fav-progress-mode="half_lap" aria-pressed="true">Media vuelta</button>
+            <button type="button" class="seg-btn seg-btn-xs" data-fav-progress-mode="full_lap" aria-pressed="false">Vuelta entera</button>
+            <button type="button" class="seg-btn seg-btn-xs" data-fav-progress-mode="full_shift" aria-pressed="false">Turno entero</button>
+          </div>
+
           <div class="settings-seg-row">
             <button type="button" id="btn-enable-android-notifs" class="secondary-action-btn seg-btn-xs">🔔 Activar notificaciones Android</button>
             <button type="button" id="btn-test-tts" class="secondary-action-btn seg-btn-xs">🔊 Probar timbre y voz</button>
@@ -659,7 +676,7 @@
           <div class="settings-section-label">Versión de la aplicación</div>
           <div class="settings-toggle-row update-settings-row">
             <div>
-              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.1.9</span></strong>
+              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.0</span></strong>
               <p class="modal-sub">Se busca una versión nueva al abrir la app y cada 4 horas</p>
             </div>
             <button type="button" id="btn-check-updates" class="secondary-action-btn seg-btn-xs">🔄 Buscar actualizaciones</button>
@@ -753,11 +770,32 @@
             <p id="profile-modal-sub" class="modal-sub">Historial cruzado en todas las líneas</p>
           </div>
           <div class="profile-head-actions">
+            <button type="button" id="btn-profile-live-notif" class="seg-btn seg-btn-xs" title="Recibir notificación en tiempo real en Android">🔔 En vivo</button>
             <button type="button" id="btn-profile-fav" class="seg-btn seg-btn-xs">☆ Seguir</button>
             <button type="button" id="btn-profile-close" class="mini-close-btn" aria-label="Cerrar ficha histórica">✕</button>
           </div>
         </div>
         <div id="profile-modal-body" class="fleet-roster-body"></div>
+      </div>
+    </div>
+
+    <!-- Prompt Modal: Live Android Notification when adding a Favorite Car / Driver -->
+    <div id="fav-live-notif-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fav-live-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div>
+            <h2 id="fav-live-modal-title">★ Guardado en Favoritos</h2>
+            <p id="fav-live-modal-sub" class="modal-sub">Seguimiento en tiempo real</p>
+          </div>
+          <button type="button" id="btn-fav-live-close" class="mini-close-btn" aria-label="Cerrar ventana">✕</button>
+        </div>
+        <p class="modal-sub" style="margin:2px 0 12px;line-height:1.45">
+          ¿Querés recibir una notificación en tiempo real de Android con su línea, chofer, coche, servicio, turno, vuelta, bandera, desvío y ubicación actual?
+        </p>
+        <div class="modal-actions" style="flex-direction:column;gap:8px">
+          <button type="button" id="btn-fav-live-enable" class="primary-action-btn" style="width:100%">🔔 Activar notificación en vivo</button>
+          <button type="button" id="btn-fav-live-skip" class="secondary-action-btn" style="width:100%">Solo guardar en Favoritos</button>
+        </div>
       </div>
     </div>
 

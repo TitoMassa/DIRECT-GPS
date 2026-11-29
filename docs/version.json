@@ -1,10 +1,11 @@
 {
-  "version": "3.1.9",
-  "versionCode": 319,
-  "releaseDate": "2026-11-28",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.1.9/DIRECT-GPS-v3.1.9-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.1.9",
+  "version": "3.2.0",
+  "versionCode": 320,
+  "releaseDate": "2026-11-29",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.0/DIRECT-GPS-v3.2.0-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.0",
   "notes": [
-    "Corregido el bug del historial de 7 días en todas las líneas: al abrir Ficha 7d o Favoritos ahora hidrata/carga automáticamente el paquete completo de 7 días (sin quedar vacío tras reabrir o actualizar) y muestra choferes, coches, servicios, turnos con horarios/salidas y última posición GPS con botón Ver en mapa global y por día"
+    "Notificaciones en tiempo real de Android (invencibles en 2° plano) para Choferes y Coches Favoritos: muestran línea, chofer, coche, servicio y turno, número de vuelta, bandera actual, desvío horario y ubicación actual sin redundancias",
+    "Ajustes -> Alertas: elegí si la posición muestra última parada, solo calle o calle e intersección (según último GPS), y si la barra del bus avanza por media vuelta, vuelta entera o turno entero"
   ]
 }

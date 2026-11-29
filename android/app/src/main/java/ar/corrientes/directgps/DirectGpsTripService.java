@@ -13,6 +13,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -86,6 +87,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     private static final String TAG = "DirectGpsTripService";
     private static final String PREFS_NAME = "directgps_fg_prefs_v1";
     private static final String KEY_WATCHES_JSON = "watches_json";
+    private static final String KEY_FAV_WATCHES_JSON = "fav_watches_json";
     private static final String KEY_PREFS_JSON = "user_prefs_json";
     private static final String KEY_PRIMARY_JSON = "primary_trip_json";
     private static final String KEY_RINGTONE_URI = "custom_ringtone_uri";
@@ -98,9 +100,14 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     public static final int NOTIF_ID_LIVE_TRIP = 4101;
     public static final int NOTIF_ID_ALERT_BASE = 4200;
     public static final int NOTIF_ID_WATCH_BASE = 4300;
+    public static final int NOTIF_ID_FAV_BASE = 4900;
     private static final String GROUP_LIVE_ARRIVALS = "ar.corrientes.directgps.LIVE_ARRIVALS";
     private static final String PRIMARY_ORDER_KEY = "__PRIMARY__";
     private static final double ORDER_HYSTERESIS_METERS = 120.0;
+
+    public static final String FAV_PROG_HALF_LAP = "half_lap";
+    public static final String FAV_PROG_FULL_LAP = "full_lap";
+    public static final String FAV_PROG_FULL_SHIFT = "full_shift";
 
     public static final String ACTION_START_WAITING = "ar.corrientes.directgps.ACTION_START_WAITING";
     public static final String ACTION_UPDATE_WAITING = "ar.corrientes.directgps.ACTION_UPDATE_WAITING";
@@ -114,6 +121,9 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     public static final String ACTION_UPSERT_WATCH = "ar.corrientes.directgps.ACTION_UPSERT_WATCH";
     public static final String ACTION_REMOVE_WATCH = "ar.corrientes.directgps.ACTION_REMOVE_WATCH";
     public static final String ACTION_CLEAR_WATCHES = "ar.corrientes.directgps.ACTION_CLEAR_WATCHES";
+    public static final String ACTION_UPSERT_FAV_WATCH = "ar.corrientes.directgps.ACTION_UPSERT_FAV_WATCH";
+    public static final String ACTION_REMOVE_FAV_WATCH = "ar.corrientes.directgps.ACTION_REMOVE_FAV_WATCH";
+    public static final String ACTION_CLEAR_FAV_WATCHES = "ar.corrientes.directgps.ACTION_CLEAR_FAV_WATCHES";
     public static final String ACTION_ENSURE_ALIVE = "ar.corrientes.directgps.ACTION_ENSURE_ALIVE";
     public static final String ACTION_RESTORE_WATCHDOG = "ar.corrientes.directgps.ACTION_RESTORE_WATCHDOG";
     public static final String ACTION_HEARTBEAT_POLL = "ar.corrientes.directgps.ACTION_HEARTBEAT_POLL";
@@ -122,6 +132,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
 
     public static final String EXTRA_PAYLOAD = "payload";
     public static final String EXTRA_WATCH_KEY = "watch_key";
+    public static final String EXTRA_FAV_KEY = "fav_key";
 
     private static final Pattern ETA_MIN_PATTERN = Pattern.compile("(\\d+)");
     private static final Pattern GPS_STAMP_PATTERN = Pattern.compile(
@@ -131,6 +142,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     public interface StateListener {
         void onTripStateChanged(JSONObject snapshot);
         void onWatchedAlertsChanged(JSONArray alerts);
+        void onFavWatchesChanged(JSONArray favWatches);
     }
 
     private static volatile StateListener stateListener = null;
@@ -198,11 +210,25 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     }
 
     /**
-     * Indica si existen campanitas o un viaje activo persistido que deba sobrevivir al minimizar/cerrar.
+     * Lee los choferes y coches favoritos con notificación en tiempo real activa desde SharedPreferences.
+     */
+    public static JSONArray loadPersistedFavWatchesArray(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String raw = sp.getString(KEY_FAV_WATCHES_JSON, "[]");
+            return new JSONArray(raw);
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    /**
+     * Indica si existen campanitas, favoritos en vivo o un viaje activo persistido que deba sobrevivir al minimizar/cerrar.
      */
     public static boolean hasPersistedActiveWork(Context ctx) {
         try {
             if (loadPersistedWatchesArray(ctx).length() > 0) return true;
+            if (loadPersistedFavWatchesArray(ctx).length() > 0) return true;
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             JSONObject primary = new JSONObject(sp.getString(KEY_PRIMARY_JSON, "{}"));
             String p = primary.optString("phase", "idle");
@@ -324,6 +350,145 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         }
     }
 
+    private static final class FavEntityWatch {
+        String key;              // "coche::2976" | "chofer::19058"
+        String entityType;       // "coche" | "chofer"
+        String entityId;         // uppercase ID (coche number or legajo/name)
+        String label = "";       // display label fallback
+        String lineName = "";
+        int codLinea = 0;
+        String coche = "";
+        String choferNombre = "";
+        String choferLegajo = "";
+        String bandera = "";
+        String desvioRaw = "";
+        int desvioSec = 0;
+        int serviceNum = 0;
+        int turnoIdx = 0;
+        String turnoStart = "";
+        String turnoEnd = "";
+        double lapNum = 0;
+        double shiftLaps = 0;
+        String shiftLegsJson = "";
+        double lat = 0;
+        double lng = 0;
+        String lastStopId = "";
+        String lastGps = "";
+        long lastGpsMs = 0;
+        boolean enLineaAhora = false;
+        int branchIndex = 0;
+        int totalBranches = 2;
+        double branchAlong = 0;
+        double branchTotalLen = 0;
+        double simBranchAlong = 0;
+        double simSpeedMps = 5.2;
+        long simLastTickMs = 0;
+        boolean isSecondHalfOfLap = false;
+        int curLegIdxInShift = -1;
+        int totalLegsInShift = 0;
+        double progress01 = 0.08;
+        double lastRenderedProgress01 = -1;
+        String lastRenderedSig = "";
+        String posLastStop = "";
+        String posStreet = "";
+        String posStreetIntersection = "";
+        String lastGeocodedGridKey = "";
+        long lastFallbackSearchMs = 0;
+        int notifId;
+
+        JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("key", key);
+                o.put("entityType", entityType);
+                o.put("entityId", entityId);
+                o.put("label", label);
+                o.put("lineName", lineName);
+                o.put("codLinea", codLinea);
+                o.put("coche", coche);
+                o.put("choferNombre", choferNombre);
+                o.put("choferLegajo", choferLegajo);
+                o.put("bandera", bandera);
+                o.put("desvioRaw", desvioRaw);
+                o.put("desvioSec", desvioSec);
+                o.put("serviceNum", serviceNum);
+                o.put("turnoIdx", turnoIdx);
+                o.put("turnoStart", turnoStart);
+                o.put("turnoEnd", turnoEnd);
+                o.put("lapNum", lapNum);
+                o.put("shiftLaps", shiftLaps);
+                o.put("shiftLegsJson", shiftLegsJson);
+                o.put("lat", lat);
+                o.put("lng", lng);
+                o.put("lastStopId", lastStopId);
+                o.put("lastGps", lastGps);
+                o.put("lastGpsMs", lastGpsMs);
+                o.put("enLineaAhora", enLineaAhora);
+                o.put("branchIndex", branchIndex);
+                o.put("totalBranches", totalBranches);
+                o.put("branchAlong", branchAlong);
+                o.put("branchTotalLen", branchTotalLen);
+                o.put("isSecondHalfOfLap", isSecondHalfOfLap);
+                o.put("curLegIdxInShift", curLegIdxInShift);
+                o.put("totalLegsInShift", totalLegsInShift);
+                o.put("progress01", progress01);
+                o.put("posLastStop", posLastStop);
+                o.put("posStreet", posStreet);
+                o.put("posStreetIntersection", posStreetIntersection);
+                o.put("notifId", notifId);
+            } catch (Exception ignored) {}
+            return o;
+        }
+
+        static FavEntityWatch fromJson(JSONObject o) {
+            FavEntityWatch fw = new FavEntityWatch();
+            fw.entityType = "chofer".equalsIgnoreCase(o.optString("entityType", o.optString("type", "coche")))
+                ? "chofer" : "coche";
+            fw.entityId = o.optString("entityId", o.optString("id", "")).trim().toUpperCase(Locale.ROOT);
+            fw.key = o.optString("key", "").trim();
+            if (fw.key.isEmpty() && !fw.entityId.isEmpty()) {
+                fw.key = fw.entityType + "::" + fw.entityId;
+            }
+            fw.label = o.optString("label", fw.entityId).trim();
+            fw.lineName = o.optString("lineName", "").trim();
+            fw.codLinea = o.optInt("codLinea", 0);
+            fw.coche = o.optString("coche", "coche".equals(fw.entityType) ? fw.entityId : "").trim();
+            fw.choferNombre = o.optString("choferNombre", "").trim();
+            fw.choferLegajo = o.optString("choferLegajo", "").trim();
+            fw.bandera = o.optString("bandera", "").trim();
+            fw.desvioRaw = o.optString("desvioRaw", "").trim();
+            fw.desvioSec = o.optInt("desvioSec", NativeScheduleLookup.parseDesvioSec(fw.desvioRaw));
+            fw.serviceNum = o.optInt("serviceNum", 0);
+            fw.turnoIdx = o.optInt("turnoIdx", 0);
+            fw.turnoStart = sanitizeScheduledHHMM(o.optString("turnoStart", ""));
+            fw.turnoEnd = sanitizeScheduledHHMM(o.optString("turnoEnd", ""));
+            fw.lapNum = o.optDouble("lapNum", 0);
+            fw.shiftLaps = o.optDouble("shiftLaps", 0);
+            fw.shiftLegsJson = o.optString("shiftLegsJson", "");
+            fw.lat = o.optDouble("lat", 0);
+            fw.lng = o.optDouble("lng", 0);
+            fw.lastStopId = o.optString("lastStopId", "").trim().toUpperCase(Locale.ROOT);
+            fw.lastGps = o.optString("lastGps", "").trim();
+            fw.lastGpsMs = o.optLong("lastGpsMs", parseGpsTimestampMs(fw.lastGps));
+            fw.enLineaAhora = o.optBoolean("enLineaAhora", false);
+            fw.branchIndex = o.optInt("branchIndex", 0);
+            fw.totalBranches = Math.max(1, o.optInt("totalBranches", 2));
+            fw.branchAlong = o.optDouble("branchAlong", 0);
+            fw.branchTotalLen = o.optDouble("branchTotalLen", 0);
+            fw.simBranchAlong = fw.branchAlong;
+            fw.simLastTickMs = System.currentTimeMillis();
+            fw.isSecondHalfOfLap = o.optBoolean("isSecondHalfOfLap", false);
+            fw.curLegIdxInShift = o.optInt("curLegIdxInShift", -1);
+            fw.totalLegsInShift = o.optInt("totalLegsInShift", 0);
+            fw.progress01 = o.optDouble("progress01", 0.08);
+            fw.posLastStop = o.optString("posLastStop", "").trim();
+            fw.posStreet = o.optString("posStreet", "").trim();
+            fw.posStreetIntersection = o.optString("posStreetIntersection", "").trim();
+            fw.notifId = o.optInt("notifId", NOTIF_ID_FAV_BASE + Math.abs(fw.key.hashCode() % 300));
+            return fw;
+        }
+    }
+
     private NotificationManager notifManager;
     private LocationManager locationManager;
     private AudioManager audioManager;
@@ -356,9 +521,12 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     // ── Persisted Stop Bells (campanitas en vivo que se actualizan en el lugar) ──
     private final Map<String, WatchAlert> watchedAlerts = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
 
+    // ── Persisted Favorite Cars / Drivers Live Notifications (v3.2.0) ─────────
+    private final Map<String, FavEntityWatch> favEntityWatches = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+
     // ── Primary Trip State (selected line tracking / Subir / A Bordo) ─────────
     private String phase = "idle"; // idle | waiting | boarding_armed | onboard
-    private String apiBase = "https://direct-gps-proxy.cristiantmassa.workers.dev";
+    private String apiBase = "https://direct-gps-proxy.tecladotropical.workers.dev";
     private String lineName = "";
     private int codLinea = 0;
     private String coche = "";
@@ -404,6 +572,8 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     private int leadMin = 3;
     private float ttsSpeechRate = 1.02f;
     private boolean ttsSpeakInDnd = true;
+    private String favPosMode = NativePositionFormatter.MODE_STREET_INTERSECTION;
+    private String favProgressMode = FAV_PROG_HALF_LAP;
 
     @Override
     public void onCreate() {
@@ -474,6 +644,8 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 ttsSpeechRate = (float) Math.max(0.75, Math.min(1.35, prefs.optDouble("ttsSpeechRate", 1.02)));
             }
             if (prefs.has("ttsSpeakInDnd")) ttsSpeakInDnd = prefs.optBoolean("ttsSpeakInDnd", true);
+            if (prefs.has("favPosMode")) favPosMode = NativePositionFormatter.normalizeMode(prefs.optString("favPosMode", favPosMode));
+            if (prefs.has("favProgressMode")) favProgressMode = normalizeFavProgressMode(prefs.optString("favProgressMode", favProgressMode));
             String savedBase = prefs.optString("apiBase", "").trim();
             if (!savedBase.isEmpty()) apiBase = savedBase.replaceAll("/+$", "");
 
@@ -486,6 +658,19 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                     WatchAlert w = WatchAlert.fromJson(o);
                     if (!w.key.isEmpty() && !w.stopId.isEmpty() && !w.lineName.isEmpty()) {
                         watchedAlerts.put(w.key, w);
+                    }
+                }
+            }
+
+            JSONArray favArr = new JSONArray(sp.getString(KEY_FAV_WATCHES_JSON, "[]"));
+            synchronized (favEntityWatches) {
+                favEntityWatches.clear();
+                for (int i = 0; i < favArr.length(); i++) {
+                    JSONObject o = favArr.optJSONObject(i);
+                    if (o == null) continue;
+                    FavEntityWatch fw = FavEntityWatch.fromJson(o);
+                    if (!fw.key.isEmpty() && !fw.entityId.isEmpty()) {
+                        favEntityWatches.put(fw.key, fw);
                     }
                 }
             }
@@ -541,12 +726,21 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             prefs.put("leadMin", leadMin);
             prefs.put("ttsSpeechRate", ttsSpeechRate);
             prefs.put("ttsSpeakInDnd", ttsSpeakInDnd);
+            prefs.put("favPosMode", favPosMode);
+            prefs.put("favProgressMode", favProgressMode);
             prefs.put("apiBase", apiBase);
 
             JSONArray arr = new JSONArray();
             synchronized (watchedAlerts) {
                 for (WatchAlert w : watchedAlerts.values()) {
                     arr.put(w.toJson());
+                }
+            }
+
+            JSONArray favArr = new JSONArray();
+            synchronized (favEntityWatches) {
+                for (FavEntityWatch fw : favEntityWatches.values()) {
+                    favArr.put(fw.toJson());
                 }
             }
 
@@ -591,6 +785,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             sp.edit()
                 .putString(KEY_PREFS_JSON, prefs.toString())
                 .putString(KEY_WATCHES_JSON, arr.toString())
+                .putString(KEY_FAV_WATCHES_JSON, favArr.toString())
                 .putString(KEY_PRIMARY_JSON, primary.toString())
                 .apply();
 
@@ -741,7 +936,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     }
 
     private boolean hasAnyActiveWork() {
-        return !"idle".equals(phase) || !watchedAlerts.isEmpty();
+        return !"idle".equals(phase) || !watchedAlerts.isEmpty() || !favEntityWatches.isEmpty();
     }
 
     @Override
@@ -827,12 +1022,13 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         scheduleDozeHeartbeat();
         broadcastSnapshot();
         broadcastWatches();
+        broadcastFavWatches();
     }
 
     @Override
     public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
         if (intent == null) {
-            // Reinicio automático del SO (START_STICKY): reanudar campanitas y/o viaje activo persistidos
+            // Reinicio automático del SO (START_STICKY): reanudar campanitas, favoritos y/o viaje activo persistidos
             if (hasAnyActiveWork()) {
                 resumeActiveWorkNow();
                 return START_STICKY;
@@ -875,6 +1071,14 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             handleRemoveWatch(key);
         } else if (ACTION_CLEAR_WATCHES.equals(action)) {
             handleClearWatches();
+        } else if (ACTION_UPSERT_FAV_WATCH.equals(action)) {
+            handleUpsertFavWatch(payload);
+        } else if (ACTION_REMOVE_FAV_WATCH.equals(action)) {
+            String key = intent.getStringExtra(EXTRA_FAV_KEY);
+            if (key == null || key.isEmpty()) key = payload.optString("key", "");
+            handleRemoveFavWatch(key);
+        } else if (ACTION_CLEAR_FAV_WATCHES.equals(action)) {
+            handleClearFavWatches();
         } else if (ACTION_START_WAITING.equals(action)) {
             handleStartWaiting(payload);
         } else if (ACTION_UPDATE_WAITING.equals(action)) {
@@ -897,6 +1101,15 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             applyPrefs(payload);
             persistState();
             if (hasAnyActiveWork()) {
+                // Recalcular barras de favoritos inmediatamente si cambió favProgressMode o favPosMode
+                long nowMs = System.currentTimeMillis();
+                synchronized (favEntityWatches) {
+                    for (FavEntityWatch fw : favEntityWatches.values()) {
+                        fw.progress01 = computeFavProgress01(fw, favProgressMode, nowMs);
+                        fw.lastRenderedProgress01 = -1;
+                        fw.lastRenderedSig = "";
+                    }
+                }
                 ensureWakeLock();
                 refreshAllNotificationsAndForeground();
                 broadcastSnapshot();
@@ -1016,6 +1229,12 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         }
     }
 
+    private static String normalizeFavProgressMode(@Nullable String raw) {
+        if (FAV_PROG_FULL_LAP.equals(raw)) return FAV_PROG_FULL_LAP;
+        if (FAV_PROG_FULL_SHIFT.equals(raw)) return FAV_PROG_FULL_SHIFT;
+        return FAV_PROG_HALF_LAP;
+    }
+
     private void applyPrefs(JSONObject p) {
         if (p == null) return;
         if (p.has("minuteByMinute")) minuteByMinute = p.optBoolean("minuteByMinute", minuteByMinute);
@@ -1031,8 +1250,340 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             }
         }
         if (p.has("ttsSpeakInDnd")) ttsSpeakInDnd = p.optBoolean("ttsSpeakInDnd", ttsSpeakInDnd);
+        if (p.has("favPosMode")) favPosMode = NativePositionFormatter.normalizeMode(p.optString("favPosMode", favPosMode));
+        if (p.has("favProgressMode")) favProgressMode = normalizeFavProgressMode(p.optString("favProgressMode", favProgressMode));
         String base = p.optString("apiBase", "").trim();
         if (!base.isEmpty()) apiBase = base.replaceAll("/+$", "");
+    }
+
+    // ── Favorite Car / Driver Live Notifications (invencibles en 2° plano · v3.2.0) ──
+    private int allocateFavNotifId(String key) {
+        int base = NOTIF_ID_FAV_BASE + Math.abs(key.hashCode() % 300);
+        while (true) {
+            boolean collision = false;
+            synchronized (favEntityWatches) {
+                for (FavEntityWatch existing : favEntityWatches.values()) {
+                    if (!existing.key.equals(key) && existing.notifId == base) {
+                        collision = true;
+                        break;
+                    }
+                }
+            }
+            if (!collision) return base;
+            base++;
+        }
+    }
+
+    private void handleUpsertFavWatch(JSONObject p) {
+        if (p == null) return;
+        applyPrefs(p);
+
+        String type = "chofer".equalsIgnoreCase(p.optString("entityType", p.optString("type", "coche")))
+            ? "chofer" : "coche";
+        String id = p.optString("entityId", p.optString("id", "")).trim().toUpperCase(Locale.ROOT);
+        if (id.isEmpty()) return;
+        String key = p.optString("key", "").trim();
+        if (key.isEmpty()) key = type + "::" + id;
+
+        FavEntityWatch fw = favEntityWatches.get(key);
+        boolean isNew = (fw == null);
+        if (isNew) {
+            fw = new FavEntityWatch();
+            fw.key = key;
+            fw.entityType = type;
+            fw.entityId = id;
+            fw.notifId = allocateFavNotifId(key);
+            favEntityWatches.put(key, fw);
+        }
+
+        String lbl = p.optString("label", "").trim();
+        if (!lbl.isEmpty()) fw.label = lbl;
+        else if (fw.label.isEmpty()) fw.label = "coche".equals(type) ? ("#" + id) : id;
+
+        String ln = p.optString("lineName", "").trim();
+        if (!ln.isEmpty()) fw.lineName = ln;
+        int cod = p.optInt("codLinea", 0);
+        if (cod > 0) fw.codLinea = cod;
+
+        String c = p.optString("coche", "").trim();
+        if (!c.isEmpty()) fw.coche = c;
+        else if ("coche".equals(type) && fw.coche.isEmpty()) fw.coche = id;
+
+        String drv = p.optString("choferNombre", "").trim();
+        if (!drv.isEmpty()) fw.choferNombre = drv;
+        String leg = p.optString("choferLegajo", "").trim();
+        if (!leg.isEmpty()) fw.choferLegajo = leg;
+
+        String band = p.optString("bandera", "").trim();
+        if (!band.isEmpty()) fw.bandera = band;
+
+        String dRaw = p.optString("desvioRaw", "").trim();
+        if (!dRaw.isEmpty()) {
+            fw.desvioRaw = dRaw;
+            fw.desvioSec = NativeScheduleLookup.parseDesvioSec(dRaw);
+        }
+        if (p.has("desvioSec") && !p.isNull("desvioSec")) {
+            fw.desvioSec = p.optInt("desvioSec", fw.desvioSec);
+        }
+
+        int srv = p.optInt("serviceNum", 0);
+        if (srv > 0) fw.serviceNum = srv;
+        int tIdx = p.optInt("turnoIdx", 0);
+        if (tIdx > 0) fw.turnoIdx = tIdx;
+        String tStart = sanitizeScheduledHHMM(p.optString("turnoStart", ""));
+        if (!tStart.isEmpty()) fw.turnoStart = tStart;
+        String tEnd = sanitizeScheduledHHMM(p.optString("turnoEnd", ""));
+        if (!tEnd.isEmpty()) fw.turnoEnd = tEnd;
+        double lap = p.optDouble("lapNum", 0);
+        if (Double.isFinite(lap) && lap > 0) fw.lapNum = lap;
+        double sLaps = p.optDouble("shiftLaps", 0);
+        if (Double.isFinite(sLaps) && sLaps > 0) fw.shiftLaps = sLaps;
+
+        JSONArray legsArr = p.optJSONArray("shiftLegs");
+        if (legsArr != null && legsArr.length() > 0) {
+            fw.shiftLegsJson = legsArr.toString();
+            fw.totalLegsInShift = legsArr.length();
+        } else {
+            String legsStr = p.optString("shiftLegsJson", "").trim();
+            if (!legsStr.isEmpty()) {
+                fw.shiftLegsJson = legsStr;
+            }
+        }
+        if (p.has("isSecondHalfOfLap")) fw.isSecondHalfOfLap = p.optBoolean("isSecondHalfOfLap", fw.isSecondHalfOfLap);
+        if (p.has("curLegIdxInShift")) fw.curLegIdxInShift = p.optInt("curLegIdxInShift", fw.curLegIdxInShift);
+        if (p.has("totalLegsInShift")) {
+            int tl = p.optInt("totalLegsInShift", 0);
+            if (tl > 0) fw.totalLegsInShift = tl;
+        }
+
+        double la = parseDoubleSafe(p.opt("lat"));
+        double lnCoord = parseDoubleSafe(p.opt("lng"));
+        if (Double.isFinite(la) && Double.isFinite(lnCoord) && (la != 0 || lnCoord != 0)) {
+            fw.lat = la;
+            fw.lng = lnCoord;
+        }
+        String sid = p.optString("lastStopId", "").trim().toUpperCase(Locale.ROOT);
+        if (!sid.isEmpty()) fw.lastStopId = sid;
+        String lgps = p.optString("lastGps", "").trim();
+        if (!lgps.isEmpty()) {
+            fw.lastGps = lgps;
+            long parsedMs = parseGpsTimestampMs(lgps);
+            if (parsedMs > 0) fw.lastGpsMs = parsedMs;
+        }
+        if (p.has("enLineaAhora")) fw.enLineaAhora = p.optBoolean("enLineaAhora", fw.enLineaAhora);
+
+        // Proyección rápida offline sobre el trazado + resolución offline inicial de posición
+        RouteDistanceCalculator.UnitRouteProjection proj = null;
+        if (fw.lat != 0 || fw.lng != 0) {
+            proj = RouteDistanceCalculator.projectUnitOnRoute(this, fw.codLinea, fw.lineName, fw.bandera, fw.lat, fw.lng);
+            if (proj != null) {
+                fw.branchIndex = proj.branchIndex;
+                fw.totalBranches = Math.max(1, proj.totalBranches);
+                fw.branchAlong = proj.along;
+                fw.branchTotalLen = proj.totalLen;
+                fw.simBranchAlong = proj.along;
+                if (fw.bandera.isEmpty() && !proj.bandera.isEmpty()) fw.bandera = proj.bandera;
+            }
+            NativePositionFormatter.ResolvedPositions rp = NativePositionFormatter.resolveAll(
+                this,
+                fw.lastStopId,
+                proj != null ? proj.lastPassedStopName : "",
+                fw.lat,
+                fw.lng,
+                false
+            );
+            if (!rp.lastStop.isEmpty()) fw.posLastStop = rp.lastStop;
+            if (!rp.street.isEmpty() && fw.posStreet.isEmpty()) fw.posStreet = rp.street;
+            if (!rp.streetIntersection.isEmpty() && fw.posStreetIntersection.isEmpty()) fw.posStreetIntersection = rp.streetIntersection;
+        }
+
+        long nowMs = System.currentTimeMillis();
+        syncFavWatchShiftLeg(fw, nowMs);
+        fw.simLastTickMs = nowMs;
+        fw.progress01 = computeFavProgress01(fw, favProgressMode, nowMs);
+        fw.lastRenderedProgress01 = -1;
+        fw.lastRenderedSig = "";
+
+        persistState();
+        refreshAllNotificationsAndForeground();
+        ensurePollingRunning();
+        if (isNew) {
+            broadcastFavWatches();
+            // Disparar sondeo inmediato (incluyendo Geocoder en segundo plano) para poblar calle exacta al instante
+            if (pollExecutor != null && !pollExecutor.isShutdown()) {
+                pollExecutor.execute(this::pollAllTargetsSafe);
+            }
+        }
+    }
+
+    private void handleRemoveFavWatch(String key) {
+        if (key == null || key.isEmpty()) return;
+        FavEntityWatch removed = favEntityWatches.remove(key);
+        if (removed != null && notifManager != null) {
+            if (removed.notifId == activeForegroundNotifId) {
+                activeForegroundNotifId = 0;
+            }
+            notifManager.cancel(removed.notifId);
+        }
+        persistState();
+        broadcastFavWatches();
+        if (hasAnyActiveWork()) {
+            refreshAllNotificationsAndForeground();
+        } else {
+            stopForegroundAndIdle();
+        }
+    }
+
+    private void handleClearFavWatches() {
+        synchronized (favEntityWatches) {
+            for (FavEntityWatch fw : favEntityWatches.values()) {
+                if (notifManager != null) notifManager.cancel(fw.notifId);
+                if (fw.notifId == activeForegroundNotifId) activeForegroundNotifId = 0;
+            }
+            favEntityWatches.clear();
+        }
+        persistState();
+        broadcastFavWatches();
+        if (hasAnyActiveWork()) {
+            refreshAllNotificationsAndForeground();
+        } else {
+            stopForegroundAndIdle();
+        }
+    }
+
+    private static String normalizeBanderaCmp(@Nullable String raw) {
+        if (raw == null) return "";
+        return raw.toUpperCase(Locale.ROOT)
+            .replace('Á', 'A').replace('É', 'E').replace('Í', 'I')
+            .replace('Ó', 'O').replace('Ú', 'U').replace('Ñ', 'N')
+            .replaceAll("[^A-Z0-9]+", " ")
+            .trim();
+    }
+
+    /**
+     * Sincroniza la vuelta y la media-vuelta (ida/vuelta) del turno activo usando `shiftLegsJson`
+     * (si existe) para que la vuelta y la barra de vuelta entera / turno entero avancen de forma
+     * 100 % autónoma incluso con la app cerrada.
+     */
+    private void syncFavWatchShiftLeg(FavEntityWatch fw, long nowMs) {
+        if (fw.shiftLegsJson == null || fw.shiftLegsJson.isEmpty()) {
+            // Respaldo geométrico: en líneas de 2 ramales, branchIndex impar = segunda media vuelta
+            if (fw.totalBranches >= 2) {
+                fw.isSecondHalfOfLap = (fw.branchIndex % 2 == 1);
+            } else {
+                fw.isSecondHalfOfLap = false;
+            }
+            return;
+        }
+        try {
+            JSONArray legs = new JSONArray(fw.shiftLegsJson);
+            int n = legs.length();
+            if (n == 0) return;
+            fw.totalLegsInShift = n;
+            int nowSec = NativeScheduleLookup.getCurrentArgentinaServiceSec(nowMs);
+            int evalSec = nowSec + fw.desvioSec;
+            String curBand = normalizeBanderaCmp(fw.bandera);
+
+            int bestIdx = -1;
+            double bestScore = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < n; i++) {
+                JSONObject leg = legs.optJSONObject(i);
+                if (leg == null) continue;
+                int sSec = leg.optInt("startSec", -1);
+                int eSec = leg.optInt("endSec", -1);
+                if (sSec < 0 || eSec < 0) continue;
+                double distSec;
+                if (evalSec >= sSec && evalSec <= eSec) {
+                    distSec = 0.0;
+                } else if (evalSec < sSec) {
+                    distSec = sSec - evalSec;
+                } else {
+                    distSec = evalSec - eSec;
+                }
+                double bandPenalty = 0.0;
+                String legBand = normalizeBanderaCmp(leg.optString("bandera", ""));
+                if (!curBand.isEmpty() && !legBand.isEmpty()) {
+                    if (curBand.equals(legBand) || curBand.contains(legBand) || legBand.contains(curBand)) {
+                        bandPenalty = -240.0;
+                    } else {
+                        bandPenalty = 360.0;
+                    }
+                }
+                double score = distSec + bandPenalty;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                JSONObject chosen = legs.optJSONObject(bestIdx);
+                if (chosen != null) {
+                    fw.curLegIdxInShift = bestIdx;
+                    double lNum = chosen.optDouble("lapNum", 0);
+                    if (Double.isFinite(lNum) && lNum > 0) fw.lapNum = lNum;
+                    fw.isSecondHalfOfLap = chosen.optBoolean("isSecondHalf", (bestIdx % 2 == 1));
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Calcula el avance (0.03 .. 1.0) de la barra estilo Uber del favorito según la opción elegida en Ajustes:
+     *  - "half_lap"   (Media vuelta): avance 0–100 % a lo largo de la bandera actual.
+     *  - "full_lap"   (Vuelta entera): 0–50 % ida + 50–100 % vuelta.
+     *  - "full_shift" (Turno entero): avance 0–100 % a lo largo de todas las vueltas / horario del turno.
+     */
+    private static double computeFavProgress01(FavEntityWatch fw, String mode, long nowMs) {
+        double halfFrac = (fw.branchTotalLen > 80.0)
+            ? Math.max(0.0, Math.min(1.0, fw.simBranchAlong / fw.branchTotalLen))
+            : (fw.enLineaAhora ? 0.15 : 0.05);
+
+        // Si el turno ya finalizó y el colectivo no está en línea, marcar 100 % en modo turno entero
+        int tStartSec = NativeScheduleLookup.parseHHMMToServiceSec(fw.turnoStart);
+        int tEndSec = NativeScheduleLookup.parseHHMMToServiceSec(fw.turnoEnd);
+        if (tStartSec >= 0 && tEndSec >= 0 && tEndSec <= tStartSec) {
+            tEndSec += 86400;
+        }
+        int nowSec = NativeScheduleLookup.getCurrentArgentinaServiceSec(nowMs);
+        boolean shiftFinished = !fw.enLineaAhora && tEndSec > 0 && nowSec >= tEndSec - 120 && nowSec <= tEndSec + 4 * 3600;
+
+        if (FAV_PROG_FULL_SHIFT.equals(mode)) {
+            if (shiftFinished) return 1.0;
+            if (fw.totalLegsInShift > 0 && fw.curLegIdxInShift >= 0) {
+                double p = (fw.curLegIdxInShift + halfFrac) / (double) fw.totalLegsInShift;
+                return Math.max(0.03, Math.min(1.0, p));
+            }
+            if (fw.shiftLaps > 0.4 && fw.lapNum > 0.4) {
+                double totalLegs = Math.max(1.0, fw.shiftLaps * 2.0);
+                double fracPart = fw.lapNum - Math.floor(fw.lapNum);
+                double legIdx = (fracPart >= 0.35 && fracPart <= 0.65)
+                    ? Math.floor(fw.lapNum) * 2.0
+                    : (Math.max(1.0, Math.floor(fw.lapNum)) - 1.0) * 2.0 + (fw.isSecondHalfOfLap ? 1.0 : 0.0);
+                double p = (legIdx + halfFrac) / totalLegs;
+                return Math.max(0.03, Math.min(1.0, p));
+            }
+            if (tStartSec >= 0 && tEndSec > tStartSec + 600) {
+                double p = (double) (nowSec - tStartSec) / (double) (tEndSec - tStartSec);
+                return Math.max(0.03, Math.min(1.0, p));
+            }
+            // Respaldo si aún no se conoce el turno completo: usar vuelta entera
+            double fallbackFull = fw.totalBranches <= 1
+                ? halfFrac
+                : ((fw.isSecondHalfOfLap ? 0.5 : 0.0) + 0.5 * halfFrac);
+            return Math.max(0.03, Math.min(1.0, fallbackFull));
+        }
+
+        if (FAV_PROG_FULL_LAP.equals(mode)) {
+            if (shiftFinished) return 1.0;
+            double fullFrac = fw.totalBranches <= 1
+                ? halfFrac
+                : ((fw.isSecondHalfOfLap ? 0.5 : 0.0) + 0.5 * halfFrac);
+            return Math.max(0.03, Math.min(1.0, fullFrac));
+        }
+
+        // Modo predeterminado: "half_lap" (cada media vuelta / bandera actual)
+        if (shiftFinished) return 1.0;
+        return Math.max(0.03, Math.min(1.0, halfFrac));
     }
 
     // ── Multi-Watch Stop Bells (campanitas en vivo sin duplicados) ────────────
@@ -1942,6 +2493,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     // ── Grouped 10-Second Background Poller + 1.5-Second EN VIVO Continuous Simulation Ticker ──
     private void ensurePollingRunning() {
         boolean needPolling = !watchedAlerts.isEmpty()
+            || !favEntityWatches.isEmpty()
             || "waiting".equals(phase)
             || "boarding_armed".equals(phase);
         if (!needPolling) {
@@ -2036,6 +2588,22 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 w.progress01 = easeProgress01(w.progress01, targetP, false);
             }
 
+            // 2B) Integrar simulación EN VIVO de los choferes/coches favoritos (media vuelta / vuelta entera / turno entero)
+            List<FavEntityWatch> favSnapshot;
+            synchronized (favEntityWatches) {
+                favSnapshot = new ArrayList<>(favEntityWatches.values());
+            }
+            for (FavEntityWatch fw : favSnapshot) {
+                if (fw.simLastTickMs <= 0) fw.simLastTickMs = now;
+                double dt = Math.max(0.2, Math.min(4.0, (now - fw.simLastTickMs) / 1000.0));
+                fw.simLastTickMs = now;
+                if (fw.enLineaAhora && fw.branchTotalLen > 80.0) {
+                    fw.simBranchAlong = Math.min(fw.branchTotalLen, fw.simBranchAlong + fw.simSpeedMps * dt);
+                }
+                double targetFavP = computeFavProgress01(fw, favProgressMode, now);
+                fw.progress01 = easeProgress01(fw.progress01, targetFavP, false);
+            }
+
             // 3) Si cambió el orden real por distancia (> 120 m de histéresis), actualizar en bloque
             if (recomputeStableArrivalRanks()) {
                 refreshAllNotificationsAndForeground();
@@ -2066,6 +2634,18 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                     w.lastRenderedProgress01 = w.progress01;
                     w.lastRenderedDistM = w.distM;
                     w.lastRenderedEtaMin = liveEta;
+                }
+            }
+
+            for (int i = 0; i < favSnapshot.size(); i++) {
+                FavEntityWatch fw = favSnapshot.get(i);
+                String sig = buildFavRenderSig(fw);
+                if (fw.lastRenderedProgress01 < 0
+                    || !sig.equals(fw.lastRenderedSig)
+                    || Math.abs(fw.progress01 - fw.lastRenderedProgress01) >= 0.002) {
+                    notifManager.notify(fw.notifId, buildFavEntityNotification(fw, i));
+                    fw.lastRenderedProgress01 = fw.progress01;
+                    fw.lastRenderedSig = sig;
                 }
             }
         } catch (Throwable t) {
@@ -2103,6 +2683,11 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
 
     private void pollAllTargetsOnce() {
         if (apiBase == null || apiBase.isEmpty()) return;
+
+        // 0) Actualizar notificaciones en tiempo real de coches y choferes favoritos (1 sola llamada HTTP global)
+        if (!favEntityWatches.isEmpty()) {
+            pollFavEntitiesOnce();
+        }
 
         // Recopilar todas las paradas únicas a consultar (1 sola llamada HTTP por parada)
         final Set<String> stopsToQuery = new HashSet<>();
@@ -2294,6 +2879,319 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    private static final class FavPollResult {
+        final String key;
+        final JSONObject matchedUnit;
+        final boolean isLiveNow;
+        final RouteDistanceCalculator.UnitRouteProjection projection;
+        final NativePositionFormatter.ResolvedPositions positions;
+
+        FavPollResult(
+            String key,
+            @Nullable JSONObject matchedUnit,
+            boolean isLiveNow,
+            @Nullable RouteDistanceCalculator.UnitRouteProjection projection,
+            @Nullable NativePositionFormatter.ResolvedPositions positions
+        ) {
+            this.key = key;
+            this.matchedUnit = matchedUnit;
+            this.isLiveNow = isLiveNow;
+            this.projection = projection;
+            this.positions = positions;
+        }
+    }
+
+    private void pollFavEntitiesOnce() {
+        List<FavEntityWatch> snapshot;
+        synchronized (favEntityWatches) {
+            if (favEntityWatches.isEmpty()) return;
+            snapshot = new ArrayList<>(favEntityWatches.values());
+        }
+
+        JSONArray liveUnits = fetchFlotaActivaUnits();
+        long nowMs = System.currentTimeMillis();
+        final List<FavPollResult> results = new ArrayList<>(snapshot.size());
+
+        for (FavEntityWatch fw : snapshot) {
+            JSONObject matched = findMatchingFavUnit(liveUnits, fw);
+            boolean isLiveNow = matched != null && matched.optBoolean("enLineaAhora", true);
+
+            if (matched == null && (nowMs - fw.lastFallbackSearchMs >= 30_000L || (fw.lat == 0 && fw.lng == 0))) {
+                fw.lastFallbackSearchMs = nowMs;
+                String q = !fw.entityId.isEmpty() ? fw.entityId : fw.label;
+                JSONArray searchRes = fetchFlotaBuscarResults(q);
+                matched = findMatchingFavUnit(searchRes, fw);
+                if (matched != null) {
+                    isLiveNow = matched.optBoolean("enLineaAhora", false);
+                }
+            }
+
+            int cod = matched != null ? matched.optInt("codigoLinea", fw.codLinea) : fw.codLinea;
+            String ln = matched != null
+                ? matched.optString("descripcionLinea", fw.lineName).trim()
+                : fw.lineName;
+            String band = matched != null
+                ? matched.optString("bandera", matched.optString("lastBandera", fw.bandera)).trim()
+                : fw.bandera;
+            double la = matched != null
+                ? parseDoubleSafe(matched.has("lat") ? matched.opt("lat") : matched.opt("lastLat"))
+                : fw.lat;
+            double lnCoord = matched != null
+                ? parseDoubleSafe(matched.has("lng") ? matched.opt("lng") : matched.opt("lastLng"))
+                : fw.lng;
+            if (!Double.isFinite(la) || !Double.isFinite(lnCoord) || (la == 0 && lnCoord == 0)) {
+                la = fw.lat;
+                lnCoord = fw.lng;
+            }
+            String stopIdHint = matched != null
+                ? matched.optString("lastStopId", matched.optString("stopId", fw.lastStopId)).trim().toUpperCase(Locale.ROOT)
+                : fw.lastStopId;
+
+            RouteDistanceCalculator.UnitRouteProjection proj = null;
+            if (la != 0 || lnCoord != 0) {
+                proj = RouteDistanceCalculator.projectUnitOnRoute(this, cod, ln, band, la, lnCoord);
+            }
+
+            String gridKey = NativePositionFormatter.computeGridKey(la, lnCoord);
+            boolean needGeocode = !gridKey.isEmpty()
+                && (!gridKey.equals(fw.lastGeocodedGridKey) || fw.posStreet.isEmpty() || fw.posStreetIntersection.isEmpty());
+            NativePositionFormatter.ResolvedPositions positions = NativePositionFormatter.resolveAll(
+                this,
+                stopIdHint,
+                proj != null ? proj.lastPassedStopName : "",
+                la,
+                lnCoord,
+                needGeocode
+            );
+
+            results.add(new FavPollResult(fw.key, matched, isLiveNow, proj, positions));
+        }
+
+        mainHandler.post(() -> applyFavPollResultsOnMain(results));
+    }
+
+    private void applyFavPollResultsOnMain(List<FavPollResult> results) {
+        if (results == null || results.isEmpty()) return;
+        long nowMs = System.currentTimeMillis();
+        boolean anyChanged = false;
+
+        for (FavPollResult r : results) {
+            FavEntityWatch fw = favEntityWatches.get(r.key);
+            if (fw == null) continue;
+
+            if (r.matchedUnit != null) {
+                JSONObject u = r.matchedUnit;
+                int cod = u.optInt("codigoLinea", 0);
+                if (cod > 0) fw.codLinea = cod;
+                String ln = u.optString("descripcionLinea", "").trim();
+                if (!ln.isEmpty()) fw.lineName = ln;
+                String c = u.optString("coche", "").trim();
+                if (!c.isEmpty()) fw.coche = c;
+                String drv = u.optString("choferNombre", "").trim();
+                if (!drv.isEmpty()) fw.choferNombre = drv;
+                String leg = u.optString("choferLegajo", "").trim();
+                if (!leg.isEmpty()) fw.choferLegajo = leg;
+
+                String prevBand = fw.bandera;
+                String band = u.optString("bandera", u.optString("lastBandera", "")).trim();
+                if (!band.isEmpty()) fw.bandera = band;
+
+                String dRaw = u.optString("desvioRaw", u.optString("lastDesvioRaw", "")).trim();
+                if (!dRaw.isEmpty()) {
+                    fw.desvioRaw = dRaw;
+                    fw.desvioSec = NativeScheduleLookup.parseDesvioSec(dRaw);
+                } else if (u.has("desvioSec") || u.has("lastDesvioSec")) {
+                    fw.desvioSec = u.optInt("desvioSec", u.optInt("lastDesvioSec", fw.desvioSec));
+                }
+
+                int srv = u.optInt("lastServiceNum", 0);
+                if (srv > 0) {
+                    fw.serviceNum = srv;
+                    int tIdx = u.optInt("lastTurnoIdx", 0);
+                    if (tIdx > 0) fw.turnoIdx = tIdx;
+                    String tStart = sanitizeScheduledHHMM(u.optString("lastTurnoStart", ""));
+                    if (!tStart.isEmpty()) fw.turnoStart = tStart;
+                    String tEnd = sanitizeScheduledHHMM(u.optString("lastTurnoEnd", ""));
+                    if (!tEnd.isEmpty()) fw.turnoEnd = tEnd;
+                    double lap = u.optDouble("lastLapNum", 0);
+                    if (Double.isFinite(lap) && lap > 0) fw.lapNum = lap;
+                    double sLaps = u.optDouble("lastShiftLaps", 0);
+                    if (Double.isFinite(sLaps) && sLaps > 0) fw.shiftLaps = sLaps;
+                }
+
+                double la = parseDoubleSafe(u.has("lat") ? u.opt("lat") : u.opt("lastLat"));
+                double lnCoord = parseDoubleSafe(u.has("lng") ? u.opt("lng") : u.opt("lastLng"));
+                if (Double.isFinite(la) && Double.isFinite(lnCoord) && (la != 0 || lnCoord != 0)) {
+                    fw.lat = la;
+                    fw.lng = lnCoord;
+                }
+                String sid = u.optString("lastStopId", u.optString("stopId", "")).trim().toUpperCase(Locale.ROOT);
+                if (!sid.isEmpty()) fw.lastStopId = sid;
+
+                String lgps = u.optString("ultimaGps", u.optString("lastGps", "")).trim();
+                long prevGpsMs = fw.lastGpsMs;
+                if (!lgps.isEmpty()) {
+                    fw.lastGps = lgps;
+                    long pMs = parseGpsTimestampMs(lgps);
+                    if (pMs > 0) fw.lastGpsMs = pMs;
+                }
+                fw.enLineaAhora = r.isLiveNow;
+
+                boolean banderaChanged = !prevBand.isEmpty() && !fw.bandera.isEmpty()
+                    && !normalizeBanderaCmp(prevBand).equals(normalizeBanderaCmp(fw.bandera));
+
+                if (r.projection != null) {
+                    double prevAlong = fw.branchAlong;
+                    fw.branchIndex = r.projection.branchIndex;
+                    fw.totalBranches = Math.max(1, r.projection.totalBranches);
+                    fw.branchAlong = r.projection.along;
+                    fw.branchTotalLen = r.projection.totalLen;
+                    if (fw.bandera.isEmpty() && !r.projection.bandera.isEmpty()) {
+                        fw.bandera = r.projection.bandera;
+                    }
+                    if (banderaChanged || fw.simBranchAlong <= 0 || Math.abs(r.projection.along - fw.simBranchAlong) > 900.0) {
+                        fw.simBranchAlong = r.projection.along;
+                    } else {
+                        if (prevGpsMs > 0 && fw.lastGpsMs > prevGpsMs) {
+                            double dtGps = (fw.lastGpsMs - prevGpsMs) / 1000.0;
+                            double dAlong = r.projection.along - prevAlong;
+                            if (dtGps >= 8.0 && dtGps <= 180.0 && dAlong > 15.0) {
+                                double spd = dAlong / dtGps;
+                                if (spd >= 1.2 && spd <= 15.0) {
+                                    fw.simSpeedMps = fw.simSpeedMps * 0.55 + spd * 0.45;
+                                }
+                            }
+                        }
+                        fw.simBranchAlong = fw.simBranchAlong * 0.35 + r.projection.along * 0.65;
+                    }
+                }
+                anyChanged = true;
+            } else {
+                if (fw.enLineaAhora) {
+                    fw.enLineaAhora = false;
+                    anyChanged = true;
+                }
+            }
+
+            if (r.positions != null) {
+                if (!r.positions.lastStop.isEmpty()) fw.posLastStop = r.positions.lastStop;
+                if (!r.positions.street.isEmpty()) fw.posStreet = r.positions.street;
+                if (!r.positions.streetIntersection.isEmpty()) fw.posStreetIntersection = r.positions.streetIntersection;
+                if (!r.positions.gridKey.isEmpty()) fw.lastGeocodedGridKey = r.positions.gridKey;
+            }
+
+            syncFavWatchShiftLeg(fw, nowMs);
+            fw.simLastTickMs = nowMs;
+            double targetProg = computeFavProgress01(fw, favProgressMode, nowMs);
+            fw.progress01 = easeProgress01(fw.progress01, targetProg, fw.lastRenderedProgress01 < 0);
+        }
+
+        if (anyChanged) {
+            persistState();
+        }
+        if (hasAnyActiveWork()) {
+            refreshAllNotificationsAndForeground();
+        }
+    }
+
+    @Nullable
+    private JSONArray fetchFlotaActivaUnits() {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(apiBase + "/api/flota-activa?live=1");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() != 200) return null;
+
+            StringBuilder sb = new StringBuilder(8192);
+            try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+            )) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+            JSONObject root = new JSONObject(sb.toString());
+            JSONObject data = root.optJSONObject("data");
+            if (data != null && data.has("units")) return data.optJSONArray("units");
+            if (root.has("units")) return root.optJSONArray("units");
+            return new JSONArray();
+        } catch (Exception e) {
+            Log.d(TAG, "flota-activa poll failed: " + e.getMessage());
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    @Nullable
+    private JSONArray fetchFlotaBuscarResults(String query) {
+        if (query == null || query.trim().isEmpty()) return null;
+        HttpURLConnection conn = null;
+        try {
+            String q = URLEncoder.encode(query.trim(), "UTF-8");
+            URL url = new URL(apiBase + "/api/flota-buscar?q=" + q);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() != 200) return null;
+
+            StringBuilder sb = new StringBuilder(4096);
+            try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+            )) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+            JSONObject root = new JSONObject(sb.toString());
+            JSONObject data = root.optJSONObject("data");
+            if (data != null && data.has("results")) return data.optJSONArray("results");
+            return new JSONArray();
+        } catch (Exception e) {
+            Log.d(TAG, "flota-buscar fallback failed: " + e.getMessage());
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    @Nullable
+    private static JSONObject findMatchingFavUnit(@Nullable JSONArray arr, FavEntityWatch fw) {
+        if (arr == null || arr.length() == 0) return null;
+        String targetId = fw.entityId != null ? fw.entityId.trim().toUpperCase(Locale.ROOT).replace("#", "") : "";
+        String targetLabel = normalizeBanderaCmp(fw.label);
+        if (targetId.isEmpty() && targetLabel.isEmpty()) return null;
+
+        JSONObject best = null;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject u = arr.optJSONObject(i);
+            if (u == null) continue;
+            if ("coche".equals(fw.entityType)) {
+                String c = u.optString("coche", u.optString("identificadorCoche", "")).trim().toUpperCase(Locale.ROOT).replace("#", "");
+                if (!c.isEmpty() && c.equals(targetId)) {
+                    if (best == null || u.optBoolean("enLineaAhora", false)) {
+                        best = u;
+                        if (u.optBoolean("enLineaAhora", false)) break;
+                    }
+                }
+            } else {
+                String leg = u.optString("choferLegajo", "").trim().toUpperCase(Locale.ROOT);
+                String nom = normalizeBanderaCmp(u.optString("choferNombre", ""));
+                boolean match = (!leg.isEmpty() && leg.equals(targetId))
+                    || (!nom.isEmpty() && (nom.equals(normalizeBanderaCmp(targetId)) || (!targetLabel.isEmpty() && nom.equals(targetLabel))));
+                if (match) {
+                    if (best == null || u.optBoolean("enLineaAhora", false)) {
+                        best = u;
+                        if (u.optBoolean("enLineaAhora", false)) break;
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     @Nullable
@@ -2616,7 +3514,12 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             }
         }
 
-        int totalVisible = (hasPrimary ? 1 : 0) + visibleWatches.size();
+        List<FavEntityWatch> visibleFavs;
+        synchronized (favEntityWatches) {
+            visibleFavs = new ArrayList<>(favEntityWatches.values());
+        }
+
+        int totalVisible = (hasPrimary ? 1 : 0) + visibleWatches.size() + visibleFavs.size();
         if (totalVisible == 0) {
             notifManager.cancel(NOTIF_ID_GROUP_SUMMARY);
             return;
@@ -2667,6 +3570,19 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             w.lastRenderedDistM = w.distM;
             w.lastRenderedEtaMin = resolveLiveDisplayEtaMin(w.simEtaSec, w.etaMin);
         }
+
+        // Notificaciones en tiempo real de choferes / coches favoritos (siempre estables, sin saltos)
+        for (int i = 0; i < visibleFavs.size(); i++) {
+            FavEntityWatch fw = visibleFavs.get(i);
+            Notification n = buildFavEntityNotification(fw, i);
+            if (!useGroupSummaryAnchor && !hasPrimary && visibleWatches.isEmpty() && activeForegroundNotifId != fw.notifId) {
+                startForegroundCompat(fw.notifId, n);
+            } else {
+                notifManager.notify(fw.notifId, n);
+            }
+            fw.lastRenderedProgress01 = fw.progress01;
+            fw.lastRenderedSig = buildFavRenderSig(fw);
+        }
     }
 
     private PendingIntent buildOpenAppIntent(@Nullable String targetStopId) {
@@ -2681,6 +3597,18 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         return PendingIntent.getActivity(this, reqCode, i, flags);
     }
 
+    private PendingIntent buildOpenFavOnMapIntent(FavEntityWatch fw) {
+        Intent i = new Intent(this, MainActivity.class);
+        i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        i.putExtra("dgps_action", "locate_fav");
+        i.putExtra("dgps_fav_type", fw.entityType);
+        i.putExtra("dgps_fav_id", fw.entityId);
+        i.putExtra("dgps_cod_linea", fw.codLinea);
+        int reqCode = 1200 + Math.abs(fw.key.hashCode() % 250);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getActivity(this, reqCode, i, flags);
+    }
+
     private PendingIntent buildServiceActionIntent(String action, int reqCode, @Nullable String watchKey) {
         Intent i = new Intent(this, DirectGpsTripService.class);
         i.setAction(action);
@@ -2690,6 +3618,197 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             return PendingIntent.getForegroundService(this, reqCode, i, flags);
         }
         return PendingIntent.getService(this, reqCode, i, flags);
+    }
+
+    private PendingIntent buildFavServiceActionIntent(String action, int reqCode, @Nullable String favKey) {
+        Intent i = new Intent(this, DirectGpsTripService.class);
+        i.setAction(action);
+        if (favKey != null) i.putExtra(EXTRA_FAV_KEY, favKey);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(this, reqCode, i, flags);
+        }
+        return PendingIntent.getService(this, reqCode, i, flags);
+    }
+
+    private static String formatLapValue(double v) {
+        if (!Double.isFinite(v) || v <= 0) return "";
+        double frac = v - Math.floor(v);
+        int whole = (int) Math.floor(v);
+        if (frac >= 0.35 && frac <= 0.65) {
+            return whole > 0 ? (whole + "½") : "½";
+        }
+        return String.valueOf((int) Math.round(v));
+    }
+
+    private static int resolveDesvioTextColor(@Nullable String desvioRaw, int desvioSec, boolean dark) {
+        if (desvioRaw == null || desvioRaw.trim().isEmpty()) {
+            return dark ? Color.parseColor("#94A3B8") : Color.parseColor("#475569");
+        }
+        if (desvioSec <= -300) return dark ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
+        if (desvioSec < -60) return dark ? Color.parseColor("#FBBF24") : Color.parseColor("#D97706");
+        if (desvioSec > 60) return dark ? Color.parseColor("#38BDF8") : Color.parseColor("#0284C7");
+        return dark ? Color.parseColor("#34D399") : Color.parseColor("#059669");
+    }
+
+    private String pickFavPositionText(FavEntityWatch fw) {
+        String out = "";
+        if (NativePositionFormatter.MODE_LAST_STOP.equals(favPosMode)) {
+            out = !fw.posLastStop.isEmpty()
+                ? fw.posLastStop
+                : (!fw.posStreetIntersection.isEmpty() ? fw.posStreetIntersection : fw.posStreet);
+        } else if (NativePositionFormatter.MODE_STREET.equals(favPosMode)) {
+            out = !fw.posStreet.isEmpty()
+                ? fw.posStreet
+                : (!fw.posStreetIntersection.isEmpty() ? fw.posStreetIntersection : fw.posLastStop);
+        } else {
+            out = !fw.posStreetIntersection.isEmpty()
+                ? fw.posStreetIntersection
+                : (!fw.posStreet.isEmpty() ? fw.posStreet : fw.posLastStop);
+        }
+        if (!out.isEmpty()) return out;
+        return fw.enLineaAhora ? "En recorrido" : "Sin señal GPS";
+    }
+
+    private String buildFavRenderSig(FavEntityWatch fw) {
+        return favPosMode + "|" + favProgressMode + "|" + fw.lineName + "|" + fw.coche + "|"
+            + fw.choferNombre + "|" + fw.serviceNum + "|" + fw.turnoIdx + "|" + fw.lapNum + "|"
+            + fw.shiftLaps + "|" + fw.bandera + "|" + fw.desvioRaw + "|" + fw.enLineaAhora + "|"
+            + pickFavPositionText(fw);
+    }
+
+    /**
+     * Notificación push en tiempo real para Chofer / Coche Favorito (v3.2.0):
+     *  - Muestra línea, chofer, coche, servicio y turno, número de vuelta, bandera actual, desvío horario
+     *    y posición actual según la preferencia elegida en Ajustes (última parada / calle / calle e intersección).
+     *  - Cero textos redundantes (jamás escribe "Últ. parada:" ni "Calle:" ni "Chofer:" -> datos puros sin desborde).
+     *  - Barra estilo Uber única configurable en Ajustes: media vuelta / vuelta entera / turno entero.
+     */
+    private Notification buildFavEntityNotification(FavEntityWatch fw, int favIdx) {
+        String lineLabel = !fw.lineName.isEmpty() ? fw.lineName : (fw.codLinea > 0 ? ("L" + fw.codLinea) : "BUS");
+        String cocheTxt = !fw.coche.isEmpty()
+            ? ("#" + fw.coche.replace("#", ""))
+            : ("coche".equals(fw.entityType) ? ("#" + fw.entityId.replace("#", "")) : "s/d");
+        String driverTxt = !fw.choferNombre.isEmpty()
+            ? fw.choferNombre
+            : ("chofer".equals(fw.entityType) && !fw.label.isEmpty() ? fw.label : "Sin chofer");
+
+        StringBuilder srvMeta = new StringBuilder();
+        if (fw.serviceNum > 0) {
+            srvMeta.append("S").append(fw.serviceNum);
+            if (fw.turnoIdx > 0) srvMeta.append(" · T").append(fw.turnoIdx);
+        }
+        String lapStr = formatLapValue(fw.lapNum);
+        String shiftStr = formatLapValue(fw.shiftLaps);
+        if (!lapStr.isEmpty()) {
+            if (srvMeta.length() > 0) srvMeta.append(" · ");
+            srvMeta.append("V").append(lapStr);
+            if (!shiftStr.isEmpty()) srvMeta.append("/").append(shiftStr);
+        }
+
+        int tEndSec = NativeScheduleLookup.parseHHMMToServiceSec(fw.turnoEnd);
+        int tStartSec = NativeScheduleLookup.parseHHMMToServiceSec(fw.turnoStart);
+        if (tStartSec >= 0 && tEndSec >= 0 && tEndSec <= tStartSec) tEndSec += 86400;
+        int nowSec = NativeScheduleLookup.getCurrentArgentinaServiceSec(System.currentTimeMillis());
+        boolean shiftFinished = !fw.enLineaAhora && tEndSec > 0 && nowSec >= tEndSec - 120 && nowSec <= tEndSec + 4 * 3600;
+
+        String expandedTitle = srvMeta.length() > 0
+            ? (lineLabel + " · " + srvMeta)
+            : (lineLabel + " · " + (fw.enLineaAhora ? "En línea" : (shiftFinished ? "Fin de turno" : "Fuera de línea")));
+
+        String banderaClean = !fw.bandera.isEmpty()
+            ? fw.bandera
+            : (shiftFinished ? "Fin de turno" : (fw.enLineaAhora ? "En recorrido" : "Fuera de línea"));
+        if (!fw.enLineaAhora && !fw.bandera.isEmpty()) {
+            banderaClean = fw.bandera + (shiftFinished ? " · Fin de turno" : " · Sin señal");
+        }
+
+        String desvioTxt = !fw.desvioRaw.isEmpty() ? fw.desvioRaw : (fw.enLineaAhora ? "00:00" : "");
+        boolean dark = UberProgressBitmapRenderer.isDarkMode(this);
+        int desvioColor = resolveDesvioTextColor(desvioTxt, fw.desvioSec, dark);
+
+        String turnoWindow = (!fw.turnoStart.isEmpty() && !fw.turnoEnd.isEmpty())
+            ? (fw.turnoStart + "–" + fw.turnoEnd)
+            : "";
+
+        // Posición actual pura (CERO prefijos como "Últ. parada:" o "Calle:")
+        String posPure = pickFavPositionText(fw);
+
+        int lineColor = UberProgressBitmapRenderer.resolveLineColor(lineLabel);
+        boolean nearEnd = fw.progress01 >= 0.90;
+        Bitmap compactTrack = UberProgressBitmapRenderer.renderTrack(this, fw.progress01, lineColor, true, nearEnd);
+        Bitmap expandedTrack = UberProgressBitmapRenderer.renderTrack(this, fw.progress01, lineColor, false, nearEnd);
+        Bitmap badgeBmp = UberProgressBitmapRenderer.renderLineBadge(this, lineLabel, lineColor);
+
+        // Vista compacta limpia sin desborde
+        String compactTitle = "chofer".equals(fw.entityType)
+            ? (lineLabel + " · " + driverTxt)
+            : (lineLabel + " · " + cocheTxt + (srvMeta.length() > 0 ? " · " + srvMeta : ""));
+        StringBuilder compactSub = new StringBuilder();
+        if ("chofer".equals(fw.entityType)) {
+            if (!"s/d".equals(cocheTxt)) compactSub.append(cocheTxt);
+            if (srvMeta.length() > 0) {
+                if (compactSub.length() > 0) compactSub.append(" · ");
+                compactSub.append(srvMeta);
+            }
+            if (!posPure.isEmpty()) {
+                if (compactSub.length() > 0) compactSub.append(" · ");
+                compactSub.append(posPure);
+            }
+        } else {
+            if (!"Sin chofer".equals(driverTxt)) compactSub.append(driverTxt);
+            if (!posPure.isEmpty()) {
+                if (compactSub.length() > 0) compactSub.append(" · ");
+                compactSub.append(posPure);
+            }
+        }
+
+        RemoteViews compactView = new RemoteViews(getPackageName(), R.layout.notif_uber_compact);
+        compactView.setTextViewText(R.id.notif_title, compactTitle);
+        compactView.setTextViewText(R.id.notif_sched_pill, desvioTxt);
+        compactView.setTextColor(R.id.notif_sched_pill, desvioColor);
+        compactView.setTextViewText(R.id.notif_subtitle, compactSub.toString());
+        compactView.setImageViewBitmap(R.id.notif_progress_track, compactTrack);
+
+        RemoteViews expandedView = new RemoteViews(getPackageName(), R.layout.notif_fav_expanded);
+        expandedView.setTextViewText(R.id.notif_title, expandedTitle);
+        expandedView.setTextViewText(R.id.notif_desvio_pill, desvioTxt);
+        expandedView.setTextColor(R.id.notif_desvio_pill, desvioColor);
+        expandedView.setTextViewText(R.id.notif_subtitle, banderaClean);
+        expandedView.setImageViewBitmap(R.id.notif_progress_track, expandedTrack);
+        expandedView.setImageViewBitmap(R.id.notif_line_badge, badgeBmp);
+        expandedView.setTextViewText(R.id.notif_fav_car, cocheTxt);
+        expandedView.setTextViewText(R.id.notif_fav_turno, turnoWindow);
+        expandedView.setTextViewText(R.id.notif_fav_driver, driverTxt);
+        expandedView.setTextViewText(R.id.notif_fav_pos, posPure);
+
+        int safeIdx = Math.max(0, Math.min(299, favIdx));
+        String sortKey = String.format(Locale.US, "500_%03d_%s", safeIdx, fw.entityId);
+        long fixedWhenMs = sortBaseEpochMs - ((500L + safeIdx) * 60_000L);
+        int reqSlot = Math.abs(fw.notifId % 300);
+
+        return new NotificationCompat.Builder(this, CHANNEL_LIVE_SILENT)
+            .setSmallIcon(R.drawable.ic_stat_bus)
+            .setColor(lineColor)
+            .setGroup(GROUP_LIVE_ARRIVALS)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+            .setSortKey(sortKey)
+            .setWhen(fixedWhenMs)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setContentIntent(buildOpenFavOnMapIntent(fw))
+            .setContentTitle(expandedTitle + (desvioTxt.isEmpty() ? "" : " · " + desvioTxt))
+            .setContentText(cocheTxt + " · " + driverTxt + " · " + posPure)
+            .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(compactView)
+            .setCustomBigContentView(expandedView)
+            .addAction(0, "📍 Mapa", buildOpenFavOnMapIntent(fw))
+            .addAction(0, "✕ Detener", buildFavServiceActionIntent(ACTION_REMOVE_FAV_WATCH, 1500 + reqSlot, fw.key))
+            .build();
     }
 
     /**
@@ -3152,6 +4271,19 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         StateListener listener = stateListener;
         if (listener != null) {
             mainHandler.post(() -> listener.onWatchedAlertsChanged(arr));
+        }
+    }
+
+    private void broadcastFavWatches() {
+        JSONArray arr = new JSONArray();
+        synchronized (favEntityWatches) {
+            for (FavEntityWatch fw : favEntityWatches.values()) {
+                arr.put(fw.toJson());
+            }
+        }
+        StateListener listener = stateListener;
+        if (listener != null) {
+            mainHandler.post(() -> listener.onFavWatchesChanged(arr));
         }
     }
 

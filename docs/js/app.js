@@ -378,6 +378,15 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.2.0',
+    date: '29/11/2026 · 05:10 hs',
+    items: [
+      '<strong>Notificaciones en tiempo real de Android para Choferes y Coches Favoritos (invencibles en 2° plano):</strong> al agregar un chofer o coche a <strong>Favoritos</strong> (o en cualquier momento desde Favoritos y Ficha 7d con el botón <strong>🔔 En vivo</strong>), ahora podés activar una notificación persistente estilo Uber en tiempo real que muestra <strong>línea, chofer, coche, servicio y turno, número de vuelta, bandera actual, desvío horario y ubicación actual</strong> sin textos redundantes ni desbordes, con accesos directos <strong>Mapa</strong> y <strong>Detener</strong>.',
+      '<strong>3 opciones de ubicación en Ajustes → Alertas:</strong> elegí si la notificación muestra la <strong>última parada vista</strong>, el <strong>nombre de la calle</strong> según el último GPS o <strong>calle e intersección</strong> según el último GPS (solo el dato puro, ej. «Sta. Fe» o «Av. Pedro Ferré y Brasil»).',
+      '<strong>3 modos de avance de la barra del bus en Ajustes → Alertas:</strong> elegí si la barra del colectivo avanza en función de <strong>cada media vuelta</strong>, <strong>vuelta entera</strong> o <strong>turno entero</strong>.'
+    ]
+  },
+  {
     version: 'v3.1.9',
     date: '28/11/2026 · 04:45 hs',
     items: [
@@ -813,6 +822,132 @@ const transitMap = new TransitMap('map', {
   }
 });
 
+async function resolveFavEntityLiveEnrichment(ent, quickSeed = null) {
+  if (!ent) return null;
+  const type = ent.type === 'chofer' ? 'chofer' : 'coche';
+  const idUp = String(ent.id || '').trim().toUpperCase().replace(/^#/, '');
+  const lblUp = String(ent.label || '').trim().toUpperCase();
+  if (!idUp) return null;
+
+  const matchesUnit = (u) => {
+    if (!u) return false;
+    if (type === 'coche') {
+      return String(u.identificadorCoche || u.coche || '').trim().toUpperCase().replace(/^#/, '') === idUp;
+    }
+    const leg = String(u.choferLegajo || '').trim().toUpperCase();
+    const nom = String(u.choferNombre || '').trim().toUpperCase();
+    return (leg && leg === idUp) || nom === idUp || (lblUp && nom === lblUp);
+  };
+
+  let unit = quickSeed || null;
+  if (!unit) {
+    const localPool = [
+      ...(state.allFleetBuses || []),
+      ...(state.arribos || []).filter((b) => !b.isNextLap),
+      ...(getCachedOfflineBundle()?.activeUnits || [])
+    ];
+    unit = localPool.find(matchesUnit) || null;
+  }
+
+  if (!unit) {
+    try {
+      const activeRes = await api.flotaActiva({ live: true }).catch(() => null);
+      const activeUnits = Array.isArray(activeRes?.data?.units) ? activeRes.data.units : [];
+      unit = activeUnits.find(matchesUnit) || null;
+    } catch {
+      // ignore
+    }
+  }
+  if (!unit) {
+    try {
+      const searchRes = await api.flotaBuscar(idUp).catch(() => null);
+      const found = Array.isArray(searchRes?.data?.results) ? searchRes.data.results : [];
+      unit = found.find(matchesUnit) || found[0] || null;
+    } catch {
+      // ignore
+    }
+  }
+  if (!unit) return null;
+
+  const cod = Number(unit.codigoLinea ?? ent.codLinea) || 0;
+  const lineName =
+    String(unit.descripcionLinea || state.catalogo?.lineByCode?.get(cod)?.descripcion || ent.lineName || '').trim();
+  const baseOut = {
+    codLinea: cod,
+    lineName,
+    coche: String(unit.identificadorCoche || unit.coche || (type === 'coche' ? idUp : '')).trim(),
+    choferNombre: String(unit.choferNombre || (type === 'chofer' ? ent.label || '' : '')).trim(),
+    choferLegajo: String(unit.choferLegajo || (type === 'chofer' && /^\d+$/.test(idUp) ? idUp : '')).trim(),
+    bandera: String(unit.realBandera || unit.descripcionBandera || unit.bandera || unit.lastBandera || '').trim(),
+    desvioRaw: String(unit.desvio?.raw || unit.desvioRaw || unit.lastDesvioRaw || '').trim(),
+    desvioSec: Number(unit.desvio?.seconds ?? unit.desvioSec ?? unit.lastDesvioSec) || 0,
+    lat: Number(unit.rawLat ?? unit.lat ?? unit.lastLat) || 0,
+    lng: Number(unit.rawLng ?? unit.lng ?? unit.lastLng) || 0,
+    lastStopId: String(unit.lastStopId || unit.stopId || '').trim().toUpperCase(),
+    lastGps: String(unit.ultimaFechaHoraGPS || unit.ultimaGps || unit.lastGps || '').trim(),
+    enLineaAhora: unit.enLineaAhora !== undefined ? Boolean(unit.enLineaAhora) : true,
+    serviceNum: Number(unit.serviceNumber ?? unit.lastServiceNum) || 0,
+    turnoIdx: Number(unit.turnoIndex ?? unit.lastTurnoIdx) || 0,
+    turnoStart: String(unit.startHHMM || unit.lastTurnoStart || '').trim(),
+    turnoEnd: String(unit.endHHMM || unit.lastTurnoEnd || '').trim(),
+    lapNum: Number(unit.lapNumber ?? unit.lastLapNum) || 0,
+    shiftLaps: Number(unit.shiftLaps ?? unit.lastShiftLaps) || 0
+  };
+
+  if (cod > 0) {
+    try {
+      await ensureScheduleAssetsLoaded([cod]);
+      const branches = state.routeBranchesCache.get(cod) || [];
+      const { model } = buildEffectiveLineScheduleModel(cod, branches);
+      if (model) {
+        const meta = resolveUnitScheduleMeta(
+          model,
+          {
+            ...unit,
+            codigoLinea: cod,
+            coche: baseOut.coche,
+            lat: baseOut.lat,
+            lng: baseOut.lng,
+            bandera: baseOut.bandera,
+            ultimaGps: baseOut.lastGps,
+            desvioSec: baseOut.desvioSec,
+            desvioRaw: baseOut.desvioRaw,
+            enLineaAhora: baseOut.enLineaAhora
+          },
+          getArgentinaSecOfDay(),
+          state.lastRealGpsByUnit
+        );
+        if (meta) {
+          if (meta.serviceNumber) baseOut.serviceNum = Number(meta.serviceNumber) || baseOut.serviceNum;
+          if (meta.turnoIndex) baseOut.turnoIdx = Number(meta.turnoIndex) || baseOut.turnoIdx;
+          if (meta.startHHMM) baseOut.turnoStart = meta.startHHMM;
+          if (meta.endHHMM) baseOut.turnoEnd = meta.endHHMM;
+          if (meta.lapNumber) baseOut.lapNum = Number(meta.lapNumber) || baseOut.lapNum;
+          if (meta.shiftLaps) baseOut.shiftLaps = Number(meta.shiftLaps) || baseOut.shiftLaps;
+          const trips = Array.isArray(meta.blockInfo?.trips) ? meta.blockInfo.trips : [];
+          if (trips.length > 0) {
+            const curLegIdx = meta.trip ? trips.indexOf(meta.trip) : -1;
+            baseOut.curLegIdxInShift = curLegIdx;
+            baseOut.totalLegsInShift = trips.length;
+            baseOut.isSecondHalfOfLap = curLegIdx >= 0 ? curLegIdx % 2 === 1 : false;
+            baseOut.shiftLegs = trips.map((t, idx) => ({
+              startSec: Math.round(Number(t.startSec) || 0),
+              endSec: Math.round(Number(t.endSec) || 0),
+              bandera: String(t.bandera || t.branch?.bandera || '').trim(),
+              lapNum: Number(t.lapNumber) || Math.floor(idx / 2) + 1,
+              isSecondHalf: idx % 2 === 1
+            }));
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: Android service will still display live fleet & GPS telemetry
+    }
+  }
+
+  return baseOut;
+}
+
 const uiExtras = createUiExtras({
   state,
   api,
@@ -867,7 +1002,8 @@ const uiExtras = createUiExtras({
   getCurrentThemeHex: () => state.themeColor,
   saveFavorites: () => saveFavorites(),
   renderFavoritas: () => renderFavorites(),
-  ensureLineBranchesLoaded: (codes) => ensureBranchesLoaded(codes)
+  ensureLineBranchesLoaded: (codes) => ensureBranchesLoaded(codes),
+  resolveFavEntityEnrichment: (ent, seed) => resolveFavEntityLiveEnrichment(ent, seed)
 });
 
 function getCurrentlySelectedBus() {
@@ -1485,16 +1621,19 @@ function renderFavorites() {
             const statusTxt = live
               ? `● En línea ahora${liveLine ? ` · L${liveLine}` : ''}${live.realBandera || live.descripcionBandera ? ` · ${live.realBandera || live.descripcionBandera}` : ''}`
               : ent.sub || (ent.type === 'coche' ? 'Fuera de línea ahora' : 'Chofer seguido');
+            const liveOn = Boolean(ent.liveNotif);
             return `
               <div class="fav-entity-card" data-fav-ent-idx="${idx}">
                 <div class="fav-entity-main">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <strong style="font-size:13px">${escapeHtml(ent.label || ent.id)}</strong>
                     ${liveLine ? `<span class="fleet-roster-line-pill" style="background:${badgeColor}">${escapeHtml(liveLine)}</span>` : ''}
+                    ${liveOn ? `<span class="pilot-tag" style="background:rgba(16,185,129,0.18);color:#34d399;border-color:rgba(16,185,129,0.35)">🔔 En vivo</span>` : ''}
                   </div>
                   <span class="mono-meta" style="${live ? 'color:#34d399;font-weight:700' : ''}">${escapeHtml(statusTxt)}</span>
                 </div>
                 <div class="fav-entity-actions">
+                  <button type="button" class="seg-btn seg-btn-xs btn-fav-ent-live ${liveOn ? 'active' : ''}" data-idx="${idx}" aria-pressed="${liveOn ? 'true' : 'false'}" title="${liveOn ? 'Desactivar notificación en tiempo real' : 'Activar notificación en tiempo real en Android'}">${liveOn ? '🔔' : '🔕'}</button>
                   ${live ? `<button type="button" class="seg-btn seg-btn-xs active btn-fav-ent-locate" data-idx="${idx}">Mapa</button>` : ''}
                   <button type="button" class="seg-btn seg-btn-xs btn-fav-ent-profile" data-idx="${idx}" title="Ficha histórica de 7 días">7d</button>
                   <button type="button" class="mini-action-btn btn-fav-ent-del" data-idx="${idx}" title="Quitar de favoritos" aria-label="Quitar ${escapeHtml(ent.label || ent.id)} de favoritos">✕</button>
@@ -1535,6 +1674,14 @@ function renderFavorites() {
     btn.addEventListener('click', () => {
       const fav = state.favorites.find((x) => x.id === btn.dataset.id);
       if (fav) openAliasModal(fav);
+    });
+  });
+
+  el.favoritasList.querySelectorAll('.btn-fav-ent-live').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ent = favEntities[Number(btn.dataset.idx)];
+      if (!ent) return;
+      await uiExtras?.setEntityFavoriteLiveNotif(ent.type, ent.id, !ent.liveNotif);
     });
   });
 
@@ -13546,6 +13693,11 @@ function resumeRealtime() {
 
 // Layered back navigation (Escape / Android hardware Back / PWA history)
 async function handleNativeBack() {
+  const favLiveModalEl = document.getElementById('fav-live-notif-modal');
+  if (favLiveModalEl && !favLiveModalEl.classList.contains('hidden')) {
+    uiExtras?.closeFavLiveNotifPrompt?.();
+    return true;
+  }
   const permsModalEl = document.getElementById('permissions-modal');
   if (permsModalEl && !permsModalEl.classList.contains('hidden')) {
     uiExtras?.closePermissionsModal({ dismiss: true });
@@ -13658,6 +13810,39 @@ async function openStopById(stopId, codLinea = '000') {
 
 async function handleDeepLink(link) {
   if (!link) return;
+  if (link.action === 'locate_fav' && link.favId) {
+    const type = link.favType === 'chofer' ? 'chofer' : 'coche';
+    const id = String(link.favId || '').trim().toUpperCase();
+    const favEnt =
+      (uiExtras?.getFavEntities?.() || []).find((f) => f.type === type && String(f.id || '').toUpperCase() === id) || {
+        type,
+        id,
+        label: id,
+        codLinea: Number(link.codLinea) || 0
+      };
+    const enriched = await resolveFavEntityLiveEnrichment(favEnt);
+    if (enriched && enriched.codLinea > 0 && (enriched.lat || enriched.lng)) {
+      locateFleetUnitOnMap({
+        codLinea: enriched.codLinea,
+        lineName: enriched.lineName || `L${enriched.codLinea}`,
+        coche: enriched.coche || '',
+        choferNombre: enriched.choferNombre || '',
+        choferLegajo: enriched.choferLegajo || '',
+        lat: enriched.lat,
+        lng: enriched.lng,
+        bandera: enriched.bandera || '',
+        lastGps: enriched.lastGps || '',
+        lastStopId: enriched.lastStopId || '',
+        desvioRaw: enriched.desvioRaw || '',
+        desvioSec: enriched.desvioSec || 0,
+        enLineaAhora: Boolean(enriched.enLineaAhora),
+        entityType: type
+      });
+      return;
+    }
+    switchTab('favoritas');
+    return;
+  }
   if (link.stopId) {
     await openStopById(link.stopId, link.codLinea);
     return;

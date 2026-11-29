@@ -96,10 +96,24 @@ public class DirectGpsNativePlugin extends Plugin {
     }
 
     public static void dispatchDeepLink(String stopId, String tab, String action) {
+        dispatchDeepLink(stopId, tab, action, null, null, 0);
+    }
+
+    public static void dispatchDeepLink(
+        String stopId,
+        String tab,
+        String action,
+        String favType,
+        String favId,
+        int codLinea
+    ) {
         JSObject link = new JSObject();
         if (stopId != null && !stopId.isEmpty()) link.put("stopId", stopId);
         if (tab != null && !tab.isEmpty()) link.put("tab", tab);
         if (action != null && !action.isEmpty()) link.put("action", action);
+        if (favType != null && !favType.isEmpty()) link.put("favType", favType);
+        if (favId != null && !favId.isEmpty()) link.put("favId", favId);
+        if (codLinea > 0) link.put("codLinea", codLinea);
         pendingLaunchDeepLink = link;
         DirectGpsNativePlugin inst = activeInstance;
         if (inst != null && inst.hasListeners("deepLink")) {
@@ -127,6 +141,15 @@ public class DirectGpsNativePlugin extends Plugin {
                     JSObject data = new JSObject();
                     data.put("alerts", alerts);
                     notifyListeners("watchedAlertsChanged", data, true);
+                } catch (Exception ignored) {}
+            }
+
+            @Override
+            public void onFavWatchesChanged(JSONArray favWatches) {
+                try {
+                    JSObject data = new JSObject();
+                    data.put("favWatches", favWatches);
+                    notifyListeners("favWatchesChanged", data, true);
                 } catch (Exception ignored) {}
             }
         });
@@ -356,11 +379,11 @@ public class DirectGpsNativePlugin extends Plugin {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
-            ret.put("versionName", pi.versionName != null ? pi.versionName : "3.1.9");
+            ret.put("versionName", pi.versionName != null ? pi.versionName : "3.2.0");
             ret.put("versionCode", vCode);
         } catch (Exception e) {
-            ret.put("versionName", "3.1.9");
-            ret.put("versionCode", 319);
+            ret.put("versionName", "3.2.0");
+            ret.put("versionCode", 320);
         }
         boolean batteryIgnoring = true;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -371,7 +394,10 @@ public class DirectGpsNativePlugin extends Plugin {
         ret.put("sdkInt", Build.VERSION.SDK_INT);
         ret.put("deviceModel", Build.MANUFACTURER + " " + Build.MODEL);
         ret.put("serviceRunning", DirectGpsTripService.isServiceRunning());
-        ret.put("activeWatchCount", DirectGpsTripService.loadPersistedWatchesArray(ctx).length());
+        int watchTotal = DirectGpsTripService.loadPersistedWatchesArray(ctx).length()
+            + DirectGpsTripService.loadPersistedFavWatchesArray(ctx).length();
+        ret.put("activeWatchCount", watchTotal);
+        ret.put("activeFavWatchCount", DirectGpsTripService.loadPersistedFavWatchesArray(ctx).length());
         ret.put("ringtoneTitle", DirectGpsTripService.getCustomRingtoneTitle(ctx));
         ret.put("ringtoneUri", DirectGpsTripService.getCustomRingtoneUri(ctx));
         ret.put("batteryUnrestricted", batteryIgnoring);
@@ -385,11 +411,11 @@ public class DirectGpsNativePlugin extends Plugin {
             Context ctx = getContext();
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
-            ret.put("versionName", pi.versionName != null ? pi.versionName : "3.1.9");
+            ret.put("versionName", pi.versionName != null ? pi.versionName : "3.2.0");
             ret.put("versionCode", vCode);
         } catch (Exception e) {
-            ret.put("versionName", "3.1.9");
-            ret.put("versionCode", 319);
+            ret.put("versionName", "3.2.0");
+            ret.put("versionCode", 320);
         }
         call.resolve(ret);
     }
@@ -523,6 +549,37 @@ public class DirectGpsNativePlugin extends Plugin {
             ret.put("alerts", new JSArray(arr.toString()));
         } catch (Exception e) {
             ret.put("alerts", new JSArray());
+        }
+        call.resolve(ret);
+    }
+
+    // ── Notificaciones en tiempo real de Choferes / Coches Favoritos (v3.2.0) ──
+    @PluginMethod
+    public void upsertFavWatch(PluginCall call) {
+        dispatchServiceIntent(DirectGpsTripService.ACTION_UPSERT_FAV_WATCH, call.getData(), true);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void removeFavWatch(PluginCall call) {
+        dispatchServiceIntent(DirectGpsTripService.ACTION_REMOVE_FAV_WATCH, call.getData(), false);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearFavWatches(PluginCall call) {
+        dispatchServiceIntent(DirectGpsTripService.ACTION_CLEAR_FAV_WATCHES, null, false);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getFavWatches(PluginCall call) {
+        JSONArray arr = DirectGpsTripService.loadPersistedFavWatchesArray(getContext());
+        JSObject ret = new JSObject();
+        try {
+            ret.put("favWatches", new JSArray(arr.toString()));
+        } catch (Exception e) {
+            ret.put("favWatches", new JSArray());
         }
         call.resolve(ret);
     }

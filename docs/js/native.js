@@ -156,7 +156,7 @@ export async function initNative({ onBack, onPause, onResume, onDeepLink } = {})
 
     if (plugin.consumeLaunchDeepLink) {
       const pending = await safe(() => plugin.consumeLaunchDeepLink(), null);
-      if (pending && (pending.stopId || pending.tab || pending.action)) {
+      if (pending && (pending.stopId || pending.tab || pending.action || pending.favId)) {
         initialLink = pending;
       }
     }
@@ -186,7 +186,7 @@ export async function initNative({ onBack, onPause, onResume, onDeepLink } = {})
       if (typeof onDeepLink === 'function') {
         safe(() =>
           plugin.addListener('deepLink', (link) => {
-            if (link && (link.stopId || link.tab || link.action)) {
+            if (link && (link.stopId || link.tab || link.action || link.favId)) {
               onDeepLink(link);
             }
           })
@@ -464,6 +464,65 @@ export function onNativeWatchedAlertsChanged(cb) {
     const p = plugin.addListener('watchedAlertsChanged', (ev) => {
       try {
         cb(Array.isArray(ev?.alerts) ? ev.alerts : []);
+      } catch {
+        // ignore
+      }
+    });
+    if (p && typeof p.then === 'function') {
+      p.then((h) => {
+        handle = h;
+      }).catch(() => {});
+    } else {
+      handle = p;
+    }
+  } catch {
+    // ignore
+  }
+  return () => {
+    try {
+      handle?.remove?.();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export async function upsertNativeFavWatch(payload = {}) {
+  const plugin = getDirectGpsNativePlugin();
+  if (!plugin?.upsertFavWatch) return false;
+  await safe(() => plugin.upsertFavWatch(payload));
+  return true;
+}
+
+export async function removeNativeFavWatch(key = '') {
+  const plugin = getDirectGpsNativePlugin();
+  if (!plugin?.removeFavWatch || !key) return false;
+  await safe(() => plugin.removeFavWatch({ key: String(key) }));
+  return true;
+}
+
+export async function clearNativeFavWatches() {
+  const plugin = getDirectGpsNativePlugin();
+  if (!plugin?.clearFavWatches) return false;
+  await safe(() => plugin.clearFavWatches());
+  return true;
+}
+
+export async function getNativeFavWatches() {
+  const plugin = getDirectGpsNativePlugin();
+  if (!plugin?.getFavWatches) return null;
+  const res = await safe(() => plugin.getFavWatches(), null);
+  return Array.isArray(res?.favWatches) ? res.favWatches : [];
+}
+
+export function onNativeFavWatchesChanged(cb) {
+  const plugin = getDirectGpsNativePlugin();
+  if (!plugin?.addListener || typeof cb !== 'function') return () => {};
+  let handle = null;
+  try {
+    const p = plugin.addListener('favWatchesChanged', (ev) => {
+      try {
+        cb(Array.isArray(ev?.favWatches) ? ev.favWatches : []);
       } catch {
         // ignore
       }

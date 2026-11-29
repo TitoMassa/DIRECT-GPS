@@ -15,6 +15,10 @@ import {
   speakViaNativeAndroid,
   upsertNativeWatchAlert,
   removeNativeWatchAlert,
+  upsertNativeFavWatch,
+  removeNativeFavWatch,
+  getNativeFavWatches,
+  onNativeFavWatchesChanged,
   getNotificationRingtone,
   pickNotificationRingtone,
   resetNotificationRingtone,
@@ -43,10 +47,13 @@ import {
 } from './ride-mode.js';
 
 const STORAGE_MAP_STYLE_KEY = 'directgps_map_style_v1'; // 'auto' | 'osm' | 'dark'
-const STORAGE_ALERT_PREFS_KEY = 'directgps_alert_prefs_v1'; // { leadMin: 3|5|8|10, tts: boolean, minuteByMinute: boolean, ttsRate: number, ttsSpeakInDnd: boolean }
-const STORAGE_FAV_ENTITIES_KEY = 'directgps_fav_entities_v1'; // [{ type:'coche'|'chofer', id, label, sub, lineName, codLinea }]
+const STORAGE_ALERT_PREFS_KEY = 'directgps_alert_prefs_v1'; // { leadMin, tts, minuteByMinute, ttsRate, ttsSpeakInDnd, favPosMode, favProgressMode }
+const STORAGE_FAV_ENTITIES_KEY = 'directgps_fav_entities_v1'; // [{ type:'coche'|'chofer', id, label, sub, lineName, codLinea, liveNotif }]
 const STORAGE_SIMPLE_MODE_KEY = 'directgps_simple_mode_v1';
 const STORAGE_PERMS_DISMISSED_KEY = 'directgps_perms_prompt_dismissed_v1';
+
+const VALID_FAV_POS_MODES = ['last_stop', 'street', 'street_intersection'];
+const VALID_FAV_PROGRESS_MODES = ['half_lap', 'full_lap', 'full_shift'];
 
 function esc(str = '') {
   return String(str)
@@ -72,7 +79,8 @@ export function createUiExtras(ctx) {
     getCurrentThemeHex,
     saveFavorites,
     renderFavoritas,
-    ensureLineBranchesLoaded
+    ensureLineBranchesLoaded,
+    resolveFavEntityEnrichment
   } = ctx;
 
   // ── Persistent Extra State ────────────────────────────────────────────────
@@ -84,7 +92,15 @@ export function createUiExtras(ctx) {
     // ignore
   }
 
-  let alertPrefs = { leadMin: 3, tts: false, minuteByMinute: false, ttsRate: 1.02, ttsSpeakInDnd: true };
+  let alertPrefs = {
+    leadMin: 3,
+    tts: false,
+    minuteByMinute: false,
+    ttsRate: 1.02,
+    ttsSpeakInDnd: true,
+    favPosMode: 'street_intersection',
+    favProgressMode: 'half_lap'
+  };
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_ALERT_PREFS_KEY) || 'null');
     if (raw && typeof raw === 'object') {
@@ -96,7 +112,9 @@ export function createUiExtras(ctx) {
         tts: Boolean(raw.tts),
         minuteByMinute: Boolean(raw.minuteByMinute),
         ttsRate: validRate || 1.02,
-        ttsSpeakInDnd: raw.ttsSpeakInDnd !== false
+        ttsSpeakInDnd: raw.ttsSpeakInDnd !== false,
+        favPosMode: VALID_FAV_POS_MODES.includes(raw.favPosMode) ? raw.favPosMode : 'street_intersection',
+        favProgressMode: VALID_FAV_PROGRESS_MODES.includes(raw.favProgressMode) ? raw.favProgressMode : 'half_lap'
       };
     }
   } catch {
@@ -299,7 +317,19 @@ export function createUiExtras(ctx) {
     triggeredCarAlerts.clear();
   }
 
-  // ── 3. Favorite Cars & Drivers ────────────────────────────────────────────
+  // ── 3. Favorite Cars & Drivers (+ Live Android Notifications v3.2.0) ──────
+  function makeFavEntityKey(type, id) {
+    const t = String(type || 'coche').toLowerCase() === 'chofer' ? 'chofer' : 'coche';
+    const norm = String(id || '').trim().toUpperCase().replace(/^#/, '');
+    return norm ? `${t}::${norm}` : '';
+  }
+
+  function findFavEntity(type, id) {
+    const norm = String(id || '').trim().toUpperCase().replace(/^#/, '');
+    const t = String(type || 'coche').toLowerCase() === 'chofer' ? 'chofer' : 'coche';
+    return favEntities.find((f) => f.type === t && String(f.id || '').toUpperCase().replace(/^#/, '') === norm) || null;
+  }
+
   function saveFavEntities() {
     try {
       localStorage.setItem(STORAGE_FAV_ENTITIES_KEY, JSON.stringify(favEntities));
@@ -314,32 +344,294 @@ export function createUiExtras(ctx) {
   }
 
   function isEntityFavorite(type, id) {
-    const norm = String(id || '').trim().toUpperCase();
-    return Boolean(norm && favEntities.some((f) => f.type === type && String(f.id).toUpperCase() === norm));
+    return Boolean(findFavEntity(type, id));
   }
 
-  function toggleEntityFavorite({ type, id, label, sub = '', lineName = '', codLinea = 0 }) {
-    const norm = String(id || '').trim().toUpperCase();
+  function isEntityLiveNotifEnabled(type, id) {
+    return Boolean(findFavEntity(type, id)?.liveNotif);
+  }
+
+  function findQuickLiveSeedForEntity(ent) {
+    if (!ent) return null;
+    const idUp = String(ent.id || '').toUpperCase().replace(/^#/, '');
+    const lblUp = String(ent.label || '').toUpperCase();
+    const pool = getAllLiveUnits?.() || [];
+    return (
+      pool.find((u) => {
+        if (ent.type === 'coche') {
+          return String(u.identificadorCoche || u.coche || '').toUpperCase().replace(/^#/, '') === idUp;
+        }
+        const leg = String(u.choferLegajo || '').toUpperCase();
+        const nom = String(u.choferNombre || '').toUpperCase();
+        return (leg && leg === idUp) || nom === idUp || (lblUp && nom === lblUp);
+      }) || null
+    );
+  }
+
+  function buildFavWatchPayload(ent, seed = null) {
+    const type = ent.type === 'chofer' ? 'chofer' : 'coche';
+    const id = String(ent.id || '').trim().toUpperCase().replace(/^#/, '');
+    const key = makeFavEntityKey(type, id);
+    const s = seed || {};
+    const payload = {
+      key,
+      entityType: type,
+      entityId: id,
+      label: ent.label || (type === 'coche' ? `Coche #${id}` : id),
+      lineName: String(s.lineName || s.descripcionLinea || ent.lineName || '').trim(),
+      codLinea: Number(s.codLinea ?? s.codigoLinea ?? ent.codLinea) || 0,
+      coche: String(s.coche || s.identificadorCoche || (type === 'coche' ? id : '')).trim(),
+      choferNombre: String(s.choferNombre || (type === 'chofer' ? ent.label || '' : '')).trim(),
+      choferLegajo: String(s.choferLegajo || (type === 'chofer' && /^\d+$/.test(id) ? id : '')).trim(),
+      bandera: String(s.bandera || s.realBandera || s.descripcionBandera || s.lastBandera || '').trim(),
+      desvioRaw: String(s.desvioRaw || s.desvio?.raw || s.lastDesvioRaw || '').trim(),
+      desvioSec: Number(s.desvioSec ?? s.desvio?.seconds ?? s.lastDesvioSec) || 0,
+      serviceNum: Number(s.serviceNum ?? s.serviceNumber ?? s.lastServiceNum) || 0,
+      turnoIdx: Number(s.turnoIdx ?? s.turnoIndex ?? s.lastTurnoIdx) || 0,
+      turnoStart: String(s.turnoStart || s.startHHMM || s.lastTurnoStart || '').trim(),
+      turnoEnd: String(s.turnoEnd || s.endHHMM || s.lastTurnoEnd || '').trim(),
+      lapNum: Number(s.lapNum ?? s.lapNumber ?? s.lastLapNum) || 0,
+      shiftLaps: Number(s.shiftLaps ?? s.lastShiftLaps) || 0,
+      lat: Number(s.lat ?? s.rawLat ?? s.lastLat) || 0,
+      lng: Number(s.lng ?? s.rawLng ?? s.lastLng) || 0,
+      lastStopId: String(s.lastStopId || s.stopId || '').trim().toUpperCase(),
+      lastGps: String(s.lastGps || s.ultimaFechaHoraGPS || s.ultimaGps || '').trim(),
+      enLineaAhora: Boolean(s.enLineaAhora ?? (Number(s.lat ?? s.rawLat ?? s.lastLat) ? true : false)),
+      apiBase: getApiBase(),
+      favPosMode: alertPrefs.favPosMode,
+      favProgressMode: alertPrefs.favProgressMode
+    };
+    if (Array.isArray(s.shiftLegs) && s.shiftLegs.length > 0) {
+      payload.shiftLegs = s.shiftLegs;
+      payload.totalLegsInShift = s.shiftLegs.length;
+    }
+    if (typeof s.isSecondHalfOfLap === 'boolean') payload.isSecondHalfOfLap = s.isSecondHalfOfLap;
+    if (Number.isFinite(Number(s.curLegIdxInShift))) payload.curLegIdxInShift = Number(s.curLegIdxInShift);
+    return payload;
+  }
+
+  async function syncFavEntityToNative(ent, { runEnrichment = true } = {}) {
+    if (!ent || !ent.liveNotif) return false;
+    const quickSeed = findQuickLiveSeedForEntity(ent);
+    if (isNative) {
+      await upsertNativeFavWatch(buildFavWatchPayload(ent, quickSeed));
+    }
+    if (runEnrichment && typeof resolveFavEntityEnrichment === 'function') {
+      Promise.resolve(resolveFavEntityEnrichment(ent, quickSeed))
+        .then((enriched) => {
+          if (!enriched || !isEntityLiveNotifEnabled(ent.type, ent.id)) return;
+          if (isNative) {
+            upsertNativeFavWatch(buildFavWatchPayload(ent, enriched));
+          }
+        })
+        .catch(() => {});
+    }
+    return true;
+  }
+
+  function pushFavEntityLiveEnrichment(seed) {
+    if (!seed || !isNative) return;
+    const activeFavs = favEntities.filter((f) => f.liveNotif);
+    if (activeFavs.length === 0) return;
+    const cUp = String(seed.coche || seed.identificadorCoche || '').toUpperCase().replace(/^#/, '');
+    const legUp = String(seed.choferLegajo || '').toUpperCase();
+    const nomUp = String(seed.choferNombre || '').toUpperCase();
+    for (const ent of activeFavs) {
+      const idUp = String(ent.id || '').toUpperCase().replace(/^#/, '');
+      const match =
+        ent.type === 'coche'
+          ? Boolean(cUp && cUp === idUp)
+          : Boolean((legUp && legUp === idUp) || (nomUp && (nomUp === idUp || nomUp === String(ent.label || '').toUpperCase())));
+      if (match) {
+        upsertNativeFavWatch(buildFavWatchPayload(ent, seed));
+      }
+    }
+  }
+
+  function syncProfileLiveNotifBtn() {
+    if (!btnProfileLiveNotif || !activeProfileReq) return;
+    const on = isEntityLiveNotifEnabled(activeProfileReq.type, activeProfileReq.id);
+    btnProfileLiveNotif.classList.toggle('is-active', on);
+    btnProfileLiveNotif.textContent = on ? '🔔 En vivo ✓' : '🔔 En vivo';
+    btnProfileLiveNotif.setAttribute('aria-pressed', String(on));
+  }
+
+  async function setEntityFavoriteLiveNotif(type, id, enabled, { silent = false, autoFavoriteMeta = null } = {}) {
+    const t = String(type || 'coche').toLowerCase() === 'chofer' ? 'chofer' : 'coche';
+    const norm = String(id || '').trim().toUpperCase().replace(/^#/, '');
     if (!norm) return false;
-    const exists = favEntities.some((f) => f.type === type && String(f.id).toUpperCase() === norm);
-    if (exists) {
-      favEntities = favEntities.filter((f) => !(f.type === type && String(f.id).toUpperCase() === norm));
+    let ent = findFavEntity(t, norm);
+    if (!ent && enabled) {
+      ent = {
+        type: t,
+        id: norm,
+        label: autoFavoriteMeta?.label || (t === 'coche' ? `Coche #${norm}` : norm),
+        sub: autoFavoriteMeta?.sub || '',
+        lineName: autoFavoriteMeta?.lineName || '',
+        codLinea: Number(autoFavoriteMeta?.codLinea) || 0,
+        liveNotif: false,
+        syncedNativeOnce: false,
+        addedAt: Date.now()
+      };
+      favEntities.unshift(ent);
+    }
+    if (!ent) return false;
+
+    const key = makeFavEntityKey(t, norm);
+    if (enabled) {
+      await ensureNotificationPermission();
+      syncNotifPermissionButtons();
+      ent.liveNotif = true;
+      ent.syncedNativeOnce = true;
       saveFavEntities();
-      showToast(`${type === 'coche' ? `Coche #${norm}` : label || norm} quitado de favoritos`, 'info', 2200);
+      await syncFavEntityToNative(ent, { runEnrichment: true });
+      syncProfileLiveNotifBtn();
+      if (!silent) {
+        haptic('medium');
+        showToast(
+          isNative
+            ? `Notificación en vivo activada para ${ent.label || norm}`
+            : `Seguimiento en vivo activado para ${ent.label || norm} (notificación Android nativa disponible en la app APK)`,
+          'success',
+          3200
+        );
+      }
+      return true;
+    }
+
+    ent.liveNotif = false;
+    ent.syncedNativeOnce = false;
+    saveFavEntities();
+    if (isNative && key) {
+      await removeNativeFavWatch(key);
+    }
+    syncProfileLiveNotifBtn();
+    if (!silent) {
+      haptic('light');
+      showToast(`Notificación en vivo desactivada para ${ent.label || norm}`, 'info', 2400);
+    }
+    return false;
+  }
+
+  // Modal al agregar un chofer/coche a Favoritos para elegir notificación en vivo en Android
+  const favLiveModal = document.getElementById('fav-live-notif-modal');
+  const favLiveModalSub = document.getElementById('fav-live-modal-sub');
+  const btnFavLiveEnable = document.getElementById('btn-fav-live-enable');
+  const btnFavLiveSkip = document.getElementById('btn-fav-live-skip');
+  const btnFavLiveClose = document.getElementById('btn-fav-live-close');
+  let pendingFavLiveEntity = null;
+
+  function closeFavLiveNotifPrompt() {
+    favLiveModal?.classList.add('hidden');
+    pendingFavLiveEntity = null;
+  }
+
+  function openFavLiveNotifPrompt(ent) {
+    if (!favLiveModal || !ent) return;
+    pendingFavLiveEntity = ent;
+    if (favLiveModalSub) {
+      favLiveModalSub.textContent = `${ent.label || ent.id}${ent.lineName ? ` · Línea ${ent.lineName}` : ''}`;
+    }
+    favLiveModal.classList.remove('hidden');
+  }
+
+  btnFavLiveEnable?.addEventListener('click', async () => {
+    const target = pendingFavLiveEntity;
+    closeFavLiveNotifPrompt();
+    if (target) {
+      await setEntityFavoriteLiveNotif(target.type, target.id, true);
+    }
+  });
+  btnFavLiveSkip?.addEventListener('click', closeFavLiveNotifPrompt);
+  btnFavLiveClose?.addEventListener('click', closeFavLiveNotifPrompt);
+  favLiveModal?.addEventListener('click', (e) => {
+    if (e.target === favLiveModal) closeFavLiveNotifPrompt();
+  });
+
+  function toggleEntityFavorite({ type, id, label, sub = '', lineName = '', codLinea = 0, skipLivePrompt = false }) {
+    const t = String(type || 'coche').toLowerCase() === 'chofer' ? 'chofer' : 'coche';
+    const norm = String(id || '').trim().toUpperCase().replace(/^#/, '');
+    if (!norm) return false;
+    const existing = findFavEntity(t, norm);
+    if (existing) {
+      const key = makeFavEntityKey(t, norm);
+      favEntities = favEntities.filter((f) => !(f.type === t && String(f.id || '').toUpperCase().replace(/^#/, '') === norm));
+      if (existing.liveNotif && isNative && key) {
+        removeNativeFavWatch(key);
+      }
+      saveFavEntities();
+      syncProfileLiveNotifBtn();
+      showToast(`${t === 'coche' ? `Coche #${norm}` : label || norm} quitado de favoritos`, 'info', 2200);
       return false;
     }
-    favEntities.unshift({
-      type,
+    const added = {
+      type: t,
       id: norm,
-      label: label || (type === 'coche' ? `Coche #${norm}` : norm),
+      label: label || (t === 'coche' ? `Coche #${norm}` : norm),
       sub,
       lineName,
       codLinea: Number(codLinea) || 0,
+      liveNotif: false,
+      syncedNativeOnce: false,
       addedAt: Date.now()
-    });
+    };
+    favEntities.unshift(added);
     saveFavEntities();
-    showToast(`${type === 'coche' ? `Coche #${norm}` : label || norm} guardado en Favoritos`, 'success', 2600);
+    syncProfileLiveNotifBtn();
+    showToast(`${t === 'coche' ? `Coche #${norm}` : label || norm} guardado en Favoritos`, 'success', 2400);
+    if (!skipLivePrompt) {
+      openFavLiveNotifPrompt(added);
+    }
     return true;
+  }
+
+  // Sincronización bidireccional con DirectGpsTripService (ej. si el usuario toca "✕ Detener" en la barra de Android)
+  if (isNative) {
+    onNativeFavWatchesChanged((activeList) => {
+      const activeKeys = new Set((activeList || []).map((x) => String(x?.key || '')));
+      let changed = false;
+      for (const ent of favEntities) {
+        const key = makeFavEntityKey(ent.type, ent.id);
+        if (ent.liveNotif && !activeKeys.has(key)) {
+          ent.liveNotif = false;
+          ent.syncedNativeOnce = false;
+          changed = true;
+        }
+      }
+      if (changed) {
+        saveFavEntities();
+        syncProfileLiveNotifBtn();
+      }
+    });
+
+    getNativeFavWatches()
+      .then((nativeList) => {
+        if (!Array.isArray(nativeList)) return;
+        const nativeKeys = new Set(nativeList.map((x) => String(x?.key || '')));
+        let changed = false;
+        for (const ent of favEntities) {
+          if (!ent.liveNotif) continue;
+          const key = makeFavEntityKey(ent.type, ent.id);
+          if (nativeKeys.has(key)) {
+            ent.syncedNativeOnce = true;
+            syncFavEntityToNative(ent, { runEnrichment: true });
+          } else if (ent.syncedNativeOnce) {
+            // El usuario tocó "✕ Detener" desde la notificación de Android con la app cerrada
+            ent.liveNotif = false;
+            ent.syncedNativeOnce = false;
+            changed = true;
+          } else {
+            ent.syncedNativeOnce = true;
+            changed = true;
+            syncFavEntityToNative(ent, { runEnrichment: true });
+          }
+        }
+        if (changed) {
+          saveFavEntities();
+          syncProfileLiveNotifBtn();
+        }
+      })
+      .catch(() => {});
   }
 
   // ── 4. Live Trip Tracker (Android Real-Time Push Notifications + Accessible Subir/Bajar) ──
@@ -380,7 +672,9 @@ export function createUiExtras(ctx) {
     soundEnabled: state.soundEnabled,
     leadMin: alertPrefs.leadMin,
     ttsSpeechRate: alertPrefs.ttsRate,
-    ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd
+    ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd,
+    favPosMode: alertPrefs.favPosMode,
+    favProgressMode: alertPrefs.favProgressMode
   });
 
   // Escuchar acciones enviadas directamente desde los botones de la notificación Android (Subir / Ya subí / Bajar / Detener)
@@ -415,7 +709,9 @@ export function createUiExtras(ctx) {
       minuteByMinute: alertPrefs.minuteByMinute,
       ttsEnabled: alertPrefs.tts,
       soundEnabled: state.soundEnabled,
-      leadMin: alertPrefs.leadMin
+      leadMin: alertPrefs.leadMin,
+      favPosMode: alertPrefs.favPosMode,
+      favProgressMode: alertPrefs.favProgressMode
     });
     const ok = liveTracker.startWaiting({
       stop,
@@ -439,7 +735,9 @@ export function createUiExtras(ctx) {
         soundEnabled: state.soundEnabled,
         leadMin: alertPrefs.leadMin,
         ttsSpeechRate: alertPrefs.ttsRate,
-        ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd
+        ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd,
+        favPosMode: alertPrefs.favPosMode,
+        favProgressMode: alertPrefs.favProgressMode
       });
     }
     if (liveTracker.isOnboard()) {
@@ -474,7 +772,9 @@ export function createUiExtras(ctx) {
       minuteByMinute: alertPrefs.minuteByMinute,
       ttsEnabled: alertPrefs.tts,
       soundEnabled: state.soundEnabled,
-      leadMin: alertPrefs.leadMin
+      leadMin: alertPrefs.leadMin,
+      favPosMode: alertPrefs.favPosMode,
+      favProgressMode: alertPrefs.favProgressMode
     });
     if (state.activeStop && !bus.isFreeTracked && !bus.isCityFleet && !liveTracker.isActive()) {
       liveTracker.startWaiting({
@@ -507,7 +807,7 @@ export function createUiExtras(ctx) {
   }
 
   function hasActiveTrackingSession() {
-    return liveTracker.isActive() || armedCarAlerts.size > 0;
+    return liveTracker.isActive() || armedCarAlerts.size > 0 || favEntities.some((f) => Boolean(f.liveNotif));
   }
 
   // ── 5. 7-Day Cross-Line Car / Driver Profile Modal ────────────────────────
@@ -517,6 +817,7 @@ export function createUiExtras(ctx) {
   const profileBody = document.getElementById('profile-modal-body');
   const btnProfileClose = document.getElementById('btn-profile-close');
   const btnProfileFav = document.getElementById('btn-profile-fav');
+  const btnProfileLiveNotif = document.getElementById('btn-profile-live-notif');
   let activeProfileReq = null;
 
   function closeProfileModal() {
@@ -534,6 +835,21 @@ export function createUiExtras(ctx) {
     const nowFav = toggleEntityFavorite(activeProfileReq);
     btnProfileFav.classList.toggle('is-active', nowFav);
     btnProfileFav.textContent = nowFav ? '★ Favorito' : '☆ Seguir';
+    syncProfileLiveNotifBtn();
+  });
+
+  btnProfileLiveNotif?.addEventListener('click', async () => {
+    if (!activeProfileReq) return;
+    const next = !isEntityLiveNotifEnabled(activeProfileReq.type, activeProfileReq.id);
+    await setEntityFavoriteLiveNotif(activeProfileReq.type, activeProfileReq.id, next, {
+      autoFavoriteMeta: activeProfileReq
+    });
+    if (btnProfileFav) {
+      const isFav = isEntityFavorite(activeProfileReq.type, activeProfileReq.id);
+      btnProfileFav.classList.toggle('is-active', isFav);
+      btnProfileFav.textContent = isFav ? '★ Favorito' : '☆ Seguir';
+    }
+    syncProfileLiveNotifBtn();
   });
 
   let profileOpenSeq = 0;
@@ -569,6 +885,7 @@ export function createUiExtras(ctx) {
       btnProfileFav.classList.toggle('is-active', isFav);
       btnProfileFav.textContent = isFav ? '★ Favorito' : '☆ Seguir';
     }
+    syncProfileLiveNotifBtn();
 
     const linesHtml = profile.lines
       .map(
@@ -1534,6 +1851,16 @@ export function createUiExtras(ctx) {
         b.classList.toggle('active', active);
         b.setAttribute('aria-pressed', String(active));
       });
+      document.querySelectorAll('[data-fav-pos-mode]').forEach((b) => {
+        const active = b.dataset.favPosMode === alertPrefs.favPosMode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      document.querySelectorAll('[data-fav-progress-mode]').forEach((b) => {
+        const active = b.dataset.favProgressMode === alertPrefs.favProgressMode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
       const minChk = document.getElementById('chk-minute-alerts');
       if (minChk) minChk.checked = Boolean(alertPrefs.minuteByMinute);
       const ttsChk = document.getElementById('chk-tts-alerts');
@@ -1543,6 +1870,44 @@ export function createUiExtras(ctx) {
       syncNotifPermissionButtons();
     };
     syncAlertUi();
+
+    document.querySelectorAll('[data-fav-pos-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.favPosMode;
+        if (!VALID_FAV_POS_MODES.includes(next)) return;
+        alertPrefs.favPosMode = next;
+        saveAlertPrefs();
+        liveTracker.syncPrefs({ favPosMode: alertPrefs.favPosMode });
+        syncAlertUi();
+        haptic('light');
+        const lbl =
+          next === 'last_stop'
+            ? 'Última parada vista'
+            : next === 'street'
+              ? 'Nombre de la calle (GPS)'
+              : 'Calle e intersección (GPS)';
+        showToast(`Posición en notificación de favoritos: ${lbl}`, 'success', 2600);
+      });
+    });
+
+    document.querySelectorAll('[data-fav-progress-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.favProgressMode;
+        if (!VALID_FAV_PROGRESS_MODES.includes(next)) return;
+        alertPrefs.favProgressMode = next;
+        saveAlertPrefs();
+        liveTracker.syncPrefs({ favProgressMode: alertPrefs.favProgressMode });
+        syncAlertUi();
+        haptic('light');
+        const lbl =
+          next === 'half_lap'
+            ? 'Cada media vuelta'
+            : next === 'full_lap'
+              ? 'Vuelta entera'
+              : 'Turno entero';
+        showToast(`Barra del bus en favoritos: ${lbl}`, 'success', 2600);
+      });
+    });
 
     document.querySelectorAll('[data-alert-lead]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1694,8 +2059,17 @@ export function createUiExtras(ctx) {
           saveFavorites?.();
         }
         if (Array.isArray(parsed.favEntities)) {
-          favEntities = parsed.favEntities;
+          favEntities = parsed.favEntities.map((f) => ({ ...f, syncedNativeOnce: false }));
           saveFavEntities();
+          if (isNative) {
+            for (const ent of favEntities) {
+              if (ent.liveNotif) {
+                ent.syncedNativeOnce = true;
+                syncFavEntityToNative(ent, { runEnrichment: true });
+              }
+            }
+            saveFavEntities();
+          }
         }
         if (parsed.themeHex) applyThemeColor?.(parsed.themeHex);
         if (parsed.mapStyle) applyMapStyle(parsed.mapStyle, { silent: true });
@@ -1708,7 +2082,13 @@ export function createUiExtras(ctx) {
             tts: Boolean(parsed.alertPrefs.tts),
             minuteByMinute: Boolean(parsed.alertPrefs.minuteByMinute),
             ttsRate: validRate || 1.02,
-            ttsSpeakInDnd: parsed.alertPrefs.ttsSpeakInDnd !== false
+            ttsSpeakInDnd: parsed.alertPrefs.ttsSpeakInDnd !== false,
+            favPosMode: VALID_FAV_POS_MODES.includes(parsed.alertPrefs.favPosMode)
+              ? parsed.alertPrefs.favPosMode
+              : 'street_intersection',
+            favProgressMode: VALID_FAV_PROGRESS_MODES.includes(parsed.alertPrefs.favProgressMode)
+              ? parsed.alertPrefs.favProgressMode
+              : 'half_lap'
           };
           saveAlertPrefs();
           liveTracker.syncPrefs({
@@ -1716,7 +2096,9 @@ export function createUiExtras(ctx) {
             ttsEnabled: alertPrefs.tts,
             minuteByMinute: alertPrefs.minuteByMinute,
             ttsSpeechRate: alertPrefs.ttsRate,
-            ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd
+            ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd,
+            favPosMode: alertPrefs.favPosMode,
+            favProgressMode: alertPrefs.favProgressMode
           });
           syncAlertUi();
           syncSimpleModeUi();
@@ -1777,7 +2159,7 @@ export function createUiExtras(ctx) {
         ? `Activo${watchCount > 0 ? ` · ${watchCount} alerta${watchCount === 1 ? '' : 's'}` : ''}`
         : 'En espera';
       nativeRows = `
-        <div class="diag-row"><span>App Android</span><strong class="mono">v${esc(nativeStatus.versionName || '3.0.0')} · Android ${esc(nativeStatus.androidRelease || '?')}</strong></div>
+        <div class="diag-row"><span>App Android</span><strong class="mono">v${esc(nativeStatus.versionName || '3.2.0')} · Android ${esc(nativeStatus.androidRelease || '?')}</strong></div>
         <div class="diag-row"><span>Dispositivo</span><strong>${esc(nativeStatus.deviceModel || 'Android')}</strong></div>
         <div class="diag-row"><span>Servicio 2° plano</span><strong>${esc(svcTxt)}</strong></div>
         <div class="diag-row"><span>Timbre elegido</span><strong>${esc(nativeStatus.ringtoneTitle || 'Predeterminado')}</strong></div>
@@ -1820,7 +2202,9 @@ export function createUiExtras(ctx) {
     minuteByMinute: alertPrefs.minuteByMinute,
     soundEnabled: state.soundEnabled,
     ttsSpeechRate: alertPrefs.ttsRate,
-    ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd
+    ttsSpeakInDnd: alertPrefs.ttsSpeakInDnd,
+    favPosMode: alertPrefs.favPosMode,
+    favProgressMode: alertPrefs.favProgressMode
   });
   applyMapStyle(mapStylePref, { silent: true });
   syncSimpleModeUi();
@@ -1847,6 +2231,10 @@ export function createUiExtras(ctx) {
     clearTriggeredCarAlerts,
     getFavEntities,
     isEntityFavorite,
+    isEntityLiveNotifEnabled,
+    setEntityFavoriteLiveNotif,
+    pushFavEntityLiveEnrichment,
+    closeFavLiveNotifPrompt,
     toggleEntityFavorite,
     startLiveLineTrack,
     updateLiveTripFromArrivals,

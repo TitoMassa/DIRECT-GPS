@@ -363,22 +363,36 @@ export class LiveTripTracker {
     return this.phase === 'onboard';
   }
 
-  syncPrefs({ minuteByMinute, ttsEnabled, soundEnabled, leadMin, ttsSpeechRate, ttsSpeakInDnd } = {}) {
+  syncPrefs({
+    minuteByMinute,
+    ttsEnabled,
+    soundEnabled,
+    leadMin,
+    ttsSpeechRate,
+    ttsSpeakInDnd,
+    favPosMode,
+    favProgressMode
+  } = {}) {
     if (typeof minuteByMinute === 'boolean') this.minuteByMinute = minuteByMinute;
     if (typeof ttsEnabled === 'boolean') this.ttsEnabled = ttsEnabled;
     if (typeof soundEnabled === 'boolean') this.soundEnabled = soundEnabled;
     if (Number.isFinite(Number(leadMin))) this.leadMin = Number(leadMin);
     if (Number.isFinite(Number(ttsSpeechRate))) this.ttsSpeechRate = Number(ttsSpeechRate);
     if (typeof ttsSpeakInDnd === 'boolean') this.ttsSpeakInDnd = ttsSpeakInDnd;
+    if (typeof favPosMode === 'string' && favPosMode) this.favPosMode = favPosMode;
+    if (typeof favProgressMode === 'string' && favProgressMode) this.favProgressMode = favProgressMode;
     if (this._nativePlugin) {
       const payload = {
         minuteByMinute: this.minuteByMinute,
         ttsEnabled: this.ttsEnabled,
         soundEnabled: this.soundEnabled,
-        leadMin: this.leadMin
+        leadMin: this.leadMin,
+        apiBase: getApiBase()
       };
       if (Number.isFinite(Number(this.ttsSpeechRate))) payload.ttsSpeechRate = Number(this.ttsSpeechRate);
       if (typeof this.ttsSpeakInDnd === 'boolean') payload.ttsSpeakInDnd = this.ttsSpeakInDnd;
+      if (this.favPosMode) payload.favPosMode = this.favPosMode;
+      if (this.favProgressMode) payload.favProgressMode = this.favProgressMode;
       this._nativePlugin.syncPrefs?.(payload).catch(() => {});
     }
     if (this.isActive()) {
