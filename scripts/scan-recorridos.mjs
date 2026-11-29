@@ -12,6 +12,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (typeof globalThis.window === 'undefined') {
+  globalThis.window = { location: { search: '', hostname: '', origin: '' }, addEventListener: () => {} };
+}
+if (typeof globalThis.localStorage === 'undefined') {
+  globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+}
+const { connectRouteEndpoints } = await import('../docs/js/trajectory.js');
+
 const SOAP_ENDPOINT = 'http://clsw.smartmovepro.net/ModuloParadas/SWParadas.asmx';
 const SOAP_NS = 'http://clsw.smartmovepro.net/';
 const SOAP_USER = 'WEB.UPLATENSE';
@@ -197,7 +205,7 @@ async function main() {
       }
     }
 
-    const branches = Array.from(grouped.values());
+    const branches = connectRouteEndpoints(Array.from(grouped.values()));
     await writeFile(path.join(REC_DIR, `${linea.codigo}.json`), JSON.stringify(branches));
     console.log(
       `✓ ${linea.descripcion.padEnd(18)} ramales ${branches.length} · paradas ${branches.reduce((a, b) => a + b.paradas.length, 0)}`

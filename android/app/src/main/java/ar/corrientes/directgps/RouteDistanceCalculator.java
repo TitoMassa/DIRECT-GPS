@@ -94,6 +94,20 @@ public final class RouteDistanceCalculator {
         }
     }
 
+    public static final class BranchStopsBundle {
+        public final int branchIndex;
+        public final String bandera;
+        public final double totalLen;
+        public final List<StopItem> orderedStops;
+
+        BranchStopsBundle(int branchIndex, String bandera, double totalLen, List<StopItem> orderedStops) {
+            this.branchIndex = branchIndex;
+            this.bandera = bandera;
+            this.totalLen = totalLen;
+            this.orderedStops = orderedStops;
+        }
+    }
+
     private static final class RouteBranch {
         final String bandera;
         final double[] lats;
@@ -428,6 +442,88 @@ public final class RouteDistanceCalculator {
             chosenProj.distToLine,
             lastStopId,
             lastStopName
+        );
+    }
+
+    /**
+     * Devuelve todos los ramales (banderas + paradas ordenadas) de una línea 100 % offline
+     * para permitir el cambio automático ilimitado de bandera en Modo A Bordo (Pasajero y Chofer).
+     */
+    public static List<BranchStopsBundle> loadAllBranchesForLine(
+        Context ctx,
+        int codLinea,
+        @Nullable String lineName
+    ) {
+        int resolvedCod = resolveCodLinea(ctx, codLinea, lineName);
+        List<RouteBranch> branches = loadBranches(ctx, resolvedCod);
+        List<BranchStopsBundle> out = new ArrayList<>();
+        if (branches == null || branches.isEmpty()) return out;
+        for (int i = 0; i < branches.size(); i++) {
+            RouteBranch b = branches.get(i);
+            out.add(new BranchStopsBundle(i, b.bandera, b.totalLen, new ArrayList<>(b.orderedStops)));
+        }
+        return out;
+    }
+
+    /**
+     * Encuentra el índice de la bandera siguiente conectada al extremo final del ramal actual.
+     */
+    public static int findNextBranchIndex(
+        Context ctx,
+        int codLinea,
+        @Nullable String lineName,
+        int currentBranchIdx
+    ) {
+        int resolvedCod = resolveCodLinea(ctx, codLinea, lineName);
+        List<RouteBranch> branches = loadBranches(ctx, resolvedCod);
+        if (branches == null || branches.size() <= 1) return 0;
+        int safeIdx = Math.max(0, Math.min(branches.size() - 1, currentBranchIdx));
+        RouteBranch cur = branches.get(safeIdx);
+        int last = cur.lats.length - 1;
+        double bestDist = Double.MAX_VALUE;
+        int bestIdx = -1;
+        for (int i = 0; i < branches.size(); i++) {
+            if (i == safeIdx) continue;
+            RouteBranch cand = branches.get(i);
+            double d = haversineMeters(cur.lats[last], cur.lngs[last], cand.lats[0], cand.lngs[0]);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        return bestIdx >= 0 ? bestIdx : ((safeIdx + 1) % branches.size());
+    }
+
+    /**
+     * Proyecta una coordenada GPS sobre un ramal específico (por índice) para seguimiento ilimitado.
+     */
+    @Nullable
+    public static UnitRouteProjection projectOnSpecificBranch(
+        Context ctx,
+        int codLinea,
+        @Nullable String lineName,
+        int branchIdx,
+        double busLat,
+        double busLng
+    ) {
+        if (!Double.isFinite(busLat) || !Double.isFinite(busLng) || (busLat == 0 && busLng == 0)) {
+            return null;
+        }
+        int resolvedCod = resolveCodLinea(ctx, codLinea, lineName);
+        List<RouteBranch> branches = loadBranches(ctx, resolvedCod);
+        if (branches == null || branches.isEmpty()) return null;
+        int safeIdx = Math.max(0, Math.min(branches.size() - 1, branchIdx));
+        RouteBranch b = branches.get(safeIdx);
+        Projection pr = projectOnBranch(b, busLat, busLng);
+        return new UnitRouteProjection(
+            safeIdx,
+            branches.size(),
+            b.bandera,
+            pr.along,
+            b.totalLen,
+            pr.distToLine,
+            "",
+            ""
         );
     }
 

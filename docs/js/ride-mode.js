@@ -131,25 +131,37 @@ export function buildUberNotificationPayload(snap) {
   const progressBar = buildUberProgressLine(snap.progress01 ?? 0, { segments: 12 });
 
   if (snap.phase === 'onboard') {
-    const nextStopClean = snap.nextStop?.cleanName || 'Fin del recorrido';
+    const isDriver = snap.rideRole === 'driver';
+    const nextStopClean = snap.nextStop?.cleanName || 'Fin de bandera';
     const nextStopShort = shortStopLabel(nextStopClean, 22);
     const distPart =
       Number.isFinite(snap.distToNextM) && snap.distToNextM !== null
         ? ` · ${formatDistance(snap.distToNextM)}`
         : '';
     const remCount = Math.max(0, Number(snap.remainingStops) || 0);
+    const desvioPart = isDriver && snap.driverDesvioRaw ? ` · ${snap.driverDesvioRaw}` : '';
     const title = snap.arrivingNow
       ? `🔔 ARRIBANDO · ${nextStopClean}`
-      : `🚌 A bordo ${lineName}${snap.coche ? ` #${snap.coche}` : ''} → ${nextStopShort}`;
+      : isDriver
+        ? `🎛️ Chofer ${lineName}${snap.coche ? ` #${snap.coche}` : ''}${desvioPart}`
+        : `🚌 A bordo ${lineName}${snap.coche ? ` #${snap.coche}` : ''} → ${nextStopShort}`;
 
     // La línea recta de progreso es exclusiva de arribos; A Bordo muestra un resumen limpio de próxima parada
-    const lines = [
-      `Próxima parada: ${nextStopClean}${distPart}`,
-      `Chofer: ${driverTxt} · Coche ${cocheTxt} · Prog. real: ${schedTxt}`,
-      remCount > 0
-        ? `${remCount} ${remCount === 1 ? 'parada restante' : 'paradas restantes'}${snap.finalStopName ? ` · Fin: ${shortStopLabel(snap.finalStopName, 18)}` : ''}`
-        : 'Llegando a cabecera final'
-    ];
+    const lines = isDriver
+      ? [
+          `Próx: ${nextStopClean}${distPart}`,
+          `${snap.bandera ? `${snap.bandera} · ` : ''}GPS celular${desvioPart}`,
+          remCount > 0
+            ? `${remCount} ${remCount === 1 ? 'parada' : 'paradas'} en bandera`
+            : 'Fin de bandera · continúa siguiente'
+        ]
+      : [
+          `Próxima parada: ${nextStopClean}${distPart}`,
+          `Chofer: ${driverTxt} · Coche ${cocheTxt} · Prog. real: ${schedTxt}`,
+          remCount > 0
+            ? `${remCount} ${remCount === 1 ? 'parada restante' : 'paradas restantes'}${snap.finalStopName ? ` · Fin: ${shortStopLabel(snap.finalStopName, 18)}` : ''}`
+            : 'Fin de bandera · continúa automáticamente'
+        ];
 
     return {
       title,
@@ -158,6 +170,7 @@ export function buildUberNotificationPayload(snap) {
       actions: [{ action: 'alight', title: '🚪 Bajar' }],
       data: {
         phase: 'onboard',
+        rideRole: isDriver ? 'driver' : 'passenger',
         stopId: snap.originStop?.id || '',
         lineName,
         coche: snap.coche || ''
@@ -224,13 +237,17 @@ export function buildUberNotificationPayload(snap) {
  *    ("Arribando, <parada>") usando GPS del celular (con respaldo GPS del colectivo) hasta tocar "Bajar".
  */
 export class LiveTripTracker {
-  constructor({ onUpdate, onToast, onAnnounce, onStopArrival } = {}) {
+  constructor({ onUpdate, onToast, onAnnounce, onStopArrival, onPhoneGps, onBranchRollover, onAlight } = {}) {
     this.onUpdate = onUpdate || (() => {});
     this.onToast = onToast || (() => {});
     this.onAnnounce = onAnnounce || (() => {});
     this.onStopArrival = onStopArrival || (() => {});
+    this.onPhoneGps = onPhoneGps || (() => {});
+    this.onBranchRollover = onBranchRollover || (() => {});
+    this.onAlight = onAlight || (() => {});
 
     this.phase = 'idle'; // 'idle' | 'waiting' | 'boarding_armed' | 'onboard'
+    this.rideRole = 'passenger'; // 'passenger' | 'driver'
     this.lineName = '';
     this.codLinea = 0;
     this.coche = '';
@@ -240,6 +257,9 @@ export class LiveTripTracker {
     this.scheduledHHMM = '';
     this.originStop = null;
     this.branch = null;
+    this.branches = [];
+    this.branchIdx = 0;
+    this.rolloverCount = 0;
     this.orderedStops = [];
 
     // Waiting metrics
@@ -253,6 +273,10 @@ export class LiveTripTracker {
     // Onboard metrics
     this.watchId = null;
     this.lastPhoneGpsMs = 0;
+    this.phoneLat = null;
+    this.phoneLng = null;
+    this.phoneSpeedMps = null;
+    this.phoneHeading = null;
     this.currentAlong = 0;
     this.prevStopAlong = 0;
     this.nextStopIdx = 0;
@@ -260,6 +284,8 @@ export class LiveTripTracker {
     this.arrivingNow = false;
     this.announcedStopIds = new Set();
     this.gpsErrorNotified = false;
+    this.driverDesvioRaw = '';
+    this.driverDesvioSec = null;
 
     // User prefs synced from ui-extras
     this.minuteByMinute = false;
@@ -305,19 +331,31 @@ export class LiveTripTracker {
   }
 
   _applyNativeSnapshot(s) {
+    const prevPhase = this.phase;
     if (!s || !s.phase || s.phase === 'idle') {
+      this._stopPhoneGps();
       this.phase = 'idle';
+      this.rideRole = 'passenger';
       this.arrivingNow = false;
+      this.rolloverCount = 0;
+      this.driverDesvioRaw = '';
+      this.driverDesvioSec = null;
       this._nativeNextStop = null;
       this._nativeRemainingStops = 0;
       this._nativeFinalStopName = '';
       this._nativeUsingPhoneGps = false;
       this._persistSession();
+      if (prevPhase === 'onboard') {
+        this.onAlight();
+      }
       this._emitUpdate();
       return;
     }
 
     this.phase = String(s.phase);
+    if (s.rideRole === 'driver' || s.rideRole === 'passenger') {
+      this.rideRole = s.rideRole;
+    }
     if (s.lineName) this.lineName = String(s.lineName);
     if (Number.isFinite(Number(s.codLinea)) && Number(s.codLinea) > 0) {
       this.codLinea = Number(s.codLinea);
@@ -325,8 +363,14 @@ export class LiveTripTracker {
     this.coche = String(s.coche || '');
     this.choferNombre = String(s.choferNombre || '');
     this.choferLegajo = String(s.choferLegajo || '');
-    this.bandera = String(s.bandera || '');
+    if (s.bandera) this.bandera = String(s.bandera);
     this.scheduledHHMM = String(s.scheduledHHMM || '');
+    if (Number.isFinite(Number(s.onboardBranchIdx))) {
+      this.branchIdx = Math.max(0, Number(s.onboardBranchIdx));
+    }
+    if (Number.isFinite(Number(s.onboardBanderaRollovers))) {
+      this.rolloverCount = Math.max(0, Number(s.onboardBanderaRollovers));
+    }
     if (s.stopId) {
       const prevLat = this.originStop?.id === s.stopId ? this.originStop.lat : NaN;
       const prevLng = this.originStop?.id === s.stopId ? this.originStop.lng : NaN;
@@ -350,6 +394,36 @@ export class LiveTripTracker {
     this._nativeRemainingStops = Number.isFinite(Number(s.remainingStops)) ? Number(s.remainingStops) : 0;
     this._nativeFinalStopName = String(s.finalStopName || '');
     this._nativeUsingPhoneGps = Boolean(s.usingPhoneGps);
+    if (typeof s.driverDesvioRaw === 'string') this.driverDesvioRaw = s.driverDesvioRaw;
+    if (typeof s.driverDesvioSec === 'number' && Number.isFinite(s.driverDesvioSec)) {
+      this.driverDesvioSec = s.driverDesvioSec;
+    }
+
+    // Reenviar la ubicación GPS nativa del celular hacia app.js (Modo Chofer en tiempo real)
+    if (
+      this.phase === 'onboard' &&
+      Number.isFinite(Number(s.phoneLat)) &&
+      Number.isFinite(Number(s.phoneLng)) &&
+      (Number(s.phoneLat) !== 0 || Number(s.phoneLng) !== 0)
+    ) {
+      const pMs = Number(s.phoneGpsMs) || Date.now();
+      if (pMs > this.lastPhoneGpsMs) {
+        this.lastPhoneGpsMs = pMs;
+        this.phoneLat = Number(s.phoneLat);
+        this.phoneLng = Number(s.phoneLng);
+        this.phoneSpeedMps = Number.isFinite(Number(s.phoneSpeedMps)) ? Number(s.phoneSpeedMps) : null;
+        this.phoneHeading = Number.isFinite(Number(s.phoneBearing)) ? Number(s.phoneBearing) : null;
+        this.onPhoneGps({
+          lat: this.phoneLat,
+          lng: this.phoneLng,
+          speedMps: this.phoneSpeedMps,
+          heading: this.phoneHeading,
+          gpsMs: pMs,
+          rideRole: this.rideRole,
+          source: 'native_gps'
+        });
+      }
+    }
 
     this._persistSession();
     this._emitUpdate();
@@ -414,12 +488,15 @@ export class LiveTripTracker {
     const finalStop = this.orderedStops.length > 0 ? this.orderedStops[this.orderedStops.length - 1] : null;
     return {
       phase: this.phase,
+      rideRole: this.rideRole,
       lineName: this.lineName,
       codLinea: this.codLinea,
       coche: this.coche,
       choferNombre: this.choferNombre,
       choferLegajo: this.choferLegajo,
       bandera: this.bandera,
+      branchIdx: this.branchIdx,
+      rolloverCount: this.rolloverCount,
       scheduledHHMM: this.scheduledHHMM,
       originStop: this.originStop,
       distM: this.distM,
@@ -430,6 +507,11 @@ export class LiveTripTracker {
       nextStop,
       prevStop,
       distToNextM: this.distToNextM,
+      phoneLat: this.phoneLat,
+      phoneLng: this.phoneLng,
+      phoneSpeedMps: this.phoneSpeedMps,
+      driverDesvioRaw: this.driverDesvioRaw,
+      driverDesvioSec: this.driverDesvioSec,
       remainingStops:
         this.phase === 'onboard'
           ? useNativeOnboard
@@ -458,11 +540,13 @@ export class LiveTripTracker {
           STORAGE_LIVE_TRIP_KEY,
           JSON.stringify({
             phase: this.phase,
+            rideRole: this.rideRole,
             lineName: this.lineName,
             codLinea: this.codLinea,
             coche: this.coche,
             choferNombre: this.choferNombre,
             bandera: this.bandera,
+            branchIdx: this.branchIdx,
             scheduledHHMM: this.scheduledHHMM,
             originStop: this.originStop,
             minuteByMinute: this.minuteByMinute,
@@ -835,13 +919,107 @@ export class LiveTripTracker {
     this._dispatchNotification({ alertSound: shouldAlert, speechText });
   }
 
+  _resolveBranchesAndActiveIndex(routeBranchesCache = null, explicitBranch = null, explicitBranchIdx = null) {
+    const cached =
+      routeBranchesCache && this.codLinea
+        ? routeBranchesCache.get(Number(this.codLinea)) || []
+        : [];
+    if (Array.isArray(cached) && cached.length > 0) {
+      this.branches = cached;
+    }
+
+    if (explicitBranch) {
+      this.branch = explicitBranch;
+    }
+
+    if (this.branches.length > 0) {
+      if (Number.isInteger(explicitBranchIdx) && explicitBranchIdx >= 0 && explicitBranchIdx < this.branches.length) {
+        this.branchIdx = explicitBranchIdx;
+        this.branch = this.branches[explicitBranchIdx];
+      } else if (this.branch) {
+        const idx = this.branches.indexOf(this.branch);
+        if (idx >= 0) {
+          this.branchIdx = idx;
+        } else {
+          const normBand = String(this.branch.bandera || this.bandera || '').toUpperCase();
+          const byBand = normBand
+            ? this.branches.findIndex((b) => String(b.bandera || '').toUpperCase() === normBand)
+            : -1;
+          this.branchIdx = byBand >= 0 ? byBand : 0;
+        }
+      } else {
+        const normBand = String(this.bandera || '').toUpperCase();
+        let idx = normBand
+          ? this.branches.findIndex((b) => String(b.bandera || '').toUpperCase().includes(normBand))
+          : -1;
+        if (idx < 0 && this.originStop?.id) {
+          idx = this.branches.findIndex((b) =>
+            (b.orderedStops || []).some((s) => String(s.id || '').toUpperCase() === this.originStop.id)
+          );
+        }
+        if (idx < 0) idx = 0;
+        this.branchIdx = idx;
+        this.branch = this.branches[idx];
+      }
+    } else if (this.branch) {
+      this.branches = [this.branch];
+      this.branchIdx = 0;
+    }
+
+    if (this.branch && !this.bandera) {
+      this.bandera = String(this.branch.bandera || this.branch.descripcionBandera || '').trim();
+    }
+  }
+
+  _findNextConnectedBranchIdx(currentIdx) {
+    const list = Array.isArray(this.branches) ? this.branches : [];
+    if (list.length <= 1) return currentIdx;
+    const cur = list[currentIdx];
+    const curPts = cur?.pts;
+    if (!Array.isArray(curPts) || curPts.length === 0) {
+      return (currentIdx + 1) % list.length;
+    }
+    const endPt = curPts[curPts.length - 1];
+    let bestIdx = (currentIdx + 1) % list.length;
+    let bestDist = Infinity;
+    for (let i = 0; i < list.length; i += 1) {
+      if (i === currentIdx) continue;
+      const candPts = list[i]?.pts;
+      if (!Array.isArray(candPts) || candPts.length === 0) continue;
+      const d = distanceMeters(endPt[0], endPt[1], candPts[0][0], candPts[0][1]);
+      if (Number.isFinite(d) && d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  setDriverLiveDesvio(raw = '', sec = null) {
+    if (this.rideRole !== 'driver') return;
+    this.driverDesvioRaw = String(raw || '');
+    this.driverDesvioSec = Number.isFinite(Number(sec)) ? Number(sec) : null;
+  }
+
   /**
-   * Acción "Subir":
-   *  - Si el colectivo ya está llegando (<= 1 min / <= 160 m) o el usuario ya había armado "Subir"
-   *    (o se pidió inmediato), entra DIRECTAMENTE en Modo A Bordo (anunciando cada próxima parada).
-   *  - Si el colectivo todavía está lejos, arma "Subir al llegar" y entra en A Bordo apenas arribe.
+   * Acción "Subir" (Pasajero o Chofer):
+   *  - Modo Pasajero: funciona de forma ilimitada a través de banderas y vueltas hasta tocar "Bajar".
+   *  - Modo Chofer: entra de inmediato usando el GPS en vivo del celular + desvío horario en tiempo real.
    */
-  requestBoard({ immediate = false, bus = null, branch = null, routeBranchesCache = null } = {}) {
+  requestBoard({
+    immediate = false,
+    bus = null,
+    branch = null,
+    routeBranchesCache = null,
+    rideRole = null,
+    driverTripLegs = null,
+    branchIdx = null
+  } = {}) {
+    if (rideRole === 'driver' || rideRole === 'passenger') {
+      this.rideRole = rideRole;
+    }
+    const isDriver = this.rideRole === 'driver';
+
     if (bus) {
       this.lineName = bus.descripcionLinea || this.lineName || 'Línea';
       this.codLinea = Number(bus.codigoLinea) || this.codLinea;
@@ -858,25 +1036,13 @@ export class LiveTripTracker {
       this.branch = branch;
     }
 
-    if (!this.branch && routeBranchesCache && this.codLinea) {
-      const branches = routeBranchesCache.get(Number(this.codLinea)) || [];
-      if (branches.length > 0) {
-        const normBand = String(this.bandera || '').toUpperCase();
-        this.branch =
-          branches.find((b) => normBand && String(b.bandera || '').toUpperCase().includes(normBand)) ||
-          (this.originStop?.id
-            ? branches.find((b) =>
-                (b.orderedStops || []).some((s) => String(s.id || '').toUpperCase() === this.originStop.id)
-              )
-            : null) ||
-          branches[0];
-      }
-    }
+    this._resolveBranchesAndActiveIndex(routeBranchesCache, branch || this.branch, branchIdx);
     if (this.branch) {
       this.orderedStops = normalizeOrderedStopsForRide(this.branch);
     }
 
     const arrivingSoon =
+      isDriver ||
       immediate ||
       this.phase === 'idle' ||
       this.phase === 'boarding_armed' ||
@@ -888,13 +1054,20 @@ export class LiveTripTracker {
         this.onToast('No se encontraron paradas del recorrido para activar Modo A Bordo.', 'warn', 3500);
         return false;
       }
+      if (arrivingSoon) {
+        this.phase = 'onboard';
+        this.rolloverCount = 0;
+      }
       this._nativePlugin
         .requestBoard?.({
           immediate: Boolean(arrivingSoon),
+          rideRole: this.rideRole,
           lineName: this.lineName,
           codLinea: this.codLinea,
           coche: this.coche,
           choferNombre: this.choferNombre,
+          bandera: this.bandera,
+          branchIdx: this.branchIdx,
           scheduledHHMM: this.scheduledHHMM,
           stopId: this.originStop?.id || '',
           stopName: this.originStop?.nombre || '',
@@ -902,23 +1075,41 @@ export class LiveTripTracker {
           ttsEnabled: this.ttsEnabled,
           soundEnabled: this.soundEnabled,
           leadMin: this.leadMin,
-          orderedStops: this._serializeOrderedStops()
+          orderedStops: this._serializeOrderedStops(),
+          driverTripLegs: isDriver && Array.isArray(driverTripLegs) ? driverTripLegs : []
         })
         .catch(() => {});
+
+      // En Modo Chofer activamos también el watch GPS web en primer plano para 1 Hz directo al mapa/desvío
+      if (isDriver) {
+        this._startPhoneGps();
+      }
+
       if (arrivingSoon) {
         this.onToast(
-          `A bordo · ${this.lineName}${this.coche ? ` #${this.coche}` : ''} · Servicio Android activo`,
+          isDriver
+            ? `🎛️ Modo Chofer · ${this.lineName}${this.coche ? ` #${this.coche}` : ''} · GPS celular y desvío en tiempo real`
+            : `🚌 A bordo (Pasajero) · ${this.lineName}${this.coche ? ` #${this.coche}` : ''} · Modo ilimitado activo`,
           'success',
           4200
         );
       } else {
         this.onToast('Subir activado: pasará a Modo A Bordo apenas llegue el colectivo', 'success', 3800);
       }
+      this._persistSession();
+      this._emitUpdate();
       return true;
     }
 
     if (arrivingSoon) {
-      return this.enterOnboardMode({ auto: false, bus, branch: this.branch, routeBranchesCache });
+      return this.enterOnboardMode({
+        auto: false,
+        bus,
+        branch: this.branch,
+        routeBranchesCache,
+        rideRole: this.rideRole,
+        branchIdx: this.branchIdx
+      });
     }
 
     this.phase = 'boarding_armed';
@@ -931,28 +1122,26 @@ export class LiveTripTracker {
   }
 
   /**
-   * Activa el Modo A Bordo estilo Uber: sigue tu viaje parada por parada y anuncia
-   * timbre + "ARRIBANDO, <nombre de parada>" al acercarse a cada próxima parada.
+   * Activa el Modo A Bordo (Pasajero ilimitado o Chofer con GPS del celular).
    */
-  enterOnboardMode({ auto = false, bus = null, branch = null, routeBranchesCache = null } = {}) {
+  enterOnboardMode({
+    auto = false,
+    bus = null,
+    branch = null,
+    routeBranchesCache = null,
+    rideRole = null,
+    branchIdx = null
+  } = {}) {
+    if (rideRole === 'driver' || rideRole === 'passenger') {
+      this.rideRole = rideRole;
+    }
+    const isDriver = this.rideRole === 'driver';
+
     if (branch) this.branch = branch;
     if (!this.branch && bus) {
       this.branch = bus._matchedBranch || bus.trajectory?.branch || null;
     }
-    if (!this.branch && routeBranchesCache && this.codLinea) {
-      const branches = routeBranchesCache.get(Number(this.codLinea)) || [];
-      if (branches.length > 0) {
-        const normBand = String(this.bandera || '').toUpperCase();
-        this.branch =
-          branches.find((b) => normBand && String(b.bandera || '').toUpperCase().includes(normBand)) ||
-          (this.originStop?.id
-            ? branches.find((b) =>
-                (b.orderedStops || []).some((s) => String(s.id || '').toUpperCase() === this.originStop.id)
-              )
-            : null) ||
-          branches[0];
-      }
-    }
+    this._resolveBranchesAndActiveIndex(routeBranchesCache, this.branch, branchIdx);
 
     this.orderedStops = this.branch ? normalizeOrderedStopsForRide(this.branch) : [];
     if (this.orderedStops.length === 0) {
@@ -961,6 +1150,7 @@ export class LiveTripTracker {
     }
 
     this.phase = 'onboard';
+    this.rolloverCount = 0;
     this.announcedStopIds.clear();
     this.arrivingNow = false;
     this.gpsErrorNotified = false;
@@ -969,13 +1159,16 @@ export class LiveTripTracker {
 
     // Determinar el punto de inicio (parada de ascenso o posición del bus)
     let startAlong = 0;
-    if (this.originStop?.id) {
+    if (!isDriver && this.originStop?.id) {
       const idx = this.orderedStops.findIndex((s) => s.id === this.originStop.id);
       if (idx >= 0) {
         startAlong = this.orderedStops[idx].along;
         this.announcedStopIds.add(this.orderedStops[idx].id);
         this.nextStopIdx = Math.min(this.orderedStops.length - 1, idx + 1);
         this.prevStopAlong = startAlong;
+      } else {
+        this.nextStopIdx = Math.min(this.orderedStops.length - 1, 1);
+        this.prevStopAlong = this.orderedStops[0].along;
       }
     } else if (bus && Number.isFinite(Number(bus.lat)) && Number.isFinite(Number(bus.lng)) && this.branch?.pts) {
       const proj = projectOnPolyline(this.branch.pts, this.branch.cum, Number(bus.lat), Number(bus.lng));
@@ -984,6 +1177,9 @@ export class LiveTripTracker {
         const nextI = this.orderedStops.findIndex((s) => s.along > startAlong + 50);
         this.nextStopIdx = nextI >= 0 ? nextI : this.orderedStops.length - 1;
         this.prevStopAlong = this.nextStopIdx > 0 ? this.orderedStops[this.nextStopIdx - 1].along : startAlong;
+      } else {
+        this.nextStopIdx = Math.min(this.orderedStops.length - 1, 1);
+        this.prevStopAlong = this.orderedStops[0].along;
       }
     } else {
       this.nextStopIdx = Math.min(this.orderedStops.length - 1, 1);
@@ -993,7 +1189,9 @@ export class LiveTripTracker {
 
     setKeepAwake(true);
     startBackgroundKeepAlive({
-      title: `A bordo · ${this.lineName}${this.coche ? ` #${this.coche}` : ''}`,
+      title: isDriver
+        ? `Chofer · ${this.lineName}${this.coche ? ` #${this.coche}` : ''}`
+        : `A bordo · ${this.lineName}${this.coche ? ` #${this.coche}` : ''}`,
       artist: this.orderedStops[this.nextStopIdx]?.cleanName || 'En viaje',
       onStop: () => this.alight()
     });
@@ -1002,15 +1200,25 @@ export class LiveTripTracker {
     this._emitUpdate();
 
     const nextClean = this.orderedStops[this.nextStopIdx]?.cleanName || '';
-    const speech = auto
-      ? `El colectivo llegó. Modo a bordo activado en línea ${formatLineaForTts(this.lineName)}.${
-          nextClean ? ` Próxima parada, ${nextClean}.` : ''
-        }`
-      : `Modo a bordo activado en línea ${formatLineaForTts(this.lineName)}${
+    const speech = isDriver
+      ? `Modo chofer activado en línea ${formatLineaForTts(this.lineName)}${
           this.coche ? `, coche ${formatCocheForTts(this.coche)}` : ''
-        }.${nextClean ? ` Próxima parada, ${nextClean}.` : ''}`;
+        }. Guiado por GPS del celular en tiempo real.`
+      : auto
+        ? `El colectivo llegó. Modo pasajero activado en línea ${formatLineaForTts(this.lineName)}.${
+            nextClean ? ` Próxima parada, ${nextClean}.` : ''
+          }`
+        : `Modo pasajero a bordo activado en línea ${formatLineaForTts(this.lineName)}${
+            this.coche ? `, coche ${formatCocheForTts(this.coche)}` : ''
+          }.${nextClean ? ` Próxima parada, ${nextClean}.` : ''}`;
 
-    this.onToast(`A bordo · ${this.lineName}${this.coche ? ` #${this.coche}` : ''} · Avisará cada parada`, 'success', 4200);
+    this.onToast(
+      isDriver
+        ? `🎛️ Modo Chofer · ${this.lineName}${this.coche ? ` #${this.coche}` : ''} · GPS celular en vivo`
+        : `🚌 A bordo (Pasajero) · ${this.lineName}${this.coche ? ` #${this.coche}` : ''} · Modo ilimitado`,
+      'success',
+      4200
+    );
     this._dispatchNotification({ alertSound: auto, speechText: speech, force: true });
     return true;
   }
@@ -1018,21 +1226,56 @@ export class LiveTripTracker {
   _startPhoneGps() {
     this._stopPhoneGps();
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    const isDriver = this.rideRole === 'driver';
     try {
       this.watchId = navigator.geolocation.watchPosition(
         (pos) => {
           if (this.phase !== 'onboard') return;
-          this.lastPhoneGpsMs = Date.now();
-          this.evaluateOnboardPosition(pos.coords.latitude, pos.coords.longitude, 'phone');
+          const nowMs = Date.now();
+          this.lastPhoneGpsMs = nowMs;
+          const lat = Number(pos.coords.latitude);
+          const lng = Number(pos.coords.longitude);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          this.phoneLat = lat;
+          this.phoneLng = lng;
+          this.phoneSpeedMps =
+            Number.isFinite(Number(pos.coords.speed)) && Number(pos.coords.speed) >= 0
+              ? Number(pos.coords.speed)
+              : null;
+          this.phoneHeading =
+            Number.isFinite(Number(pos.coords.heading)) && Number(pos.coords.heading) >= 0
+              ? Number(pos.coords.heading)
+              : null;
+
+          this.onPhoneGps({
+            lat,
+            lng,
+            speedMps: this.phoneSpeedMps,
+            heading: this.phoneHeading,
+            accuracy: Number.isFinite(Number(pos.coords.accuracy)) ? Number(pos.coords.accuracy) : null,
+            gpsMs: nowMs,
+            rideRole: this.rideRole,
+            source: 'web_gps'
+          });
+
+          if (!this._nativePlugin) {
+            this.evaluateOnboardPosition(lat, lng, 'phone');
+          }
         },
         (err) => {
           if (this.phase !== 'onboard' || this.gpsErrorNotified) return;
           this.gpsErrorNotified = true;
           if (err?.code === 1) {
-            this.onToast('Sin GPS del celular: siguiendo la posición satelital del colectivo.', 'info', 3500);
+            this.onToast(
+              this.rideRole === 'driver'
+                ? 'Modo Chofer requiere permiso de ubicación GPS del celular.'
+                : 'Sin GPS del celular: siguiendo la posición satelital del colectivo.',
+              this.rideRole === 'driver' ? 'warn' : 'info',
+              3800
+            );
           }
         },
-        { enableHighAccuracy: true, maximumAge: 4000, timeout: 15000 }
+        { enableHighAccuracy: true, maximumAge: isDriver ? 1000 : 3000, timeout: 15000 }
       );
     } catch {
       // ignore
@@ -1051,11 +1294,13 @@ export class LiveTripTracker {
   }
 
   /**
-   * Respaldo en Modo A Bordo con el GPS en vivo del colectivo cuando el GPS del celular no está disponible.
+   * Respaldo en Modo Pasajero con el GPS en vivo del colectivo cuando el GPS del celular no está disponible.
+   * En Modo Chofer NUNCA usa el GPS del colectivo (se guía exclusivamente por el GPS del celular).
    */
   updateOnboardFromBus(bus) {
     if (this._nativePlugin) return;
     if (this.phase !== 'onboard' || !bus) return;
+    if (this.rideRole === 'driver') return;
     const lat = Number(bus.lat ?? bus.rawLat);
     const lng = Number(bus.lng ?? bus.rawLng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -1065,24 +1310,136 @@ export class LiveTripTracker {
   }
 
   /**
+   * Intenta pasar automáticamente a la siguiente bandera conectada al llegar/cruzar
+   * el final de la bandera actual (o reiniciar vuelta en líneas circulares de 1 sola bandera).
+   * Así Modo A Bordo funciona de forma ILIMITADA sin detenerse nunca al terminar una bandera.
+   */
+  _tryRolloverBranch(lat, lng, curProj) {
+    const curTotalLen =
+      Number(this.branch?.totalLen) ||
+      (Array.isArray(this.branch?.cum) && this.branch.cum.length > 0
+        ? Number(this.branch.cum[this.branch.cum.length - 1])
+        : 0);
+    if (!(curTotalLen > 120)) return null;
+
+    const lastStop = this.orderedStops[this.orderedStops.length - 1] || null;
+    const lastStopAnnounced = Boolean(lastStop && this.announcedStopIds.has(lastStop.id));
+    const nearEnd =
+      this.currentAlong >= curTotalLen - 180 ||
+      (curProj && curProj.along >= curTotalLen - 170) ||
+      (lastStopAnnounced && this.nextStopIdx >= this.orderedStops.length - 1);
+
+    if (!nearEnd) return null;
+
+    // Caso 1: línea circular de una sola bandera -> reiniciar vuelta cuando re-ingresa al inicio
+    if (!Array.isArray(this.branches) || this.branches.length <= 1) {
+      if (
+        curProj &&
+        curProj.perp <= 380 &&
+        this.currentAlong >= curTotalLen - 220 &&
+        curProj.along <= curTotalLen * 0.25
+      ) {
+        this.announcedStopIds.clear();
+        this.currentAlong = curProj.along;
+        this.prevStopAlong = 0;
+        const firstAhead = this.orderedStops.findIndex((s) => s.along > this.currentAlong + 20);
+        this.nextStopIdx = firstAhead >= 0 ? firstAhead : 0;
+        this.arrivingNow = false;
+        this.rolloverCount += 1;
+        this._persistSession();
+        this.onBranchRollover({
+          branch: this.branch,
+          branchIdx: this.branchIdx,
+          bandera: this.bandera,
+          rolloverCount: this.rolloverCount
+        });
+        return curProj;
+      }
+      return null;
+    }
+
+    // Caso 2: línea multi-bandera -> evaluar la siguiente bandera conectada
+    const nextIdx = this._findNextConnectedBranchIdx(this.branchIdx);
+    const nextBranch = this.branches[nextIdx];
+    if (!nextBranch?.pts || nextBranch.pts.length < 2) return null;
+
+    const nextProj = projectOnPolyline(nextBranch.pts, nextBranch.cum, Number(lat), Number(lng));
+    if (!nextProj || nextProj.perp > 450) return null;
+
+    const nextTotalLen =
+      Number(nextBranch.totalLen) ||
+      (Array.isArray(nextBranch.cum) && nextBranch.cum.length > 0
+        ? Number(nextBranch.cum[nextBranch.cum.length - 1])
+        : 0);
+    if (nextTotalLen > 200 && nextProj.along > nextTotalLen * 0.55) return null;
+
+    const distFromLastStop = lastStop ? distanceMeters(lat, lng, lastStop.lat, lastStop.lng) : null;
+    const clearlyOnNext =
+      !curProj ||
+      curProj.perp > 300 ||
+      (nextProj.along >= 45 &&
+        (this.currentAlong >= curTotalLen - 140 ||
+          nextProj.perp + 15 < curProj.perp ||
+          (lastStopAnnounced && nextProj.along >= 35))) ||
+      (lastStopAnnounced && distFromLastStop !== null && distFromLastStop >= 75 && nextProj.along >= 20);
+
+    if (!clearlyOnNext) return null;
+
+    const nextStops = normalizeOrderedStopsForRide(nextBranch);
+    if (nextStops.length === 0) return null;
+
+    this.branchIdx = nextIdx;
+    this.branch = nextBranch;
+    this.bandera = String(nextBranch.bandera || nextBranch.descripcionBandera || this.bandera || '').trim();
+    this.orderedStops = nextStops;
+    this.announcedStopIds.clear();
+    this.currentAlong = nextProj.along;
+    let firstAhead = this.orderedStops.findIndex((s, i) => {
+      if (i === 0 && s.along <= 25 && this.currentAlong >= 15) return false;
+      return s.along >= this.currentAlong - 30;
+    });
+    if (firstAhead < 0) firstAhead = this.orderedStops.length - 1;
+    this.nextStopIdx = firstAhead;
+    this.prevStopAlong = this.nextStopIdx > 0 ? this.orderedStops[this.nextStopIdx - 1].along : 0;
+    this.arrivingNow = false;
+    this.rolloverCount += 1;
+    this._persistSession();
+    this.onBranchRollover({
+      branch: this.branch,
+      branchIdx: this.branchIdx,
+      bandera: this.bandera,
+      rolloverCount: this.rolloverCount
+    });
+    return nextProj;
+  }
+
+  /**
    * Evalúa la posición actual a bordo sobre la polilínea del ramal:
+   *  - Soporta salto automático ILIMITADO entre banderas y vueltas
    *  - Avanza de forma monotónica por `orderedStops`
    *  - Dispara timbre + "ARRIBANDO, <nombre de parada>" al entrar en zona de arribo (<= 155 m)
-   *  - Actualiza la barra recta estilo Uber entre parada anterior y próxima parada.
    */
   evaluateOnboardPosition(lat, lng, source = 'phone') {
     if (this.phase !== 'onboard' || !this.branch?.pts || this.orderedStops.length === 0) {
-      return { announcedStop: null, nextStop: null };
+      return { announcedStop: null, nextStop: null, rolledOver: false };
     }
-    const proj = projectOnPolyline(this.branch.pts, this.branch.cum, Number(lat), Number(lng));
+    let proj = projectOnPolyline(this.branch.pts, this.branch.cum, Number(lat), Number(lng));
+    let rolledOver = false;
+
+    const rolloverProj = this._tryRolloverBranch(Number(lat), Number(lng), proj);
+    if (rolloverProj) {
+      proj = rolloverProj;
+      rolledOver = true;
+    }
+
     if (!proj || proj.perp > 450) {
-      return { announcedStop: null, nextStop: this.orderedStops[this.nextStopIdx] || null };
+      return { announcedStop: null, nextStop: this.orderedStops[this.nextStopIdx] || null, rolledOver };
     }
 
     const curAlong = proj.along;
     // Evitar retrocesos espurios por rebote GPS (> 80 m hacia atrás se ignora)
-    if (curAlong + 80 >= this.currentAlong) {
-      this.currentAlong = Math.max(this.currentAlong, curAlong);
+    if (rolledOver || curAlong + 80 >= this.currentAlong) {
+      this.currentAlong = rolledOver ? curAlong : Math.max(this.currentAlong, curAlong);
     }
 
     // Avanzar el índice si ya pasamos claramente una o más paradas
@@ -1097,7 +1454,7 @@ export class LiveTripTracker {
 
     const nextStop = this.orderedStops[this.nextStopIdx];
     if (!nextStop) {
-      return { announcedStop: null, nextStop: null };
+      return { announcedStop: null, nextStop: null, rolledOver };
     }
 
     const distAlong = nextStop.along - this.currentAlong;
@@ -1120,35 +1477,46 @@ export class LiveTripTracker {
 
       const isFinal = this.nextStopIdx >= this.orderedStops.length - 1;
       const speech = isFinal
-        ? `Arribando, ${nextStop.cleanName}. Fin del recorrido.`
+        ? `Arribando, ${nextStop.cleanName}. Fin de bandera.`
         : `Arribando, ${nextStop.cleanName}.`;
 
       this._emitUpdate();
       this._dispatchNotification({ alertSound: true, speechText: speech, force: true });
-      this.onStopArrival({ stop: nextStop, distM: effDistM, speech, isFinal, source });
-      return { announcedStop, nextStop };
+      this.onStopArrival({ stop: nextStop, distM: effDistM, speech, isFinal, source, rolledOver });
+      return { announcedStop, nextStop, rolledOver };
     }
 
     this._emitUpdate();
     this._dispatchNotification({ alertSound: false });
-    return { announcedStop: null, nextStop };
+    return { announcedStop: null, nextStop, rolledOver };
   }
 
   /**
-   * Acción "Bajar": sale inmediatamente del Modo A Bordo, limpia notificación Android y anuncia por voz.
+   * Acción "Bajar": sale inmediatamente del Modo A Bordo (Pasajero o Chofer), limpia notificación Android y anuncia por voz.
    */
   alight({ silent = false } = {}) {
     if (this.phase === 'idle') return;
     const wasOnboard = this.phase === 'onboard';
+    const wasDriver = this.rideRole === 'driver';
     this._stopPhoneGps();
     cancelPendingSpeech();
     this.phase = 'idle';
+    this.rideRole = 'passenger';
+    this.rolloverCount = 0;
+    this.phoneLat = null;
+    this.phoneLng = null;
+    this.phoneSpeedMps = null;
+    this.phoneHeading = null;
+    this.driverDesvioRaw = '';
+    this.driverDesvioSec = null;
     this.arrivingNow = false;
     this.announcedStopIds.clear();
     this._nativeNextStop = null;
     this._nativeRemainingStops = 0;
     this._nativeFinalStopName = '';
     this._nativeUsingPhoneGps = false;
+
+    this.onAlight({ wasOnboard, wasDriver, silent });
 
     if (this._nativePlugin) {
       const fn = silent ? this._nativePlugin.stopTrip : this._nativePlugin.alight;
@@ -1157,7 +1525,9 @@ export class LiveTripTracker {
       this._emitUpdate();
       if (!silent) {
         const msg = wasOnboard
-          ? 'Bajaste del colectivo. Modo viaje finalizado.'
+          ? wasDriver
+            ? 'Modo chofer finalizado. El colectivo vuelve a usar su GPS.'
+            : 'Bajaste del colectivo. Modo viaje finalizado.'
           : 'Seguimiento en barra de estado detenido.';
         this.onToast(msg, 'info', 2800);
         this.onAnnounce(msg);
@@ -1173,7 +1543,9 @@ export class LiveTripTracker {
 
     if (!silent) {
       const msg = wasOnboard
-        ? 'Bajaste del colectivo. Modo viaje finalizado.'
+        ? wasDriver
+          ? 'Modo chofer finalizado. El colectivo vuelve a usar su GPS.'
+          : 'Bajaste del colectivo. Modo viaje finalizado.'
         : 'Seguimiento en barra de estado detenido.';
       this.onToast(msg, 'info', 2800);
       this.onAnnounce(msg);

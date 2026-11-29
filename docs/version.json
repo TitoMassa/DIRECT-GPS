@@ -1,11 +1,11 @@
 {
-  "version": "3.2.0",
-  "versionCode": 320,
+  "version": "3.2.1",
+  "versionCode": 321,
   "releaseDate": "2026-11-29",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.0/DIRECT-GPS-v3.2.0-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.0",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.1/DIRECT-GPS-v3.2.1-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.1",
   "notes": [
-    "Notificaciones en tiempo real de Android (invencibles en 2° plano) para Choferes y Coches Favoritos: muestran línea, chofer, coche, servicio y turno, número de vuelta, bandera actual, desvío horario y ubicación actual sin redundancias",
-    "Ajustes -> Alertas: elegí si la posición muestra última parada, solo calle o calle e intersección (según último GPS), y si la barra del bus avanza por media vuelta, vuelta entera o turno entero"
+    "Selector al tocar Subir: elegí entre Subir como pasajero (ilimitado entre banderas y vueltas hasta tocar Bajar) o Subir como chofer",
+    "Nuevo Modo Subir como chofer: reemplaza el GPS del coche (~1 min) por el GPS en vivo del celular con desvío horario exacto en tiempo real contra el horario programado, preservando el GPS real del colectivo internamente"
   ]
 }

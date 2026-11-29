@@ -169,6 +169,37 @@ export function formatDesvioFromSec(sec = 0) {
   return `${sign}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
+/**
+ * Formatea un desvío horario al segundo exacto (sin zona muerta de 10 s), ideal para Modo Chofer en tiempo real.
+ */
+export function formatExactDesvioFromSec(sec = 0) {
+  const s = Math.round(sec || 0);
+  if (s === 0) return '00:00';
+  const sign = s > 0 ? '+' : '-';
+  const abs = Math.abs(s);
+  const mm = Math.floor(abs / 60);
+  const ss = abs % 60;
+  return `${sign}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+export function buildExactDesvioObj(sec = 0) {
+  const s = Math.max(-5400, Math.min(3600, Math.round(Number(sec) || 0)));
+  const label = formatExactDesvioFromSec(s);
+  let status = 'ok';
+  if (s > 180) status = 'ahead';
+  else if (s < -180) status = 'late';
+  return {
+    raw: label,
+    status,
+    label,
+    shortLabel: label,
+    sign: s > 0 ? '+' : s < 0 ? '-' : '=',
+    minutes: s / 60,
+    seconds: s,
+    source: 'driver_phone_gps'
+  };
+}
+
 const PLACE_ACCENTS = {
   COLON: 'Colón',
   RIO: 'Río',
@@ -5435,4 +5466,269 @@ export function evaluateFreeBusSchedulePos(
     isPunctualSchedule
   };
 }
+
+/**
+ * Encuentra el índice de la siguiente bandera conectada al final del ramal actual
+ * (permitiendo seguimiento ilimitado vuelta tras vuelta sin cortarse en la cabecera).
+ */
+export function findNextConnectedBranchIndex(branches = [], currentIdx = 0) {
+  if (!Array.isArray(branches) || branches.length <= 1) return 0;
+  const safeIdx = Math.max(0, Math.min(branches.length - 1, Number(currentIdx) || 0));
+  const cur = branches[safeIdx];
+  if (cur?.pts?.length >= 2) {
+    const endPt = cur.pts[cur.pts.length - 1];
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < branches.length; i++) {
+      if (i === safeIdx) continue;
+      const cand = branches[i];
+      if (!cand?.pts?.length) continue;
+      const d = distanceMeters(endPt[0], endPt[1], cand.pts[0][0], cand.pts[0][1]);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) return bestIdx;
+  }
+  return (safeIdx + 1) % branches.length;
+}
+
+/**
+ * Calcula en tiempo real (al segundo exacto) la posición sobre el trazado, la bandera activa
+ * (con cambio automático ilimitado al llegar a cabecera) y el desvío horario REAL del Modo Chofer
+ * usando exclusivamente la ubicación GPS del celular + el horario programado oficial de la línea.
+ */
+export function computeDriverRealTimeDesvio(
+  model,
+  {
+    branches = [],
+    currentBranchIdx = 0,
+    currentTrip = null,
+    serviceNumber = null,
+    blockId = '',
+    lat,
+    lng,
+    nowSec = getArgentinaSecOfDay(),
+    previousAlong = null
+  } = {}
+) {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || !Array.isArray(branches) || branches.length === 0) {
+    return null;
+  }
+
+  let activeIdx = Math.max(0, Math.min(branches.length - 1, Number(currentBranchIdx) || 0));
+  let activeBranch = branches[activeIdx];
+  if (!activeBranch?.pts?.length) return null;
+
+  let activeProj = projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng);
+  let rolledOver = false;
+
+  // 1) Detección automática e ilimitada de cambio de bandera al finalizar la bandera actual
+  if (branches.length >= 2 && activeProj) {
+    const nextIdx = findNextConnectedBranchIndex(branches, activeIdx);
+    const nextBranch = branches[nextIdx];
+    if (nextBranch?.pts?.length >= 2) {
+      const nextProj = projectOnPolyline(nextBranch.pts, nextBranch.cum, numLat, numLng);
+      const curTotal = Math.max(100, activeBranch.totalLen || 0);
+      const nextTotal = Math.max(100, nextBranch.totalLen || 0);
+      const nearCurEnd =
+        activeProj.along >= curTotal - 170 ||
+        (Number.isFinite(Number(previousAlong)) && Number(previousAlong) >= curTotal - 220);
+      const enteredNextLeg =
+        nextProj &&
+        nextProj.perp <= 165 &&
+        nextProj.along >= 40 &&
+        nextProj.along <= nextTotal * 0.55;
+      const clearlyOnNextBranch =
+        nextProj &&
+        activeProj.perp > 160 &&
+        nextProj.perp <= 95 &&
+        nextProj.along <= nextTotal * 0.7;
+
+      if ((nearCurEnd && enteredNextLeg) || clearlyOnNextBranch) {
+        activeIdx = nextIdx;
+        activeBranch = nextBranch;
+        activeProj = nextProj;
+        rolledOver = true;
+      }
+    }
+  } else if (branches.length === 1 && activeProj) {
+    const curTotal = Math.max(100, activeBranch.totalLen || 0);
+    if (Number.isFinite(Number(previousAlong)) && Number(previousAlong) >= curTotal - 220 && activeProj.along <= curTotal * 0.25) {
+      rolledOver = true;
+    }
+  }
+
+  if (!activeProj) return null;
+
+  const activeAlong = activeProj.along;
+  const activeTotalLen = Math.max(1, activeBranch.totalLen || 1);
+  const normActiveBand = normalizeBandera(activeBranch.bandera || '');
+
+  // 2) Resolver el viaje programado activo (con salto automático a nextTrip al cambiar de bandera)
+  let activeTrip = null;
+  const effNowBase = nowSec < 3 * 3600 ? nowSec + 86400 : nowSec;
+
+  const tripMatchesBranch = (tr) => {
+    if (!tr || !tr.points?.length) return false;
+    const tb = normalizeBandera(tr.bandera || tr.branch?.bandera || '');
+    return !normActiveBand || !tb || tb === normActiveBand;
+  };
+
+  if (rolledOver && currentTrip?.nextTrip && tripMatchesBranch(currentTrip.nextTrip)) {
+    activeTrip = currentTrip.nextTrip;
+  } else if (!rolledOver && currentTrip && tripMatchesBranch(currentTrip)) {
+    if (effNowBase >= currentTrip.startSec - 45 * 60 && effNowBase <= currentTrip.endSec + 75 * 60) {
+      activeTrip = currentTrip;
+    }
+  }
+
+  if (!activeTrip && model?.blocks?.length) {
+    const preferredTrips = [];
+    const allTrips = [];
+    for (const blk of model.blocks) {
+      for (const tr of blk.trips || []) {
+        if (!tripMatchesBranch(tr)) continue;
+        allTrips.push(tr);
+        if (
+          (blockId && blk.blockId === blockId) ||
+          (serviceNumber && Number(blk.serviceNumber) === Number(serviceNumber))
+        ) {
+          preferredTrips.push(tr);
+        }
+      }
+    }
+    const pickBest = (pool) => {
+      let best = null;
+      let bestErr = Infinity;
+      for (const tr of pool) {
+        const sc = getTripSecAtAlong(tr, activeAlong);
+        if (sc === null) continue;
+        let diff = Math.abs(sc - effNowBase);
+        if (diff > 43200) diff = 86400 - diff;
+        if (diff < bestErr) {
+          bestErr = diff;
+          best = tr;
+        }
+      }
+      return best && bestErr <= 70 * 60 ? best : null;
+    };
+    activeTrip = pickBest(preferredTrips) || pickBest(allTrips);
+  }
+
+  // 3) Calcular el desvío horario EXACTO en tiempo real desde la posición del celular + horario programado
+  let schedSecAtPos = null;
+  let desvioSec = null;
+  let desvio = null;
+  if (activeTrip) {
+    schedSecAtPos = getTripSecAtAlong(activeTrip, activeAlong);
+    if (schedSecAtPos !== null && Number.isFinite(schedSecAtPos)) {
+      let effNow = nowSec;
+      if (effNow < 3 * 3600 && schedSecAtPos >= 20 * 3600) effNow += 86400;
+      else if (schedSecAtPos < 3 * 3600 && effNow >= 20 * 3600) schedSecAtPos += 86400;
+      desvioSec = Math.max(-5400, Math.min(3600, Math.round(schedSecAtPos - effNow)));
+      desvio = buildExactDesvioObj(desvioSec);
+    }
+  }
+
+  // 4) Posición visual (snapped suavemente a la calle si está sobre la traza <= 65 m, o GPS crudo si se desvió)
+  const sampled = activeProj.perp <= 65 ? sampleBranchAtAlong(activeBranch, activeAlong) : null;
+  const displayLat = sampled ? sampled.lat : numLat;
+  const displayLng = sampled ? sampled.lng : numLng;
+  const headingDeg = sampled?.headingDeg ?? null;
+
+  // 5) Próxima parada sobre la bandera actual
+  let nextStop = null;
+  let distToNextStopM = null;
+  const ordered = activeBranch.orderedStops || [];
+  for (const st of ordered) {
+    if (st.along > activeAlong + 25) {
+      nextStop = st;
+      distToNextStopM = Math.max(0, Math.round(st.along - activeAlong));
+      break;
+    }
+  }
+  if (!nextStop && ordered.length > 0) {
+    nextStop = ordered[ordered.length - 1];
+    distToNextStopM = Math.max(0, Math.round(Math.max(0, nextStop.along - activeAlong)));
+  }
+
+  const bi = activeTrip?.blockInfo || null;
+  return {
+    trip: activeTrip,
+    branch: activeBranch,
+    branchIdx: activeIdx,
+    bandera: activeBranch.bandera || '',
+    banderaColor: activeBranch.color || '',
+    along: activeAlong,
+    totalLen: activeTotalLen,
+    perp: activeProj.perp,
+    lat: displayLat,
+    lng: displayLng,
+    rawPhoneLat: numLat,
+    rawPhoneLng: numLng,
+    headingDeg,
+    schedSecAtPos,
+    desvioSec,
+    desvio,
+    nextStop,
+    distToNextStopM,
+    rolledOver,
+    serviceNumber: bi?.serviceNumber || serviceNumber || null,
+    turnoIndex: bi?.turnoIndex || null,
+    lapNumber: activeTrip?.lapNumber || null,
+    shiftLaps: bi?.shiftLaps || activeTrip?.shiftLaps || null,
+    startHHMM: bi ? formatSecHHMM(bi.startSec) : '',
+    endHHMM: bi ? formatSecHHMM(bi.endSec) : ''
+  };
+}
+
+/**
+ * Serializa los puntos espacio-tiempo (along, sec) de los tramos del servicio/turno actual
+ * para que Android DirectGpsTripService pueda calcular el desvío horario en tiempo real
+ * en Modo Chofer incluso con la pantalla apagada o la app minimizada.
+ */
+export function serializeDriverTripLegs(model, currentTrip = null, serviceNumber = null, maxLegs = 16) {
+  const trips = [];
+  if (currentTrip?.blockInfo?.trips?.length) {
+    const all = currentTrip.blockInfo.trips;
+    const idx = Math.max(0, all.indexOf(currentTrip));
+    for (let i = idx; i < all.length && trips.length < maxLegs; i++) {
+      trips.push(all[i]);
+    }
+    // También incluir el turno siguiente del mismo servicio para continuidad ilimitada tras relevo/cambio de turno
+    const srvNum = currentTrip.blockInfo.serviceNumber || serviceNumber;
+    if (srvNum && model?.blocks?.length) {
+      for (const blk of model.blocks) {
+        if (blk.serviceNumber === srvNum && blk.blockId !== currentTrip.blockInfo.blockId && blk.startSec >= currentTrip.blockInfo.endSec - 600) {
+          for (const tr of blk.trips || []) {
+            if (trips.length >= maxLegs) break;
+            trips.push(tr);
+          }
+        }
+      }
+    }
+  } else if (serviceNumber && model?.blocks?.length) {
+    for (const blk of model.blocks) {
+      if (Number(blk.serviceNumber) === Number(serviceNumber)) {
+        for (const tr of blk.trips || []) {
+          if (trips.length >= maxLegs) break;
+          trips.push(tr);
+        }
+      }
+    }
+  }
+
+  return trips.map((tr) => ({
+    bandera: String(tr.bandera || tr.branch?.bandera || '').trim(),
+    startSec: Math.round(Number(tr.startSec) || 0),
+    endSec: Math.round(Number(tr.endSec) || 0),
+    lapNum: Number(tr.lapNumber) || 0,
+    points: (tr.points || []).map((p) => [Math.round(Number(p.along) || 0), Math.round(Number(p.sec) || 0)])
+  }));
+}
+
 

@@ -80,7 +80,12 @@ export function createUiExtras(ctx) {
     saveFavorites,
     renderFavoritas,
     ensureLineBranchesLoaded,
-    resolveFavEntityEnrichment
+    resolveFavEntityEnrichment,
+    onDriverPhoneGps,
+    onLiveTripAlight,
+    onLiveTripUpdate,
+    prepareDriverBoardContext,
+    startDriverModeForBus
   } = ctx;
 
   // ── Persistent Extra State ────────────────────────────────────────────────
@@ -655,14 +660,21 @@ export function createUiExtras(ctx) {
   }
 
   const liveTracker = new LiveTripTracker({
-    onUpdate: () => {
+    onUpdate: (snap) => {
       syncNotifPermissionButtons();
+      onLiveTripUpdate?.(snap);
     },
     onToast: (msg, kind, dur) => showToast(msg, kind, dur),
     onAnnounce: (msg) => announce(msg, { assertive: true }),
     onStopArrival: ({ stop, speech }) => {
       showToast(`🔔 ARRIBANDO · ${stop.cleanName}`, 'success', 6000, { silent: true });
       announce(speech, { assertive: true });
+    },
+    onPhoneGps: (fix) => {
+      onDriverPhoneGps?.(fix);
+    },
+    onAlight: (info) => {
+      onLiveTripAlight?.(info);
     }
   });
 
@@ -691,11 +703,67 @@ export function createUiExtras(ctx) {
       }
       liveTracker.requestBoard({
         immediate: action === 'board-now',
+        rideRole: 'passenger',
         routeBranchesCache: state.routeBranchesCache
       });
     } else if (action === 'speak' && data?.text) {
       speakIfEnabled(data.text, { afterChime: true, delayMs: 950 });
     }
+  });
+
+  // Modal de selección de modo al tocar "Subir": Pasajero (ilimitado) vs Chofer (GPS del celular)
+  const boardModeModal = document.getElementById('board-mode-modal');
+  const boardModeSub = document.getElementById('board-mode-sub');
+  const btnBoardPassenger = document.getElementById('btn-board-passenger');
+  const btnBoardDriver = document.getElementById('btn-board-driver');
+  const btnBoardModeCancel = document.getElementById('btn-board-mode-cancel');
+  const btnBoardModeClose = document.getElementById('btn-board-mode-close');
+  let pendingBoardBus = null;
+
+  function closeBoardModeModal() {
+    boardModeModal?.classList.add('hidden');
+    pendingBoardBus = null;
+  }
+
+  function openBoardModeModal(bus) {
+    if (!bus) return false;
+    if (!boardModeModal) {
+      requestBoardBus(bus, { rideRole: 'passenger' });
+      return true;
+    }
+    pendingBoardBus = bus;
+    if (boardModeSub) {
+      const lineTxt = bus.descripcionLinea ? `Línea ${bus.descripcionLinea}` : 'Colectivo';
+      const cocheTxt = bus.identificadorCoche ? ` · Coche #${bus.identificadorCoche}` : '';
+      const bandTxt = bus.realBandera || bus.descripcionBandera ? ` · ${bus.realBandera || bus.descripcionBandera}` : '';
+      boardModeSub.textContent = `${lineTxt}${cocheTxt}${bandTxt}`;
+    }
+    boardModeModal.classList.remove('hidden');
+    return true;
+  }
+
+  btnBoardPassenger?.addEventListener('click', async () => {
+    const bus = pendingBoardBus;
+    closeBoardModeModal();
+    if (bus) {
+      haptic('light');
+      await requestBoardBus(bus, { rideRole: 'passenger' });
+    }
+  });
+
+  btnBoardDriver?.addEventListener('click', async () => {
+    const bus = pendingBoardBus;
+    closeBoardModeModal();
+    if (bus) {
+      haptic('medium');
+      await requestBoardBus(bus, { rideRole: 'driver', immediate: true });
+    }
+  });
+
+  btnBoardModeCancel?.addEventListener('click', closeBoardModeModal);
+  btnBoardModeClose?.addEventListener('click', closeBoardModeModal);
+  boardModeModal?.addEventListener('click', (e) => {
+    if (e.target === boardModeModal) closeBoardModeModal();
   });
 
   async function startLiveLineTrack({ stop, lineName, codLinea, bus = null, lockCar = false } = {}) {
@@ -742,6 +810,7 @@ export function createUiExtras(ctx) {
     }
     if (liveTracker.isOnboard()) {
       const snap = liveTracker.getSnapshot();
+      if (snap.rideRole === 'driver') return;
       const matched = (arribos || []).find(
         (b) =>
           (snap.coche && String(b.identificadorCoche || '') === snap.coche) ||
@@ -756,12 +825,18 @@ export function createUiExtras(ctx) {
   function updateLiveTripFromBus(bus) {
     if (!bus || !liveTracker.isOnboard()) return;
     const snap = liveTracker.getSnapshot();
+    if (snap.rideRole === 'driver') return;
     if (snap.coche && String(bus.identificadorCoche || '') !== snap.coche) return;
     liveTracker.updateOnboardFromBus(bus);
   }
 
-  async function requestBoardBus(bus, { immediate = false } = {}) {
+  async function requestBoardBus(bus, { immediate = false, rideRole = null } = {}) {
     if (!bus) return false;
+    if (!rideRole && liveTracker.getSnapshot()?.phase !== 'boarding_armed') {
+      return openBoardModeModal(bus);
+    }
+    const role = rideRole === 'driver' ? 'driver' : 'passenger';
+
     await ensureNotificationPermission();
     syncNotifPermissionButtons();
     const cod = Number(bus.codigoLinea) || 0;
@@ -776,7 +851,28 @@ export function createUiExtras(ctx) {
       favPosMode: alertPrefs.favPosMode,
       favProgressMode: alertPrefs.favProgressMode
     });
-    if (state.activeStop && !bus.isFreeTracked && !bus.isCityFleet && !liveTracker.isActive()) {
+
+    let driverCtx = null;
+    if (role === 'driver') {
+      if (isNative) {
+        try {
+          const st = await getDetailedPermissionsStatus();
+          if (st && !st.locationFine) {
+            await requestStartupPermissions().catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (prepareDriverBoardContext) {
+        try {
+          driverCtx = await prepareDriverBoardContext(bus);
+        } catch {
+          driverCtx = null;
+        }
+      }
+      startDriverModeForBus?.(bus, driverCtx);
+    } else if (state.activeStop && !bus.isFreeTracked && !bus.isCityFleet && !liveTracker.isActive()) {
       liveTracker.startWaiting({
         stop: state.activeStop,
         lineName: bus.descripcionLinea,
@@ -788,11 +884,15 @@ export function createUiExtras(ctx) {
         soundEnabled: state.soundEnabled
       });
     }
+
     return liveTracker.requestBoard({
-      immediate: immediate || Boolean(bus.isFreeTracked || bus.isCityFleet),
+      immediate: role === 'driver' || immediate || Boolean(bus.isFreeTracked || bus.isCityFleet),
+      rideRole: role,
       bus,
-      branch: bus._matchedBranch || bus.trajectory?.branch || null,
-      routeBranchesCache: state.routeBranchesCache
+      branch: driverCtx?.branch || bus._matchedBranch || bus.trajectory?.branch || null,
+      branchIdx: Number.isInteger(driverCtx?.branchIdx) ? driverCtx.branchIdx : null,
+      routeBranchesCache: state.routeBranchesCache,
+      driverTripLegs: driverCtx?.driverTripLegs || []
     });
   }
 
@@ -2239,9 +2339,12 @@ export function createUiExtras(ctx) {
     startLiveLineTrack,
     updateLiveTripFromArrivals,
     updateLiveTripFromBus,
+    openBoardModeModal,
+    closeBoardModeModal,
     requestBoardBus,
     alightFromBus,
     stopLiveTrip,
+    setDriverLiveDesvio: (raw, sec) => liveTracker.setDriverLiveDesvio(raw, sec),
     getLiveTripSnapshot: () => liveTracker.getSnapshot(),
     isLiveTripOnboard: () => liveTracker.isOnboard(),
     hasActiveTrackingSession,

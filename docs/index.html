@@ -676,7 +676,7 @@
           <div class="settings-section-label">Versión de la aplicación</div>
           <div class="settings-toggle-row update-settings-row">
             <div>
-              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.0</span></strong>
+              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.1</span></strong>
               <p class="modal-sub">Se busca una versión nueva al abrir la app y cada 4 horas</p>
             </div>
             <button type="button" id="btn-check-updates" class="secondary-action-btn seg-btn-xs">🔄 Buscar actualizaciones</button>
@@ -795,6 +795,30 @@
         <div class="modal-actions" style="flex-direction:column;gap:8px">
           <button type="button" id="btn-fav-live-enable" class="primary-action-btn" style="width:100%">🔔 Activar notificación en vivo</button>
           <button type="button" id="btn-fav-live-skip" class="secondary-action-btn" style="width:100%">Solo guardar en Favoritos</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Boarding Role Selector Modal: Subir como pasajero vs Subir como chofer (v3.2.1) -->
+    <div id="board-mode-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="board-mode-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div>
+            <h2 id="board-mode-title">🚌 Elegí cómo subir</h2>
+            <p id="board-mode-sub" class="modal-sub">Modo viaje ilimitado</p>
+          </div>
+          <button type="button" id="btn-board-mode-close" class="mini-close-btn" aria-label="Cerrar selector de modo">✕</button>
+        </div>
+        <div class="modal-actions" style="flex-direction:column;gap:10px;margin-top:8px">
+          <button type="button" id="btn-board-passenger" class="primary-action-btn" style="width:100%;text-align:left;padding:12px 14px;display:flex;flex-direction:column;gap:3px;align-items:flex-start">
+            <strong style="font-size:14px">🚌 Subir como pasajero</strong>
+            <span style="font-size:11.5px;opacity:0.88;font-weight:500;line-height:1.35">Avisa cada próxima parada y cambia automáticamente de bandera de forma ilimitada hasta que toques Bajar.</span>
+          </button>
+          <button type="button" id="btn-board-driver" class="secondary-action-btn" style="width:100%;text-align:left;padding:12px 14px;display:flex;flex-direction:column;gap:3px;align-items:flex-start;border-color:rgba(16,185,129,0.45)">
+            <strong style="font-size:14px">🎛️ Subir como chofer</strong>
+            <span style="font-size:11.5px;opacity:0.85;font-weight:500;line-height:1.35">Usa el GPS del celular en lugar del GPS del coche, con posición y desvío horario en tiempo real segundo a segundo (ilimitado).</span>
+          </button>
+          <button type="button" id="btn-board-mode-cancel" class="secondary-action-btn" style="width:100%">Cancelar</button>
         </div>
       </div>
     </div>

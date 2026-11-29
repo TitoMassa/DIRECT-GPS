@@ -32,7 +32,11 @@ const {
   evaluateTripState,
   evaluateFreeBusSchedulePos,
   detectEndingServiceBusForStop,
-  getArgentinaSecOfDay
+  getArgentinaSecOfDay,
+  computeDriverRealTimeDesvio,
+  serializeDriverTripLegs,
+  buildExactDesvioObj,
+  formatExactDesvioFromSec
 } = await importLocal('docs/js/predictor.js');
 const { BusSimulator } = await importLocal('docs/js/simulator.js');
 const { parseDesvioHorario, distanceMeters } = await importLocal('docs/js/api.js');
@@ -363,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v116') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v116 & direct-gps-data-v7');
+    assert.ok(sw.includes('direct-gps-v117') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v117 & direct-gps-data-v7');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2033,7 +2037,8 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
 
   const appJsSrc = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
   assert.ok(
-    appJsSrc.includes("version: 'v3.2.0'") &&
+    appJsSrc.includes("version: 'v3.2.1'") &&
+      appJsSrc.includes("version: 'v3.2.0'") &&
       appJsSrc.includes('resolveFavEntityLiveEnrichment') &&
       appJsSrc.includes('btn-fav-ent-live') &&
       appJsSrc.includes("link.action === 'locate_fav'") &&
@@ -2043,11 +2048,243 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       appJsSrc.includes('hasOfficialSoapEta') &&
       appJsSrc.includes('STORAGE_ARMED_ALERTS_KEY') &&
       appJsSrc.includes('checkAndPromptMissingPermissions'),
-    'app.js must include v3.2.0 fav live notification enrichment/toggles/deep-link plus all prior v3.1.x guarantees'
+    'app.js must include v3.2.1 + v3.2.0 guarantees plus all prior v3.1.x guarantees'
   );
   assert.equal(/function pauseRealtime\(\)[\s\S]{0,400}state\.isAppPaused\s*=\s*true/.test(appJsSrc), false, 'pauseRealtime must NOT suspend the app on minimize');
 
-  console.log('  ✓ Verified v3.2.0 Invincible Favorite Car/Driver Live Android Notifications + 3x3 Settings, v3.1.9 7-Day History Hydration, v3.1.8 Connected Polylines & Prior Rules');
+  // 10m) v3.2.1 Unlimited "Subir como pasajero" + "Subir como chofer" (Phone GPS & Real-Time Desvío Horario)
+  {
+    // 1. Exact 1-second desvío formatting & status thresholds
+    assert.equal(formatExactDesvioFromSec(0), '00:00');
+    assert.equal(formatExactDesvioFromSec(125), '+02:05');
+    assert.equal(formatExactDesvioFromSec(-95), '-01:35');
+    const objAhead = buildExactDesvioObj(200);
+    assert.equal(objAhead.raw, '+03:20');
+    assert.equal(objAhead.status, 'ahead');
+    assert.equal(objAhead.source, 'driver_phone_gps');
+    const objOk = buildExactDesvioObj(45);
+    assert.equal(objOk.raw, '+00:45');
+    assert.equal(objOk.status, 'ok');
+    const objLate = buildExactDesvioObj(-240);
+    assert.equal(objLate.raw, '-04:00');
+    assert.equal(objLate.status, 'late');
+
+    // 2. Build a 2-branch connected circular loop (~1000 m per bandera, 0 m gap at both endpoints)
+    const pStart = [-27.4700, -58.8400];
+    const pMidA = [-27.4700, -58.8350];
+    const pEndA = [-27.4700, -58.8300]; // ~987 m east
+    const pMidB = [-27.4745, -58.8350]; // south return corridor so IDA and VUELTA are clearly separated
+    const lenA1 = distanceMeters(pStart[0], pStart[1], pMidA[0], pMidA[1]);
+    const lenA2 = distanceMeters(pMidA[0], pMidA[1], pEndA[0], pEndA[1]);
+    const lenA = lenA1 + lenA2;
+    const lenB1 = distanceMeters(pEndA[0], pEndA[1], pMidB[0], pMidB[1]);
+    const lenB2 = distanceMeters(pMidB[0], pMidB[1], pStart[0], pStart[1]);
+    const lenB = lenB1 + lenB2;
+
+    const branchIda = {
+      bandera: 'IDA CENTRO',
+      color: '#eab308',
+      pts: [pStart, pMidA, pEndA],
+      cum: [0, lenA1, lenA],
+      totalLen: lenA,
+      orderedStops: [
+        { id: 'A1', nombre: 'Parada A1', lat: pStart[0], lng: pStart[1], along: 0 },
+        { id: 'A2', nombre: 'Parada A2', lat: pMidA[0], lng: pMidA[1], along: lenA1 },
+        { id: 'A3', nombre: 'Parada A3 Final', lat: pEndA[0], lng: pEndA[1], along: lenA }
+      ]
+    };
+    const branchVuelta = {
+      bandera: 'VUELTA BARRIO',
+      color: '#3b82f6',
+      pts: [pEndA, pMidB, pStart],
+      cum: [0, lenB1, lenB],
+      totalLen: lenB,
+      orderedStops: [
+        { id: 'B1', nombre: 'Parada B1', lat: pEndA[0], lng: pEndA[1], along: 0 },
+        { id: 'B2', nombre: 'Parada B2', lat: pMidB[0], lng: pMidB[1], along: lenB1 },
+        { id: 'B3', nombre: 'Parada B3 Final', lat: pStart[0], lng: pStart[1], along: lenB }
+      ]
+    };
+    const branchesCache = new Map([[901, [branchIda, branchVuelta]]]);
+
+    // 3. Verify LiveTripTracker "Subir como pasajero" is UNLIMITED across banderas and vueltas
+    const announcements = [];
+    const rollovers = [];
+    const tracker = new LiveTripTracker({
+      onStopArrival: (ev) => announcements.push(ev),
+      onBranchRollover: (ev) => rollovers.push(ev)
+    });
+    const okBoard = tracker.requestBoard({
+      immediate: true,
+      rideRole: 'passenger',
+      bus: { codigoLinea: 901, descripcionLinea: '101A', identificadorCoche: '55', realBandera: 'IDA CENTRO', lat: pStart[0], lng: pStart[1] },
+      branch: branchIda,
+      routeBranchesCache: branchesCache
+    });
+    assert.equal(okBoard, true, 'Passenger requestBoard must succeed');
+    assert.equal(tracker.phase, 'onboard');
+    assert.equal(tracker.rideRole, 'passenger');
+    assert.equal(tracker.branchIdx, 0);
+
+    // Move along IDA to A2 and final stop A3
+    tracker.evaluateOnboardPosition(pMidA[0], pMidA[1], 'phone');
+    const atEndA = tracker.evaluateOnboardPosition(pEndA[0], pEndA[1], 'phone');
+    assert.equal(atEndA.announcedStop?.id, 'A3', 'Must announce last stop of IDA bandera');
+    assert.ok(announcements[announcements.length - 1].speech.includes('Fin de bandera'), 'Last stop speech must say Fin de bandera (not Fin del recorrido)');
+    assert.equal(tracker.phase, 'onboard', 'Must stay onboard after finishing bandera 0');
+
+    // Cross into VUELTA BARRIO -> MUST automatically roll over to branch 1!
+    const onVueltaMid = tracker.evaluateOnboardPosition(pMidB[0], pMidB[1], 'phone');
+    assert.equal(onVueltaMid.rolledOver, true, 'Must automatically rollover from IDA to VUELTA');
+    assert.equal(tracker.branchIdx, 1, 'Active branchIdx must now be 1 (VUELTA)');
+    assert.equal(tracker.rolloverCount, 1);
+    assert.equal(rollovers.length, 1);
+    assert.equal(onVueltaMid.announcedStop?.id, 'B2', 'Must immediately announce stops on VUELTA after rollover');
+
+    // Finish VUELTA at B3 and cross back onto IDA -> MUST roll over again (unlimited vueltas!)
+    tracker.evaluateOnboardPosition(pStart[0], pStart[1], 'phone');
+    const backOnIda = tracker.evaluateOnboardPosition(pMidA[0], pMidA[1], 'phone');
+    assert.equal(backOnIda.rolledOver, true, 'Must rollover a second time back to IDA (unlimited laps)');
+    assert.equal(tracker.branchIdx, 0);
+    assert.equal(tracker.rolloverCount, 2);
+    assert.equal(tracker.phase, 'onboard', 'Passenger mode must remain onboard indefinitely until alight()');
+
+    let alightedFlag = false;
+    tracker.onAlight = () => {
+      alightedFlag = true;
+    };
+    tracker.alight({ silent: true });
+    assert.equal(tracker.phase, 'idle');
+    assert.equal(alightedFlag, true, 'alight() must fire onAlight callback');
+
+    // 4. Verify computeDriverRealTimeDesvio + serializeDriverTripLegs (exact real-time desvío & multi-bandera rollover)
+    const trip1 = {
+      tripKey: 'T1',
+      blockId: 'BLK1',
+      serviceNumber: 3,
+      turnoIndex: 1,
+      lapNumber: 1,
+      shiftLaps: 4,
+      bandera: 'IDA CENTRO',
+      normBandera: normalizeBandera('IDA CENTRO'),
+      startSec: 36000, // 10:00:00
+      endSec: 36600,   // 10:10:00 (600 s total -> midpoint is 10:05:00 = 36300)
+      totalLen: lenA,
+      points: [
+        { along: 0, sec: 36000 },
+        { along: lenA1, sec: 36300 },
+        { along: lenA, sec: 36600 }
+      ]
+    };
+    const trip2 = {
+      tripKey: 'T2',
+      blockId: 'BLK1',
+      serviceNumber: 3,
+      turnoIndex: 1,
+      lapNumber: 1.5,
+      shiftLaps: 4,
+      bandera: 'VUELTA BARRIO',
+      normBandera: normalizeBandera('VUELTA BARRIO'),
+      startSec: 36600, // 10:10:00
+      endSec: 37200,   // 10:20:00 (midpoint is 10:15:00 = 36900)
+      totalLen: lenB,
+      points: [
+        { along: 0, sec: 36600 },
+        { along: lenB1, sec: 36900 },
+        { along: lenB, sec: 37200 }
+      ]
+    };
+    const fakeModel = {
+      trips: [trip1, trip2],
+      blocks: [{ blockId: 'BLK1', serviceNumber: 3, turnoIndex: 1, shiftLaps: 4, trips: [trip1, trip2] }]
+    };
+
+    // At midpoint of IDA (scheduled 10:05:00 = 36300), actual time 10:03:00 (36180) -> +02:00 ahead
+    const evalAhead = computeDriverRealTimeDesvio(fakeModel, {
+      branches: [branchIda, branchVuelta],
+      currentBranchIdx: 0,
+      currentTrip: trip1,
+      serviceNumber: 3,
+      blockId: 'BLK1',
+      lat: pMidA[0],
+      lng: pMidA[1],
+      nowSec: 36180,
+      previousAlong: 0
+    });
+    assert.ok(evalAhead, 'computeDriverRealTimeDesvio must return evaluation');
+    assert.equal(evalAhead.desvioSec, 120, 'Midpoint at 10:03 vs 10:05 sched must be +120s');
+    assert.equal(evalAhead.desvio.raw, '+02:00');
+    assert.equal(evalAhead.branchIdx, 0);
+
+    // Same position 3 minutes later (10:06:30 = 36390) -> -01:30 late!
+    const evalLate = computeDriverRealTimeDesvio(fakeModel, {
+      branches: [branchIda, branchVuelta],
+      currentBranchIdx: 0,
+      currentTrip: trip1,
+      serviceNumber: 3,
+      blockId: 'BLK1',
+      lat: pMidA[0],
+      lng: pMidA[1],
+      nowSec: 36390,
+      previousAlong: evalAhead.along
+    });
+    assert.equal(evalLate.desvioSec, -90, 'Midpoint at 10:06:30 vs 10:05 sched must be -90s');
+    assert.equal(evalLate.desvio.raw, '-01:30');
+
+    // Move to end of IDA then into VUELTA midpoint (scheduled 10:15:00 = 36900) at exact 10:15:00 -> rollover + 00:00!
+    const evalRoll = computeDriverRealTimeDesvio(fakeModel, {
+      branches: [branchIda, branchVuelta],
+      currentBranchIdx: 0,
+      currentTrip: trip1,
+      serviceNumber: 3,
+      blockId: 'BLK1',
+      lat: pMidB[0],
+      lng: pMidB[1],
+      nowSec: 36900,
+      previousAlong: lenA - 30
+    });
+    assert.equal(evalRoll.rolledOver, true, 'Driver Mode must roll over automatically to next bandera');
+    assert.equal(evalRoll.branchIdx, 1, 'Driver Mode must switch to branchIdx 1 (VUELTA)');
+    assert.equal(evalRoll.trip?.tripKey, 'T2', 'Driver Mode must advance active trip to T2');
+    assert.equal(evalRoll.desvioSec, 0, 'Midpoint of VUELTA at 10:15:00 must be exactly 0s');
+    assert.equal(evalRoll.desvio.raw, '00:00');
+
+    // Verify native trip legs serialization for background Android Driver Mode
+    const legs = serializeDriverTripLegs(fakeModel, trip1, 3, 12);
+    assert.equal(legs.length, 2, 'serializeDriverTripLegs must serialize both T1 and T2');
+    assert.equal(legs[0].bandera, 'IDA CENTRO');
+    assert.equal(legs[1].bandera, 'VUELTA BARRIO');
+    assert.ok(legs[0].points.length >= 2 && legs[1].points.length >= 2);
+
+    // 5. Verify HTML modal, JS internal bus GPS preservation, and Android native Driver Mode + unlimited rollover
+    const idxHtml321 = await fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8');
+    for (const tok of ['id="board-mode-modal"', 'id="btn-board-passenger"', 'id="btn-board-driver"', 'Subir como pasajero', 'Subir como chofer', 'v3.2.1']) {
+      assert.ok(idxHtml321.includes(tok), `docs/index.html must include ${tok}`);
+    }
+    const uiExtras321 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'ui-extras.js'), 'utf8');
+    for (const tok of ['openBoardModeModal', 'closeBoardModeModal', 'btn-board-passenger', 'btn-board-driver', "rideRole: 'driver'", 'onDriverPhoneGps', 'onLiveTripAlight']) {
+      assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
+    }
+    for (const tok of ['state.driverMode', 'snapshotInternalBusGps', '_internalBusGps', 'restoreInternalBusGps', 'applyDriverPhoneGpsOverrideToBus', 'computeDriverRealTimeDesvio', 'openBoardModeModal', 'Bajar (Chofer)']) {
+      assert.ok(appJsSrc.includes(tok), `docs/js/app.js must include ${tok}`);
+    }
+    const tripSvcJava321 = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'),
+      'utf8'
+    );
+    for (const tok of ['rideRole', 'tryRolloverToNextBandera', 'recomputeDriverDesvioFromAlong', 'driverTripLegsJson', 'resolveInitialOnboardBranchIndex', 'Fin de bandera.']) {
+      assert.ok(tripSvcJava321.includes(tok), `DirectGpsTripService.java must include ${tok}`);
+    }
+    const routeCalcJava321 = await fs.readFile(
+      path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'RouteDistanceCalculator.java'),
+      'utf8'
+    );
+    for (const tok of ['BranchStopsBundle', 'loadAllBranchesForLine', 'findNextBranchIndex', 'projectOnSpecificBranch']) {
+      assert.ok(routeCalcJava321.includes(tok), `RouteDistanceCalculator.java must include ${tok}`);
+    }
+  }
+
+  console.log('  ✓ Verified v3.2.1 Unlimited Subir como Pasajero + Subir como Chofer (Phone GPS & Real-Time Desvío), v3.2.0 Favorite Live Notifications, v3.1.9 7d History & Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');

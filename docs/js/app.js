@@ -55,7 +55,10 @@ import {
   getTripLocalSpeedMps,
   getPaceAdjustedTripSpeedMps,
   projectAlongTripBySeconds,
-  measureTripPaceFactor
+  measureTripPaceFactor,
+  computeDriverRealTimeDesvio,
+  serializeDriverTripLegs,
+  buildExactDesvioObj
 } from './predictor.js';
 import { BusSimulator, parseGpsTimestampMs } from './simulator.js';
 import { TransitMap } from './map.js';
@@ -181,6 +184,29 @@ const state = {
   completedTripsByStop: new Map(), // `${dayKey}:${stopId}` -> Set<`${codLinea}:${tripKey}`>
   downstreamProbeCache: new Map(), // `${codLinea}:${terminalStopId}` -> { ts, arribos }
   corridorFleet: [], // Latest parallel corridor-radar units returned by Worker (/api/arribos-linea & /api/arribos)
+
+  // Driver Mode ("Subir como chofer"): phone GPS overrides displayed bus position & desvio in real time
+  // while the app preserves real bus GPS internally on bus._internalBusGps and state.lastRealGpsByUnit
+  driverMode: {
+    active: false,
+    codLinea: 0,
+    lineName: '',
+    coche: '',
+    busKey: '',
+    serviceNumber: null,
+    turnoIndex: null,
+    blockId: null,
+    currentTrip: null,
+    branchIdx: 0,
+    previousAlong: null,
+    phoneLat: null,
+    phoneLng: null,
+    phoneSpeedMps: null,
+    phoneHeading: null,
+    phoneGpsMs: 0,
+    lastEval: null,
+    timerId: null
+  },
 
   // Catalog & Drilldown
   lineas: [],
@@ -377,6 +403,15 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v3.2.1',
+    date: '29/11/2026 · 06:15 hs',
+    items: [
+      '<strong>Selector de modo al tocar «Subir» (Pasajero vs. Chofer):</strong> ahora al apretar <strong>Subir</strong> se abre un cuadro para elegir entre <strong>🚌 Subir como pasajero</strong> o <strong>🎛️ Subir como chofer</strong>.',
+      '<strong>Modo Pasajero ilimitado entre banderas y vueltas:</strong> al llegar al final de una bandera ya no se detiene el modo a bordo; pasa automáticamente a la bandera siguiente conectada y continúa anunciando paradas vuelta tras vuelta hasta que toques <strong>Bajar</strong>.',
+      '<strong>Nuevo Modo «Subir como chofer» con GPS del celular y desvío horario en tiempo real:</strong> el colectivo seleccionado deja de guiarse por el GPS satelital de la unidad (~1 min) y pasa a usar el <strong>GPS en vivo del celular</strong> segundo a segundo, calculando un <strong>desvío horario exacto en tiempo real</strong> contra el horario programado oficial (incluso en 2° plano en Android). Internamente la app sigue conservando los datos GPS reales del colectivo sin alterar la telemetría y los restaura automáticamente al tocar <strong>Bajar</strong>.'
+    ]
+  },
   {
     version: 'v3.2.0',
     date: '29/11/2026 · 05:10 hs',
@@ -948,6 +983,412 @@ async function resolveFavEntityLiveEnrichment(ent, quickSeed = null) {
   return baseOut;
 }
 
+// ============================================================================
+// Driver Mode ("Subir como chofer"): Phone GPS live override + real-time desvío
+// Preserves the real bus telemetry internally on `bus._internalBusGps` at all times.
+// ============================================================================
+
+async function prepareDriverBoardContext(bus) {
+  const cod = Number(bus?.codigoLinea) || 0;
+  if (!cod) return null;
+  await ensureScheduleAssetsLoaded([cod]).catch(() => {});
+  const branches = state.routeBranchesCache.get(cod) || [];
+  const { model } = buildEffectiveLineScheduleModel(cod, branches, getArgentinaDayKey());
+
+  let branch = bus._matchedBranch || bus.trajectory?.branch || null;
+  let branchIdx = -1;
+  if (branch && branches.length > 0) {
+    branchIdx = branches.indexOf(branch);
+    if (branchIdx < 0) {
+      const norm = normalizeBandera(branch.bandera || bus.realBandera || bus.descripcionBandera || '');
+      branchIdx = norm ? branches.findIndex((b) => normalizeBandera(b.bandera || '') === norm) : -1;
+    }
+  }
+  if (branchIdx < 0 && branches.length > 0) {
+    const norm = normalizeBandera(bus.realBandera || bus.descripcionBandera || '');
+    branchIdx = norm ? branches.findIndex((b) => normalizeBandera(b.bandera || '') === norm) : -1;
+    if (branchIdx < 0) branchIdx = 0;
+  }
+  if (branchIdx >= 0 && branches[branchIdx]) {
+    branch = branches[branchIdx];
+  } else {
+    branchIdx = 0;
+  }
+
+  const currentTrip = bus._matchedTrip || bus.scheduledTrip || null;
+  const serviceNumber = Number(bus.serviceNumber || currentTrip?.serviceNumber) || null;
+  const turnoIndex = Number(bus.turnoIndex || currentTrip?.turnoIndex) || null;
+  const blockId = currentTrip?.blockId || bus.blockId || null;
+  const driverTripLegs = model ? serializeDriverTripLegs(model, currentTrip, serviceNumber, 24) : [];
+
+  return {
+    model: model || null,
+    branches,
+    branch,
+    branchIdx,
+    currentTrip,
+    serviceNumber,
+    turnoIndex,
+    blockId,
+    driverTripLegs
+  };
+}
+
+function isDriverModeTargetBus(bus) {
+  const dm = state.driverMode;
+  if (!dm?.active || !bus) return false;
+  if (dm.codLinea && Number(bus.codigoLinea) !== dm.codLinea) return false;
+  const busCar = String(bus.identificadorCoche || '').trim();
+  if (dm.coche && busCar) {
+    return busCar === dm.coche;
+  }
+  return Boolean(dm.busKey && bus.key === dm.busKey);
+}
+
+function snapshotInternalBusGps(bus) {
+  if (!bus || bus._driverOverrideApplied) return;
+  bus._internalBusGps = {
+    lat: bus.lat,
+    lng: bus.lng,
+    rawLat: bus.rawLat,
+    rawLng: bus.rawLng,
+    realBandera: bus.realBandera,
+    realBanderaColor: bus.realBanderaColor,
+    descripcionBandera: bus.descripcionBandera,
+    desvio: bus.desvio,
+    desvioHorario: bus.desvioHorario,
+    headingDeg: bus.headingDeg,
+    simSpeedMps: bus.simSpeedMps,
+    gpsLost: bus.gpsLost,
+    serviceFinished: bus.serviceFinished,
+    enLineaAhora: bus.enLineaAhora,
+    routeMeters: bus.routeMeters,
+    distanceMeters: bus.distanceMeters,
+    serviceNumber: bus.serviceNumber,
+    turnoIndex: bus.turnoIndex,
+    lapNumber: bus.lapNumber,
+    shiftLaps: bus.shiftLaps,
+    _matchedBranch: bus._matchedBranch,
+    _matchedTrip: bus._matchedTrip,
+    scheduledTrip: bus.scheduledTrip
+  };
+}
+
+function restoreInternalBusGps(bus) {
+  if (!bus) return;
+  const saved = bus._internalBusGps;
+  if (saved) {
+    bus.lat = saved.lat;
+    bus.lng = saved.lng;
+    bus.rawLat = saved.rawLat;
+    bus.rawLng = saved.rawLng;
+    bus.realBandera = saved.realBandera;
+    bus.realBanderaColor = saved.realBanderaColor;
+    bus.descripcionBandera = saved.descripcionBandera;
+    bus.desvio = saved.desvio;
+    bus.desvioHorario = saved.desvioHorario;
+    bus.headingDeg = saved.headingDeg;
+    bus.simSpeedMps = saved.simSpeedMps;
+    bus.gpsLost = saved.gpsLost;
+    bus.serviceFinished = saved.serviceFinished;
+    bus.enLineaAhora = saved.enLineaAhora;
+    bus.routeMeters = saved.routeMeters;
+    bus.distanceMeters = saved.distanceMeters;
+    bus.serviceNumber = saved.serviceNumber;
+    bus.turnoIndex = saved.turnoIndex;
+    bus.lapNumber = saved.lapNumber;
+    bus.shiftLaps = saved.shiftLaps;
+    bus._matchedBranch = saved._matchedBranch;
+    bus._matchedTrip = saved._matchedTrip;
+    bus.scheduledTrip = saved.scheduledTrip;
+  }
+  bus.driverModeActive = false;
+  bus._driverOverrideApplied = false;
+}
+
+function applyDriverPhoneGpsOverrideToBus(bus) {
+  if (!isDriverModeTargetBus(bus)) return false;
+  const dm = state.driverMode;
+  // Conservar SIEMPRE internamente los datos reales del GPS del colectivo antes de sobreescribir la vista
+  snapshotInternalBusGps(bus);
+
+  bus.driverModeActive = true;
+  bus._driverOverrideApplied = true;
+
+  const ev = dm.lastEval;
+  const hasPhoneCoords = Number.isFinite(dm.phoneLat) && Number.isFinite(dm.phoneLng);
+  if (!ev && !hasPhoneCoords) return true;
+
+  const dispLat = ev && Number.isFinite(ev.lat) ? ev.lat : dm.phoneLat;
+  const dispLng = ev && Number.isFinite(ev.lng) ? ev.lng : dm.phoneLng;
+
+  bus.lat = dispLat;
+  bus.lng = dispLng;
+  bus.rawLat = hasPhoneCoords ? dm.phoneLat : dispLat;
+  bus.rawLng = hasPhoneCoords ? dm.phoneLng : dispLng;
+  bus.gpsLost = false;
+  bus.serviceFinished = false;
+  bus.enLineaAhora = true;
+
+  if (Number.isFinite(dm.phoneSpeedMps) && dm.phoneSpeedMps >= 0) {
+    bus.simSpeedMps = dm.phoneSpeedMps;
+  }
+
+  if (ev) {
+    if (ev.bandera) {
+      bus.realBandera = ev.bandera;
+      bus.descripcionBandera = ev.bandera;
+    }
+    if (ev.banderaColor) {
+      bus.realBanderaColor = ev.banderaColor;
+    }
+    if (ev.branch) {
+      bus._matchedBranch = ev.branch;
+    }
+    if (ev.trip) {
+      bus._matchedTrip = ev.trip;
+      bus.scheduledTrip = ev.trip;
+    }
+    if (ev.desvio) {
+      bus.desvio = ev.desvio;
+      bus.desvioHorario = ev.desvio.raw;
+    }
+    if (Number.isFinite(dm.phoneHeading) && Number.isFinite(dm.phoneSpeedMps) && dm.phoneSpeedMps > 1.5) {
+      bus.headingDeg = dm.phoneHeading;
+    } else if (Number.isFinite(ev.headingDeg)) {
+      bus.headingDeg = ev.headingDeg;
+    }
+    if (ev.serviceNumber) bus.serviceNumber = ev.serviceNumber;
+    if (ev.turnoIndex) bus.turnoIndex = ev.turnoIndex;
+    if (ev.lapNumber) bus.lapNumber = ev.lapNumber;
+    if (ev.shiftLaps) bus.shiftLaps = ev.shiftLaps;
+  } else if (Number.isFinite(dm.phoneHeading)) {
+    bus.headingDeg = dm.phoneHeading;
+  }
+
+  // Si estamos mirando una parada en el radar, recalcular distancia desde el GPS del celular
+  if (state.activeStop && !bus.isFreeTracked && !bus.isCityFleet) {
+    const stopLat = Number(state.activeStop.lat);
+    const stopLng = Number(state.activeStop.lng);
+    if (Number.isFinite(stopLat) && Number.isFinite(stopLng) && Number.isFinite(dispLat) && Number.isFinite(dispLng)) {
+      const straightM = Math.round(distanceMeters(dispLat, dispLng, stopLat, stopLng));
+      bus.distanceMeters = straightM;
+      if (ev?.branch?.pts?.length >= 2) {
+        const stopProj = projectOnPolyline(ev.branch.pts, ev.branch.cum, stopLat, stopLng);
+        if (stopProj && stopProj.perp <= 250 && stopProj.along >= ev.along - 30) {
+          bus.routeMeters = Math.max(0, Math.round(stopProj.along - ev.along));
+        } else {
+          bus.routeMeters = straightM;
+        }
+      } else {
+        bus.routeMeters = straightM;
+      }
+    }
+  }
+
+  return true;
+}
+
+function applyDriverOverrideAcrossAllPools({ updateUi = true } = {}) {
+  if (!state.driverMode?.active) return;
+  let touchedArribos = false;
+  let touchedFleet = false;
+  let touchedTracked = false;
+
+  for (const b of state.arribos || []) {
+    if (applyDriverPhoneGpsOverrideToBus(b)) {
+      touchedArribos = true;
+      if (updateUi) {
+        const row = arrivalRowCache.get(b.key);
+        if (row) patchArrivalRow(row, b);
+      }
+    }
+  }
+  for (const b of state.allFleetBuses || []) {
+    if (applyDriverPhoneGpsOverrideToBus(b)) touchedFleet = true;
+  }
+  for (const b of state.trackedUnit?.buses || []) {
+    if (applyDriverPhoneGpsOverrideToBus(b)) touchedTracked = true;
+  }
+  if (state.trackedUnit?.bus) {
+    applyDriverPhoneGpsOverrideToBus(state.trackedUnit.bus);
+  }
+
+  if (!updateUi) return;
+
+  if (!transitMap.isInteracting) {
+    if (touchedArribos && !state.trackedUnit) transitMap.moveBusPositionsFast(state.arribos);
+    if (touchedTracked && state.trackedUnit?.buses) transitMap.moveBusPositionsFast(state.trackedUnit.buses);
+    if (touchedFleet) transitMap.moveAllFleetPositionsFast(state.allFleetBuses);
+  }
+
+  const focused = getCurrentlySelectedBus();
+  if (focused && isDriverModeTargetBus(focused)) {
+    if (state.inspectorOpen) updateInspectorFields(focused);
+    if (state.followSelectedBus && !transitMap.isInteracting) {
+      transitMap.followBus(focused);
+    }
+  }
+}
+
+function recomputeDriverModeTicker() {
+  const dm = state.driverMode;
+  if (!dm?.active || !dm.lastEval) return;
+  if (!Number.isFinite(dm.lastEval.schedSecAtPos)) return;
+
+  const nowSec = getArgentinaSecOfDay();
+  let effNow = nowSec;
+  const tripStart = Number(dm.lastEval.trip?.startSec);
+  if (Number.isFinite(tripStart)) {
+    if (tripStart >= 86400 && effNow < 14400) effNow += 86400;
+    else if (effNow - tripStart > 43200) effNow -= 86400;
+  }
+  const desvioSec = Math.round(dm.lastEval.schedSecAtPos - effNow);
+  const desvioObj = buildExactDesvioObj(desvioSec);
+  dm.lastEval.desvioSec = desvioSec;
+  dm.lastEval.desvio = desvioObj;
+  uiExtras?.setDriverLiveDesvio?.(desvioObj.raw, desvioSec);
+  applyDriverOverrideAcrossAllPools({ updateUi: true });
+}
+
+function handleDriverPhoneGpsUpdate(fix) {
+  const dm = state.driverMode;
+  if (!dm?.active || !fix || fix.rideRole !== 'driver') return;
+  const lat = Number(fix.lat);
+  const lng = Number(fix.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+  dm.phoneLat = lat;
+  dm.phoneLng = lng;
+  if (Number.isFinite(Number(fix.speedMps)) && Number(fix.speedMps) >= 0) {
+    dm.phoneSpeedMps = Number(fix.speedMps);
+  }
+  if (Number.isFinite(Number(fix.heading)) && Number(fix.heading) >= 0) {
+    dm.phoneHeading = Number(fix.heading);
+  }
+  dm.phoneGpsMs = Number(fix.gpsMs) || Date.now();
+
+  const branches = state.routeBranchesCache.get(dm.codLinea) || [];
+  const { model } = buildEffectiveLineScheduleModel(dm.codLinea, branches, getArgentinaDayKey());
+  if (branches.length > 0) {
+    const res = computeDriverRealTimeDesvio(model, {
+      branches,
+      currentBranchIdx: dm.branchIdx,
+      currentTrip: dm.currentTrip,
+      serviceNumber: dm.serviceNumber,
+      blockId: dm.blockId,
+      lat,
+      lng,
+      nowSec: getArgentinaSecOfDay(),
+      previousAlong: dm.previousAlong
+    });
+    if (res) {
+      dm.lastEval = res;
+      dm.branchIdx = res.branchIdx;
+      dm.previousAlong = res.along;
+      if (res.trip) dm.currentTrip = res.trip;
+      if (res.serviceNumber) dm.serviceNumber = res.serviceNumber;
+      if (res.turnoIndex) dm.turnoIndex = res.turnoIndex;
+      if (res.trip?.blockId) dm.blockId = res.trip.blockId;
+      if (res.desvio) {
+        uiExtras?.setDriverLiveDesvio?.(res.desvio.raw, res.desvioSec);
+      }
+    }
+  }
+
+  applyDriverOverrideAcrossAllPools({ updateUi: true });
+}
+
+function startDriverModeForBus(bus, driverCtx = null) {
+  if (!bus) return;
+  const dm = state.driverMode;
+  if (dm.timerId) {
+    clearInterval(dm.timerId);
+    dm.timerId = null;
+  }
+  dm.active = true;
+  dm.codLinea = Number(bus.codigoLinea) || 0;
+  dm.lineName = bus.descripcionLinea || '';
+  dm.coche = String(bus.identificadorCoche || '').trim();
+  dm.busKey = bus.key || '';
+  dm.serviceNumber = driverCtx?.serviceNumber || Number(bus.serviceNumber) || null;
+  dm.turnoIndex = driverCtx?.turnoIndex || Number(bus.turnoIndex) || null;
+  dm.blockId = driverCtx?.blockId || bus.blockId || null;
+  dm.currentTrip = driverCtx?.currentTrip || bus._matchedTrip || bus.scheduledTrip || null;
+  dm.branchIdx = Number.isInteger(driverCtx?.branchIdx) ? driverCtx.branchIdx : 0;
+  dm.previousAlong = null;
+  dm.phoneLat = null;
+  dm.phoneLng = null;
+  dm.phoneSpeedMps = null;
+  dm.phoneHeading = null;
+  dm.phoneGpsMs = 0;
+  dm.lastEval = null;
+
+  // Seguir automáticamente el colectivo en el mapa para máxima inmersión en Modo Chofer
+  if (bus.key && state.selectedBusKey === bus.key) {
+    state.followSelectedBus = true;
+  }
+
+  applyDriverOverrideAcrossAllPools({ updateUi: true });
+  dm.timerId = setInterval(recomputeDriverModeTicker, 1000);
+
+  // Pedir un primer fix rápido del GPS del celular para respuesta instantánea
+  getCurrentPosition({ timeout: 7000, maximumAge: 1500 })
+    .then((pos) => {
+      if (!state.driverMode.active) return;
+      if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lng)) {
+        handleDriverPhoneGpsUpdate({
+          lat: pos.lat,
+          lng: pos.lng,
+          speedMps: pos.speed ?? null,
+          heading: pos.heading ?? null,
+          gpsMs: Date.now(),
+          rideRole: 'driver',
+          source: 'initial_fix'
+        });
+      }
+    })
+    .catch(() => {});
+}
+
+function stopDriverMode() {
+  const dm = state.driverMode;
+  if (!dm?.active) return;
+  if (dm.timerId) {
+    clearInterval(dm.timerId);
+    dm.timerId = null;
+  }
+  dm.active = false;
+  dm.lastEval = null;
+  dm.phoneLat = null;
+  dm.phoneLng = null;
+
+  for (const b of state.arribos || []) {
+    if (b.driverModeActive || b._driverOverrideApplied) {
+      restoreInternalBusGps(b);
+      const row = arrivalRowCache.get(b.key);
+      if (row) patchArrivalRow(row, b);
+    }
+  }
+  for (const b of state.allFleetBuses || []) {
+    if (b.driverModeActive || b._driverOverrideApplied) restoreInternalBusGps(b);
+  }
+  for (const b of state.trackedUnit?.buses || []) {
+    if (b.driverModeActive || b._driverOverrideApplied) restoreInternalBusGps(b);
+  }
+  if (state.trackedUnit?.bus && (state.trackedUnit.bus.driverModeActive || state.trackedUnit.bus._driverOverrideApplied)) {
+    restoreInternalBusGps(state.trackedUnit.bus);
+  }
+
+  if (!transitMap.isInteracting) {
+    if (state.arribos.length > 0 && !state.trackedUnit) transitMap.moveBusPositionsFast(state.arribos);
+    if (state.trackedUnit?.buses?.length > 0) transitMap.moveBusPositionsFast(state.trackedUnit.buses);
+    if (state.allFleetBuses.length > 0) transitMap.moveAllFleetPositionsFast(state.allFleetBuses);
+  }
+  const focused = getCurrentlySelectedBus();
+  if (focused && state.inspectorOpen) updateInspectorFields(focused);
+}
+
 const uiExtras = createUiExtras({
   state,
   api,
@@ -1003,7 +1444,31 @@ const uiExtras = createUiExtras({
   saveFavorites: () => saveFavorites(),
   renderFavoritas: () => renderFavorites(),
   ensureLineBranchesLoaded: (codes) => ensureBranchesLoaded(codes),
-  resolveFavEntityEnrichment: (ent, seed) => resolveFavEntityLiveEnrichment(ent, seed)
+  resolveFavEntityEnrichment: (ent, seed) => resolveFavEntityLiveEnrichment(ent, seed),
+  onDriverPhoneGps: (fix) => handleDriverPhoneGpsUpdate(fix),
+  onLiveTripAlight: () => {
+    stopDriverMode();
+    syncKeepAwake();
+    const cur = getCurrentlySelectedBus();
+    if (cur && state.inspectorOpen) updateInspectorFields(cur);
+  },
+  onLiveTripUpdate: (snap) => {
+    if (snap?.phase === 'onboard' && snap.rideRole === 'driver' && !state.driverMode.active && snap.codLinea) {
+      // Restaurar estado Driver Mode en la app si el servicio nativo Android siguió corriendo tras reabrir la app
+      state.driverMode.active = true;
+      state.driverMode.codLinea = Number(snap.codLinea) || 0;
+      state.driverMode.lineName = snap.lineName || '';
+      state.driverMode.coche = String(snap.coche || '').trim();
+      state.driverMode.branchIdx = Number(snap.branchIdx) || 0;
+      if (!state.driverMode.timerId) {
+        state.driverMode.timerId = setInterval(recomputeDriverModeTicker, 1000);
+      }
+    }
+    const cur = getCurrentlySelectedBus();
+    if (cur && state.inspectorOpen) updateInspectorFields(cur);
+  },
+  prepareDriverBoardContext: (bus) => prepareDriverBoardContext(bus),
+  startDriverModeForBus: (bus, driverCtx) => startDriverModeForBus(bus, driverCtx)
 });
 
 function getCurrentlySelectedBus() {
@@ -3004,18 +3469,31 @@ function startSimLoop() {
 
       if (hasStopWork) {
         busSimulator.step(dtSec, state.arribos, { updateEta: shouldSyncDom });
+        if (state.driverMode.active) {
+          for (let i = 0; i < state.arribos.length; i += 1) applyDriverPhoneGpsOverrideToBus(state.arribos[i]);
+        }
         if (!transitMap.isInteracting) {
           transitMap.moveBusPositionsFast(state.arribos);
         }
       }
       if (hasTrackedWork) {
         stepCityFleetSim(dtSec, state.trackedUnit.buses);
+        if (state.driverMode.active) {
+          for (let i = 0; i < state.trackedUnit.buses.length; i += 1) {
+            applyDriverPhoneGpsOverrideToBus(state.trackedUnit.buses[i]);
+          }
+        }
         if (!transitMap.isInteracting) {
           transitMap.moveBusPositionsFast(state.trackedUnit.buses);
         }
       }
       if (hasCityWork) {
         stepCityFleetSim(dtSec, state.allFleetBuses);
+        if (state.driverMode.active) {
+          for (let i = 0; i < state.allFleetBuses.length; i += 1) {
+            applyDriverPhoneGpsOverrideToBus(state.allFleetBuses[i]);
+          }
+        }
         if (!transitMap.isInteracting) {
           transitMap.moveAllFleetPositionsFast(state.allFleetBuses);
         }
@@ -4083,7 +4561,10 @@ function updateInspectorFields(bus) {
 
   const gpsParts = [];
   const isFollowing = Boolean(state.followSelectedBus && state.selectedBusKey === bus.key);
-  if (bus.serviceFinished) {
+  if (bus.driverModeActive) {
+    if (isFollowing) gpsParts.push('Siguiendo');
+    gpsParts.push('GPS celular en vivo · desvío real');
+  } else if (bus.serviceFinished) {
     gpsParts.push(bus.finishedPlace ? `Punta de línea · ${bus.finishedPlace}` : 'Finalizó servicio');
     if (bus.gpsTimeOnly) gpsParts.push(`Últ. GPS ${bus.gpsTimeOnly}`);
   } else {
@@ -4126,7 +4607,15 @@ function updateInspectorFields(bus) {
   }
 
   if (el.inspTelemetryStrip) {
-    const chips = [`<span class="telemetry-chip is-${escapeHtml(phys.stateKind)}">${escapeHtml(phys.stateLabel)}</span>`];
+    const chips = [];
+    if (bus.driverModeActive) {
+      const kmh = Number.isFinite(state.driverMode.phoneSpeedMps) && state.driverMode.phoneSpeedMps >= 0.5
+        ? ` · ${Math.round(state.driverMode.phoneSpeedMps * 3.6)} km/h`
+        : '';
+      chips.push(`<span class="telemetry-chip is-moving">🎛️ Modo Chofer · GPS celular${kmh}</span>`);
+    } else {
+      chips.push(`<span class="telemetry-chip is-${escapeHtml(phys.stateKind)}">${escapeHtml(phys.stateLabel)}</span>`);
+    }
     if (endingBadge) {
       chips.push(
         `<span class="ending-pill ${endingBadge.kind === 'cortado' ? 'is-cortado' : ''}" title="${escapeHtml(endingBadge.detail || '')}">${escapeHtml(endingBadge.label)}</span>`
@@ -4136,7 +4625,7 @@ function updateInspectorFields(bus) {
     el.inspTelemetryStrip.classList.remove('hidden');
   }
 
-  // v2.7.0: Subir / Bajar button (accessible Uber-style on-board stop narrator) + Car Favorite, 7-day Profile & Per-Car Alert buttons
+  // v3.2.1: Subir (Pasajero ilimitado / Chofer GPS celular) / Bajar + Favorito, Ficha 7d y Alerta
   const carId = String(bus.identificadorCoche || '').trim();
   const hasCar = Boolean(carId);
   if (el.btnInspBoard) {
@@ -4152,12 +4641,21 @@ function updateInspectorFields(bus) {
         snap?.phase === 'boarding_armed' &&
           ((carId && snap.coche === carId) || Number(snap.codLinea) === Number(bus.codigoLinea))
       );
-      el.btnInspBoard.textContent = isThisOnboard ? 'Bajar' : isThisArmed ? 'Ya subí' : 'Subir';
+      const isDriverRole = isThisOnboard && snap?.rideRole === 'driver';
+      el.btnInspBoard.textContent = isThisOnboard
+        ? isDriverRole
+          ? 'Bajar (Chofer)'
+          : 'Bajar'
+        : isThisArmed
+          ? 'Ya subí'
+          : 'Subir';
       el.btnInspBoard.classList.toggle('active', isThisOnboard || isThisArmed);
       el.btnInspBoard.classList.toggle('is-alight', isThisOnboard);
       el.btnInspBoard.title = isThisOnboard
-        ? 'Salir del modo viaje (Bajar del colectivo)'
-        : 'Activar modo viaje (avisa cada próxima parada con timbre y voz)';
+        ? isDriverRole
+          ? 'Finalizar Modo Chofer y volver al GPS del colectivo'
+          : 'Salir del modo viaje (Bajar del colectivo)'
+        : 'Elegir Subir como pasajero o Subir como chofer (GPS del celular)';
     }
   }
   if (el.btnInspFavCar) {
@@ -5785,6 +6283,7 @@ async function refreshAllFleetBuses({ fit = false, silent = true } = {}) {
     state.allFleetBuses = filterActiveCityFleetBuses(candidateBuses, nowSec);
 
     reconcileCityFleetSim(state.allFleetBuses);
+    if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false });
     transitMap.updateAllFleetBuses(state.allFleetBuses, { selectedBusKey: state.selectedBusKey, simulateMode: state.simulateMode });
     updateAllFleetButtonUi();
     if (state.allFleetRosterOpen) renderAllFleetRoster();
@@ -5802,6 +6301,7 @@ async function refreshAllFleetBuses({ fit = false, silent = true } = {}) {
           enrichCityFleetWithSchedules(state.allFleetBuses, postNowSec, getArgentinaTodayTipo());
           state.allFleetBuses = filterActiveCityFleetBuses(state.allFleetBuses, postNowSec);
           reconcileCityFleetSim(state.allFleetBuses);
+          if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false });
           transitMap.updateAllFleetBuses(state.allFleetBuses, { selectedBusKey: state.selectedBusKey, simulateMode: state.simulateMode });
           updateAllFleetButtonUi();
           if (state.allFleetRosterOpen) renderAllFleetRoster();
@@ -8221,6 +8721,7 @@ async function fetchArribos(showSkeleton = false, { announceSummary = false, isR
 
     // Always learn real speeds & stopped states from fresh GPS fixes; apply smooth non-backjumping motion in EN VIVO
     busSimulator.reconcile(state.arribos, { applyPositions: state.simulateMode, stopId });
+    if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false });
 
     const extLabel = payload.extendedCount > 0 ? ` · +${payload.extendedCount} flota` : '';
     el.lastSyncLabel.textContent = `Act. ${state.lastSyncAt.toLocaleTimeString('es-AR', {
@@ -13045,10 +13546,16 @@ function bindEvents() {
       snap?.phase === 'onboard' &&
         ((carId && snap.coche === carId) || Number(snap.codLinea) === Number(bus.codigoLinea))
     );
+    const isThisArmed = Boolean(
+      snap?.phase === 'boarding_armed' &&
+        ((carId && snap.coche === carId) || Number(snap.codLinea) === Number(bus.codigoLinea))
+    );
     if (isThisOnboard) {
       uiExtras?.alightFromBus();
+    } else if (isThisArmed) {
+      await uiExtras?.requestBoardBus(bus, { rideRole: 'passenger', immediate: true });
     } else {
-      await uiExtras?.requestBoardBus(bus);
+      uiExtras?.openBoardModeModal(bus);
     }
     syncKeepAwake();
     updateInspectorFields(bus);
@@ -13693,6 +14200,11 @@ function resumeRealtime() {
 
 // Layered back navigation (Escape / Android hardware Back / PWA history)
 async function handleNativeBack() {
+  const boardModeModalEl = document.getElementById('board-mode-modal');
+  if (boardModeModalEl && !boardModeModalEl.classList.contains('hidden')) {
+    uiExtras?.closeBoardModeModal?.();
+    return true;
+  }
   const favLiveModalEl = document.getElementById('fav-live-notif-modal');
   if (favLiveModalEl && !favLiveModalEl.classList.contains('hidden')) {
     uiExtras?.closeFavLiveNotifPrompt?.();
