@@ -6812,26 +6812,43 @@ html.is-native #changelog-pwa-bar {
   text-overflow: ellipsis;
 }
 
+.led-metric-box.is-clickable-box {
+  text-align: left;
+  cursor: pointer;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.led-metric-box.is-clickable-box:active {
+  transform: scale(0.985);
+}
+
 .led-controls-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .led-ctrl-btn {
   height: 46px;
-  padding: 0 14px;
+  padding: 0 10px;
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.3);
   background: #111827;
   color: #f8fafc;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.led-ctrl-btn.is-stops {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #7dd3fc;
 }
 
 .led-ctrl-btn:active {
@@ -6842,6 +6859,168 @@ html.is-native #changelog-pwa-bar {
   background: rgba(239, 68, 68, 0.18);
   border-color: rgba(239, 68, 68, 0.5);
   color: #fca5a5;
+}
+
+/* Full-size LED Upcoming Stops List Drawer */
+.led-stops-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: #030508;
+  display: flex;
+  flex-direction: column;
+  padding: calc(env(safe-area-inset-top, 0px) + 14px) 16px calc(env(safe-area-inset-bottom, 0px) + 16px);
+  gap: 12px;
+}
+
+.driver-led-overlay.is-rotated-landscape .led-stops-panel {
+  padding: 12px 18px;
+}
+
+.led-stops-panel.hidden {
+  display: none !important;
+}
+
+.led-stops-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.led-stops-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.led-stops-head-copy strong {
+  font-size: 20px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.led-stops-sub {
+  font-size: 13px;
+  font-weight: 700;
+  color: #38bdf8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.led-stops-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.led-stop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #0b111c;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.led-stop-item.is-first {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.55);
+}
+
+.led-stop-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.led-stop-order {
+  flex: 0 0 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.led-stop-item.is-first .led-stop-order {
+  background: #22c55e;
+  color: #030508;
+}
+
+.led-stop-name {
+  font-size: clamp(18px, 4.8vw, 24px);
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.22;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.led-stop-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.led-stop-dist {
+  font-family: var(--font-mono);
+  font-size: clamp(16px, 4.2vw, 22px);
+  font-weight: 900;
+  color: #38bdf8;
+  font-variant-numeric: tabular-nums;
+}
+
+.led-stop-item.is-first .led-stop-dist {
+  color: #4ade80;
+}
+
+.led-stop-sched {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.led-stop-divider {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.led-stops-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 700;
+  color: #94a3b8;
 }
 
 /* Landscape layout (natural device rotation OR forced .is-rotated-landscape) */

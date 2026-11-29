@@ -677,7 +677,7 @@
           <div class="settings-section-label">Versión de la aplicación</div>
           <div class="settings-toggle-row update-settings-row">
             <div>
-              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.2</span></strong>
+              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.3</span></strong>
               <p class="modal-sub">Se busca una versión nueva al abrir la app y cada 4 horas</p>
             </div>
             <button type="button" id="btn-check-updates" class="secondary-action-btn seg-btn-xs">🔄 Buscar actualizaciones</button>
@@ -851,11 +851,11 @@
       </div>
 
       <div class="led-metrics-grid">
-        <div class="led-metric-box is-wide-portrait">
-          <span class="led-metric-label">Próxima parada</span>
+        <button type="button" id="led-next-stop-box" class="led-metric-box is-wide-portrait is-clickable-box" title="Ver lista completa de próximas paradas">
+          <span class="led-metric-label">Próxima parada · tocá para ver lista</span>
           <span id="led-next-stop" class="led-metric-val">—</span>
           <span id="led-next-dist" class="led-metric-sub">Calculando…</span>
-        </div>
+        </button>
         <div class="led-metric-box">
           <span class="led-metric-label">Velocidad GPS</span>
           <span id="led-speed" class="led-metric-val">0 km/h</span>
@@ -869,9 +869,22 @@
       </div>
 
       <div class="led-controls-bar">
-        <button type="button" id="btn-led-rotate" class="led-ctrl-btn" title="Alternar orientación horizontal / vertical">🔄 Horizontal</button>
+        <button type="button" id="btn-led-stops" class="led-ctrl-btn is-stops" title="Ver todas las paradas siguientes en texto grande">📋 Paradas</button>
+        <button type="button" id="btn-led-rotate" class="led-ctrl-btn" title="Alternar orientación horizontal / vertical">📺 Horizontal</button>
         <button type="button" id="btn-led-map" class="led-ctrl-btn" title="Volver al mapa manteniendo Modo Chofer">🗺️ Mapa</button>
         <button type="button" id="btn-led-alight" class="led-ctrl-btn is-danger" title="Finalizar Modo Chofer">🚪 Bajar</button>
+      </div>
+
+      <!-- Full-size LED Upcoming Stops List (inherits portrait or 90°-rotated landscape automatically) -->
+      <div id="led-stops-panel" class="led-stops-panel hidden" role="region" aria-label="Lista de próximas paradas">
+        <div class="led-stops-head">
+          <div class="led-stops-head-copy">
+            <strong id="led-stops-title">Próximas paradas</strong>
+            <span id="led-stops-sub" class="led-stops-sub">—</span>
+          </div>
+          <button type="button" id="btn-led-stops-close" class="led-ctrl-btn" style="height:40px;padding:0 14px">✕ Volver al LED</button>
+        </div>
+        <div id="led-stops-list" class="led-stops-list"></div>
       </div>
     </div>
 

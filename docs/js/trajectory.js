@@ -22,7 +22,7 @@ function unitVector(lat1, lng1, lat2, lng2) {
 const METERS_PER_DEG_LAT = 110850;
 const METERS_PER_DEG_LNG_EQ = 111320;
 
-export function projectOnPolyline(pts, cum, lat, lng, minAlong = -Infinity) {
+export function projectOnPolyline(pts, cum, lat, lng, minAlong = -Infinity, maxAlong = Infinity) {
   const cosLat = Math.cos((lat * Math.PI) / 180);
   const scaleLng = METERS_PER_DEG_LNG_EQ * cosLat;
   let bestPerpSq = Infinity;
@@ -41,6 +41,7 @@ export function projectOnPolyline(pts, cum, lat, lng, minAlong = -Infinity) {
     const segEndAlong = cum[i + 1] || 0;
     if (segEndAlong < minAlong) continue;
     const segStartAlong = cum[i] || 0;
+    if (segStartAlong > maxAlong) break;
     const aLat = pts[i][0];
     const aLng = pts[i][1];
     const bLat = pts[i + 1][0];
@@ -52,7 +53,7 @@ export function projectOnPolyline(pts, cum, lat, lng, minAlong = -Infinity) {
     const pxM = (lng - aLng) * scaleLng;
     const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, (pxM * dxM + pyM * dyM) / lenSq));
     const along = segStartAlong + (segEndAlong - segStartAlong) * t;
-    if (along < minAlong) continue;
+    if (along < minAlong || along > maxAlong) continue;
     const rdx = pxM - dxM * t;
     const rdy = pyM - dyM * t;
     const perpSq = rdx * rdx + rdy * rdy;

@@ -5499,6 +5499,18 @@ export function findNextConnectedBranchIndex(branches = [], currentIdx = 0) {
  * (con cambio automático ilimitado al llegar a cabecera) y el desvío horario REAL del Modo Chofer
  * usando exclusivamente la ubicación GPS del celular + el horario programado oficial de la línea.
  */
+function cleanDriverStopName(st) {
+  const raw = String(st?.descripcion || st?.nombre || st?.name || '').trim();
+  const stripped = raw
+    .replace(/^(?:CT|P|ST)\d+\s*[-:–·]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped && !/^(?:CT|P|ST)?\d+$/i.test(stripped)) {
+    return stripped;
+  }
+  return 'Parada sobre recorrido';
+}
+
 export function computeDriverRealTimeDesvio(
   model,
   {
@@ -5523,27 +5535,45 @@ export function computeDriverRealTimeDesvio(
   let activeBranch = branches[activeIdx];
   if (!activeBranch?.pts?.length) return null;
 
-  let activeProj = projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng);
+  // Proyección estrictamente por el TRAZADO de la bandera (ventana local progresiva para no saltar calles paralelas ni usar línea recta)
+  const hasPrevAlong = Number.isFinite(Number(previousAlong)) && Number(previousAlong) >= 0;
+  const prevA = hasPrevAlong ? Number(previousAlong) : null;
+  let activeProj = hasPrevAlong
+    ? projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng, Math.max(0, prevA - 280), prevA + 1600)
+    : null;
+  if (!activeProj || !Number.isFinite(activeProj.perp) || activeProj.perp > 130) {
+    activeProj = projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng);
+  }
   let rolledOver = false;
 
-  // 1) Detección automática e ilimitada de cambio de bandera al finalizar la bandera actual
+  // 1) Detección automática e ilimitada de cambio de bandera al finalizar el trazado de la bandera actual
   if (branches.length >= 2 && activeProj) {
     const nextIdx = findNextConnectedBranchIndex(branches, activeIdx);
     const nextBranch = branches[nextIdx];
     if (nextBranch?.pts?.length >= 2) {
-      const nextProj = projectOnPolyline(nextBranch.pts, nextBranch.cum, numLat, numLng);
       const curTotal = Math.max(100, activeBranch.totalLen || 0);
       const nextTotal = Math.max(100, nextBranch.totalLen || 0);
+      // Proyectar estrictamente sobre el inicio del trazado de la bandera siguiente
+      const nextProj = projectOnPolyline(
+        nextBranch.pts,
+        nextBranch.cum,
+        numLat,
+        numLng,
+        0,
+        Math.max(600, nextTotal * 0.55)
+      );
       const nearCurEnd =
         activeProj.along >= curTotal - 170 ||
-        (Number.isFinite(Number(previousAlong)) && Number(previousAlong) >= curTotal - 220);
+        (hasPrevAlong && prevA >= curTotal - 220);
       const enteredNextLeg =
         nextProj &&
+        Number.isFinite(nextProj.perp) &&
         nextProj.perp <= 165 &&
         nextProj.along >= 40 &&
         nextProj.along <= nextTotal * 0.55;
       const clearlyOnNextBranch =
         nextProj &&
+        Number.isFinite(nextProj.perp) &&
         activeProj.perp > 160 &&
         nextProj.perp <= 95 &&
         nextProj.along <= nextTotal * 0.7;
@@ -5557,12 +5587,16 @@ export function computeDriverRealTimeDesvio(
     }
   } else if (branches.length === 1 && activeProj) {
     const curTotal = Math.max(100, activeBranch.totalLen || 0);
-    if (Number.isFinite(Number(previousAlong)) && Number(previousAlong) >= curTotal - 220 && activeProj.along <= curTotal * 0.25) {
-      rolledOver = true;
+    if (hasPrevAlong && prevA >= curTotal - 220) {
+      const wrapProj = projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng, 0, curTotal * 0.25);
+      if (wrapProj && Number.isFinite(wrapProj.perp) && wrapProj.perp <= 140) {
+        activeProj = wrapProj;
+        rolledOver = true;
+      }
     }
   }
 
-  if (!activeProj) return null;
+  if (!activeProj || !Number.isFinite(activeProj.along)) return null;
 
   const activeAlong = activeProj.along;
   const activeTotalLen = Math.max(1, activeBranch.totalLen || 1);
@@ -5619,7 +5653,7 @@ export function computeDriverRealTimeDesvio(
     activeTrip = pickBest(preferredTrips) || pickBest(allTrips);
   }
 
-  // 3) Calcular el desvío horario EXACTO en tiempo real desde la posición del celular + horario programado
+  // 3) Calcular el desvío horario EXACTO por distancia acumulada SOBRE EL TRAZADO DE LA BANDERA (nunca línea recta)
   let schedSecAtPos = null;
   let desvioSec = null;
   let desvio = null;
@@ -5640,20 +5674,83 @@ export function computeDriverRealTimeDesvio(
   const displayLng = sampled ? sampled.lng : numLng;
   const headingDeg = sampled?.headingDeg ?? null;
 
-  // 5) Próxima parada sobre la bandera actual
-  let nextStop = null;
-  let distToNextStopM = null;
+  // 5) Próxima parada y lista completa de paradas siguientes SOBRE EL TRAZADO (con nombre limpio, sin código)
+  const upcomingStops = [];
   const ordered = activeBranch.orderedStops || [];
+  const seenUpcoming = new Set();
   for (const st of ordered) {
-    if (st.along > activeAlong + 25) {
-      nextStop = st;
-      distToNextStopM = Math.max(0, Math.round(st.along - activeAlong));
-      break;
+    if (st.along <= activeAlong + 20) continue;
+    const sid = String(st.id || '').toUpperCase();
+    if (sid && seenUpcoming.has(sid)) continue;
+    if (sid) seenUpcoming.add(sid);
+    const cleanName = cleanDriverStopName(st);
+    const distAlongM = Math.max(0, Math.round(st.along - activeAlong));
+    const stSchedSec = activeTrip ? getTripSecAtAlong(activeTrip, st.along) : null;
+    upcomingStops.push({
+      id: sid,
+      name: cleanName,
+      nombre: cleanName,
+      descripcion: cleanName,
+      along: st.along,
+      distM: distAlongM,
+      schedSec: stSchedSec,
+      schedHHMM: stSchedSec !== null && Number.isFinite(stSchedSec) ? formatSecHHMM(stSchedSec) : '',
+      isNextBandera: false,
+      bandera: activeBranch.bandera || ''
+    });
+  }
+
+  // Anexar las paradas iniciales de la siguiente bandera conectada (distancia acumulada por trazado)
+  if (branches.length >= 2) {
+    const nextIdx = findNextConnectedBranchIndex(branches, activeIdx);
+    const nextBranch = branches[nextIdx];
+    const nextOrdered = nextBranch?.orderedStops || [];
+    const remainingOnCur = Math.max(0, activeTotalLen - activeAlong);
+    const nextTripObj = activeTrip?.nextTrip || null;
+    const seenNext = new Set();
+    let addedNext = 0;
+    for (const st of nextOrdered) {
+      if (addedNext >= 12) break;
+      const sid = String(st.id || '').toUpperCase();
+      if (sid && seenNext.has(sid)) continue;
+      if (sid) seenNext.add(sid);
+      const cleanName = cleanDriverStopName(st);
+      const distAlongM = Math.max(0, Math.round(remainingOnCur + (Number(st.along) || 0)));
+      const stSchedSec = nextTripObj ? getTripSecAtAlong(nextTripObj, st.along) : null;
+      upcomingStops.push({
+        id: sid,
+        name: cleanName,
+        nombre: cleanName,
+        descripcion: cleanName,
+        along: st.along,
+        distM: distAlongM,
+        schedSec: stSchedSec,
+        schedHHMM: stSchedSec !== null && Number.isFinite(stSchedSec) ? formatSecHHMM(stSchedSec) : '',
+        isNextBandera: true,
+        bandera: nextBranch.bandera || ''
+      });
+      addedNext += 1;
     }
   }
+
+  let nextStop = upcomingStops[0] || null;
+  let distToNextStopM = nextStop ? nextStop.distM : null;
   if (!nextStop && ordered.length > 0) {
-    nextStop = ordered[ordered.length - 1];
-    distToNextStopM = Math.max(0, Math.round(Math.max(0, nextStop.along - activeAlong)));
+    const last = ordered[ordered.length - 1];
+    const cleanName = cleanDriverStopName(last);
+    distToNextStopM = Math.max(0, Math.round(Math.max(0, last.along - activeAlong)));
+    nextStop = {
+      id: String(last.id || '').toUpperCase(),
+      name: cleanName,
+      nombre: cleanName,
+      descripcion: cleanName,
+      along: last.along,
+      distM: distToNextStopM,
+      schedSec: null,
+      schedHHMM: '',
+      isNextBandera: false,
+      bandera: activeBranch.bandera || ''
+    };
   }
 
   const bi = activeTrip?.blockInfo || null;
@@ -5676,6 +5773,7 @@ export function computeDriverRealTimeDesvio(
     desvio,
     nextStop,
     distToNextStopM,
+    upcomingStops,
     rolledOver,
     serviceNumber: bi?.serviceNumber || serviceNumber || null,
     turnoIndex: bi?.turnoIndex || null,

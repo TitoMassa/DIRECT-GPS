@@ -3618,9 +3618,14 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             resolveInitialOnboardBranchIndex();
         }
 
-        RouteDistanceCalculator.UnitRouteProjection proj = RouteDistanceCalculator.projectOnSpecificBranch(
-            this, codLinea, lineName, onboardBranchIdx, lat, lng
-        );
+        RouteDistanceCalculator.UnitRouteProjection proj = onboardCurrentAlong > 0.0
+            ? RouteDistanceCalculator.projectOnSpecificBranch(
+                this, codLinea, lineName, onboardBranchIdx, lat, lng,
+                Math.max(0.0, onboardCurrentAlong - 280.0), onboardCurrentAlong + 1600.0
+            )
+            : RouteDistanceCalculator.projectOnSpecificBranch(
+                this, codLinea, lineName, onboardBranchIdx, lat, lng
+            );
         boolean rolledOver = false;
         if (proj != null) {
             rolledOver = tryRolloverToNextBandera(lat, lng, proj.along, proj.totalLen, proj.distToLine);
@@ -3628,8 +3633,8 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 proj = RouteDistanceCalculator.projectOnSpecificBranch(this, codLinea, lineName, onboardBranchIdx, lat, lng);
             }
             if (proj != null && proj.distToLine <= 450.0) {
-                if (proj.along + 80.0 >= onboardCurrentAlong) {
-                    onboardCurrentAlong = Math.max(onboardCurrentAlong, proj.along);
+                if (rolledOver || proj.along + 80.0 >= onboardCurrentAlong) {
+                    onboardCurrentAlong = rolledOver ? proj.along : Math.max(onboardCurrentAlong, proj.along);
                 }
             }
         }
@@ -3644,8 +3649,10 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             return;
         }
 
+        boolean onPolyline = proj != null && proj.distToLine <= 450.0;
+
         // Avanzar monotónicamente sobre el trazado (y por cercanía si no hubo proyección)
-        if (proj != null && proj.distToLine <= 450.0) {
+        if (onPolyline) {
             while (nextStopIdx < orderedStops.size() - 1 && onboardCurrentAlong > orderedStops.get(nextStopIdx).along + 45.0) {
                 nextStopIdx += 1;
                 arrivingNow = false;
@@ -3669,7 +3676,10 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         }
 
         RouteStop target = orderedStops.get(nextStopIdx);
-        double dist = haversineMeters(lat, lng, target.lat, target.lng);
+        // Distancia estrictamente por el TRAZADO de la bandera cuando estamos sobre la polilínea (nunca línea recta)
+        double dist = onPolyline
+            ? Math.max(0.0, target.along - onboardCurrentAlong)
+            : haversineMeters(lat, lng, target.lat, target.lng);
         distToNextM = dist;
 
         if (announcedStopIds.contains(target.id) && dist > 110 && nextStopIdx < orderedStops.size() - 1) {
@@ -3677,8 +3687,12 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             nextStopIdx += 1;
             target = orderedStops.get(nextStopIdx);
             arrivingNow = false;
-            prevStopDistRef = Math.max(120, haversineMeters(prev.lat, prev.lng, target.lat, target.lng));
-            dist = haversineMeters(lat, lng, target.lat, target.lng);
+            prevStopDistRef = onPolyline
+                ? Math.max(120, Math.abs(target.along - prev.along))
+                : Math.max(120, haversineMeters(prev.lat, prev.lng, target.lat, target.lng));
+            dist = onPolyline
+                ? Math.max(0.0, target.along - onboardCurrentAlong)
+                : haversineMeters(lat, lng, target.lat, target.lng);
             distToNextM = dist;
         }
 

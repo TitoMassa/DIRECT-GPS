@@ -1423,7 +1423,20 @@ export class LiveTripTracker {
     if (this.phase !== 'onboard' || !this.branch?.pts || this.orderedStops.length === 0) {
       return { announcedStop: null, nextStop: null, rolledOver: false };
     }
-    let proj = projectOnPolyline(this.branch.pts, this.branch.cum, Number(lat), Number(lng));
+    let proj =
+      this.currentAlong > 0
+        ? projectOnPolyline(
+            this.branch.pts,
+            this.branch.cum,
+            Number(lat),
+            Number(lng),
+            Math.max(0, this.currentAlong - 280),
+            this.currentAlong + 1600
+          )
+        : null;
+    if (!proj || !Number.isFinite(proj.perp) || proj.perp > 130) {
+      proj = projectOnPolyline(this.branch.pts, this.branch.cum, Number(lat), Number(lng));
+    }
     let rolledOver = false;
 
     const rolloverProj = this._tryRolloverBranch(Number(lat), Number(lng), proj);
@@ -1459,7 +1472,7 @@ export class LiveTripTracker {
 
     const distAlong = nextStop.along - this.currentAlong;
     const straightM = distanceMeters(Number(lat), Number(lng), nextStop.lat, nextStop.lng);
-    const effDistM = Math.max(0, Math.round(Math.min(Math.max(0, distAlong), straightM ?? Infinity)));
+    const effDistM = Math.max(0, Math.round(distAlong));
     this.distToNextM = effDistM;
 
     const segLen = Math.max(80, nextStop.along - this.prevStopAlong);

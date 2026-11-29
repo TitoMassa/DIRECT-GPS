@@ -852,6 +852,15 @@ export function createUiExtras(ctx) {
       favProgressMode: alertPrefs.favProgressMode
     });
 
+    const isOfflineOrScheduled = Boolean(
+      bus.isPredicted ||
+        bus.gpsLost ||
+        bus.enLineaAhora === false ||
+        state.isOffline ||
+        bus.isFreeTracked ||
+        bus.isCityFleet
+    );
+
     let driverCtx = null;
     if (role === 'driver') {
       if (isNative) {
@@ -872,7 +881,7 @@ export function createUiExtras(ctx) {
         }
       }
       startDriverModeForBus?.(bus, driverCtx);
-    } else if (state.activeStop && !bus.isFreeTracked && !bus.isCityFleet && !liveTracker.isActive()) {
+    } else if (state.activeStop && !isOfflineOrScheduled && !liveTracker.isActive()) {
       liveTracker.startWaiting({
         stop: state.activeStop,
         lineName: bus.descripcionLinea,
@@ -886,7 +895,7 @@ export function createUiExtras(ctx) {
     }
 
     return liveTracker.requestBoard({
-      immediate: role === 'driver' || immediate || Boolean(bus.isFreeTracked || bus.isCityFleet),
+      immediate: role === 'driver' || immediate || isOfflineOrScheduled,
       rideRole: role,
       bus,
       branch: driverCtx?.branch || bus._matchedBranch || bus.trajectory?.branch || null,

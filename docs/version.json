@@ -1,12 +1,12 @@
 {
-  "version": "3.2.2",
-  "versionCode": 322,
+  "version": "3.2.3",
+  "versionCode": 323,
   "releaseDate": "2026-11-29",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.2/DIRECT-GPS-v3.2.2-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.2",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.3/DIRECT-GPS-v3.2.3-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.3",
   "notes": [
-    "Pestaña Favoritos con detección automática En línea ahora para coches y choferes favoritos en las 26 líneas",
-    "Nuevo Modo LED en Modo Chofer (vertical u horizontal, texto gigante estilo GPS del colectivo sin mapa)",
-    "Mapa en Modo Chofer sin vibración gelatinosa (ignora el GPS del coche) y selector Pasajero/Chofer corregido visualmente"
+    "Modo Pasajero y Chofer funcionan también con coches programados, sin GPS o con el celular offline (usa horarios y trazados guardados)",
+    "Desvío horario y distancias calculados siempre por el trazado de la bandera, nunca en línea recta",
+    "Modo LED muestra el nombre de la próxima parada (sin código) y un botón 📋 Paradas con la lista en texto grande"
   ]
 }

@@ -506,6 +506,20 @@ public final class RouteDistanceCalculator {
         double busLat,
         double busLng
     ) {
+        return projectOnSpecificBranch(ctx, codLinea, lineName, branchIdx, busLat, busLng, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY);
+    }
+
+    @Nullable
+    public static UnitRouteProjection projectOnSpecificBranch(
+        Context ctx,
+        int codLinea,
+        @Nullable String lineName,
+        int branchIdx,
+        double busLat,
+        double busLng,
+        double minAlong,
+        double maxAlong
+    ) {
         if (!Double.isFinite(busLat) || !Double.isFinite(busLng) || (busLat == 0 && busLng == 0)) {
             return null;
         }
@@ -514,7 +528,13 @@ public final class RouteDistanceCalculator {
         if (branches == null || branches.isEmpty()) return null;
         int safeIdx = Math.max(0, Math.min(branches.size() - 1, branchIdx));
         RouteBranch b = branches.get(safeIdx);
-        Projection pr = projectOnBranch(b, busLat, busLng);
+        Projection pr = projectOnBranchWindowed(b, busLat, busLng, minAlong, maxAlong);
+        if (pr == null || !Double.isFinite(pr.distToLine) || pr.distToLine > 130.0) {
+            if (Double.isFinite(minAlong) || Double.isFinite(maxAlong)) {
+                pr = projectOnBranch(b, busLat, busLng);
+            }
+        }
+        if (pr == null) return null;
         return new UnitRouteProjection(
             safeIdx,
             branches.size(),
@@ -704,6 +724,16 @@ public final class RouteDistanceCalculator {
     }
 
     private static Projection projectOnBranch(RouteBranch b, double lat, double lng) {
+        return projectOnBranchWindowed(b, lat, lng, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY);
+    }
+
+    private static Projection projectOnBranchWindowed(
+        RouteBranch b,
+        double lat,
+        double lng,
+        double minAlong,
+        double maxAlong
+    ) {
         double cosLat = Math.cos(Math.toRadians(lat));
         double mPerDegLat = 111320.0;
         double mPerDegLng = 111320.0 * cosLat;
@@ -712,6 +742,11 @@ public final class RouteDistanceCalculator {
         double bestAlong = 0.0;
 
         for (int i = 0; i < b.lats.length - 1; i++) {
+            double segStart = b.cum[i];
+            double segEnd = b.cum[i + 1];
+            if (segEnd < minAlong) continue;
+            if (segStart > maxAlong) break;
+
             double ax = (b.lngs[i] - lng) * mPerDegLng;
             double ay = (b.lats[i] - lat) * mPerDegLat;
             double bx = (b.lngs[i + 1] - lng) * mPerDegLng;
@@ -722,13 +757,16 @@ public final class RouteDistanceCalculator {
             double segLenSq = dx * dx + dy * dy;
             double t = segLenSq > 1e-6 ? Math.max(0.0, Math.min(1.0, -(ax * dx + ay * dy) / segLenSq)) : 0.0;
 
+            double segLen = segEnd - segStart;
+            double along = segStart + t * segLen;
+            if (along < minAlong || along > maxAlong) continue;
+
             double px = ax + t * dx;
             double py = ay + t * dy;
             double distSq = px * px + py * py;
             if (distSq < bestDistSq) {
                 bestDistSq = distSq;
-                double segLen = b.cum[i + 1] - b.cum[i];
-                bestAlong = b.cum[i] + t * segLen;
+                bestAlong = along;
             }
         }
 

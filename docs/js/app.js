@@ -207,7 +207,8 @@ const state = {
     lastEval: null,
     timerId: null,
     ledOpen: false,
-    ledLandscape: false
+    ledLandscape: false,
+    ledStopsOpen: false
   },
 
   favoritesLiveUnits: [],
@@ -357,15 +358,22 @@ const el = {
   ledDesvioState: document.getElementById('led-desvio-state'),
   ledBanderaDot: document.getElementById('led-bandera-dot'),
   ledBanderaName: document.getElementById('led-bandera-name'),
+  ledNextStopBox: document.getElementById('led-next-stop-box'),
   ledNextStop: document.getElementById('led-next-stop'),
   ledNextDist: document.getElementById('led-next-dist'),
   ledSpeed: document.getElementById('led-speed'),
   ledGpsTag: document.getElementById('led-gps-tag'),
   ledSched: document.getElementById('led-sched'),
   ledShiftSpan: document.getElementById('led-shift-span'),
+  btnLedStops: document.getElementById('btn-led-stops'),
   btnLedRotate: document.getElementById('btn-led-rotate'),
   btnLedMap: document.getElementById('btn-led-map'),
   btnLedAlight: document.getElementById('btn-led-alight'),
+  ledStopsPanel: document.getElementById('led-stops-panel'),
+  ledStopsTitle: document.getElementById('led-stops-title'),
+  ledStopsSub: document.getElementById('led-stops-sub'),
+  ledStopsList: document.getElementById('led-stops-list'),
+  btnLedStopsClose: document.getElementById('btn-led-stops-close'),
 
   btnOppositeStop: document.getElementById('btn-opposite-stop'),
   bunchingBanner: document.getElementById('bunching-banner'),
@@ -429,6 +437,15 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v3.2.3',
+    date: '29/11/2026 · 07:35 hs',
+    items: [
+      '<strong>Modo Pasajero y Modo Chofer 100% compatibles con coches programados, sin GPS y celular offline (sin datos):</strong> ahora podés tocar <strong>Subir</strong> desde cualquier coche programado, sin señal GPS o directamente desde <strong>Líneas → Servicios</strong> usando los horarios, turnos, servicios y trazados guardados en caché local del teléfono.',
+      '<strong>Cálculo de desvío horario y distancias estrictamente por el trazado de las banderas (nunca en línea recta):</strong> proyección progresiva sobre la polilínea real de cada bandera tanto en el mapa como en el servicio nativo Android en 2° plano, evitando saltos en calles paralelas o cruces.',
+      '<strong>Modo LED mejorado con nombre real de parada (sin códigos) y lista grande de próximas paradas:</strong> se muestra el nombre limpio de la próxima parada y un botón <strong>📋 Paradas</strong> (o tocando la tarjeta) que abre en texto grande el listado completo del resto de paradas siguientes con distancia por trazado y horario programado.'
+    ]
+  },
   {
     version: 'v3.2.2',
     date: '29/11/2026 · 06:50 hs',
@@ -1078,7 +1095,11 @@ function isDriverModeTargetBus(bus) {
   if (dm.coche && busCar) {
     return busCar === dm.coche;
   }
-  return Boolean(dm.busKey && bus.key === dm.busKey);
+  if (dm.busKey && bus.key === dm.busKey) return true;
+  if (!dm.coche && dm.serviceNumber && !bus.isNextLap && Number(bus.serviceNumber) === Number(dm.serviceNumber)) {
+    return true;
+  }
+  return false;
 }
 
 function snapshotInternalBusGps(bus) {
@@ -1277,6 +1298,119 @@ function applyDriverOverrideAcrossAllPools({ updateUi = true, moveMap = true, fo
   }
 }
 
+function cleanLedStopName(st) {
+  const raw = String(st?.name || st?.descripcion || st?.nombre || '').trim();
+  const stripped = raw
+    .replace(/^(?:CT|P|ST)\d+\s*[-:–·]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped && !/^(?:CT|P|ST)?\d+$/i.test(stripped)) {
+    return stripped;
+  }
+  return 'Parada sobre recorrido';
+}
+
+function getDriverUpcomingStops() {
+  const dm = state.driverMode;
+  if (!dm?.active) return [];
+  if (Array.isArray(dm.lastEval?.upcomingStops) && dm.lastEval.upcomingStops.length > 0) {
+    return dm.lastEval.upcomingStops;
+  }
+  // Respaldo inmediato desde el trazado en caché local (incluso antes del primer fix GPS u offline)
+  const branches = state.routeBranchesCache.get(dm.codLinea) || [];
+  const activeBranch = branches[dm.branchIdx] || branches[0] || null;
+  if (!activeBranch?.orderedStops?.length) return [];
+  const curAlong = Number.isFinite(Number(dm.previousAlong)) ? Number(dm.previousAlong) : 0;
+  const seen = new Set();
+  const out = [];
+  for (const st of activeBranch.orderedStops) {
+    if (st.along < curAlong - 10) continue;
+    const sid = String(st.id || '').toUpperCase();
+    if (sid && seen.has(sid)) continue;
+    if (sid) seen.add(sid);
+    out.push({
+      id: sid,
+      name: cleanLedStopName(st),
+      along: st.along,
+      distM: curAlong > 0 ? Math.max(0, Math.round(st.along - curAlong)) : null,
+      schedHHMM: '',
+      isNextBandera: false,
+      bandera: activeBranch.bandera || ''
+    });
+  }
+  return out;
+}
+
+function renderDriverLedStopsList() {
+  const dm = state.driverMode;
+  if (!dm?.active || !dm.ledStopsOpen || !el.ledStopsList) return;
+  const stops = getDriverUpcomingStops();
+  const ev = dm.lastEval;
+  const bandLabel = ev?.bandera || state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.bandera || dm.lineName || '';
+
+  if (el.ledStopsTitle) {
+    el.ledStopsTitle.textContent = `Próximas paradas (${stops.filter((s) => !s.isNextBandera).length})`;
+  }
+  if (el.ledStopsSub) {
+    el.ledStopsSub.textContent = `${dm.lineName || ''}${dm.coche ? ` · #${dm.coche}` : ''}${bandLabel ? ` · ${bandLabel}` : ''}`;
+  }
+
+  if (stops.length === 0) {
+    el.ledStopsList.innerHTML = `<div class="led-stops-empty">Sin paradas cargadas en esta bandera.</div>`;
+    return;
+  }
+
+  let nextBanderaHeaderShown = false;
+  let orderNum = 0;
+  const rows = [];
+  for (let i = 0; i < stops.length; i += 1) {
+    const st = stops[i];
+    if (st.isNextBandera && !nextBanderaHeaderShown) {
+      nextBanderaHeaderShown = true;
+      orderNum = 0;
+      rows.push(
+        `<div class="led-stop-divider">Siguiente bandera · ${escapeHtml(st.bandera || 'Continuación')}</div>`
+      );
+    }
+    orderNum += 1;
+    const isFirst = i === 0 && !st.isNextBandera;
+    const stopName = cleanLedStopName(st);
+    const distTxt =
+      Number.isFinite(st.distM) && st.distM !== null
+        ? formatDistance(st.distM)
+        : '—';
+    const schedTxt = st.schedHHMM ? `Prog. ${st.schedHHMM}` : '';
+    rows.push(`
+      <div class="led-stop-item ${isFirst ? 'is-first' : ''}">
+        <div class="led-stop-left">
+          <span class="led-stop-order">${orderNum}</span>
+          <span class="led-stop-name">${escapeHtml(stopName)}</span>
+        </div>
+        <div class="led-stop-right">
+          <span class="led-stop-dist">${escapeHtml(distTxt)}</span>
+          ${schedTxt ? `<span class="led-stop-sched">${escapeHtml(schedTxt)}</span>` : ''}
+        </div>
+      </div>
+    `);
+  }
+  el.ledStopsList.innerHTML = rows.join('');
+}
+
+function openDriverLedStopsList() {
+  const dm = state.driverMode;
+  if (!dm?.active || !dm.ledOpen || !el.ledStopsPanel) return;
+  dm.ledStopsOpen = true;
+  el.ledStopsPanel.classList.remove('hidden');
+  renderDriverLedStopsList();
+}
+
+function closeDriverLedStopsList() {
+  const dm = state.driverMode;
+  if (!dm) return;
+  dm.ledStopsOpen = false;
+  el.ledStopsPanel?.classList.add('hidden');
+}
+
 function renderDriverLedOverlay() {
   const dm = state.driverMode;
   if (!dm?.active || !dm.ledOpen || !el.driverLedOverlay) return;
@@ -1289,7 +1423,7 @@ function renderDriverLedOverlay() {
     el.ledLinePill.style.background = lineColor;
   }
   if (el.ledCochePill) {
-    el.ledCochePill.textContent = dm.coche ? `#${dm.coche}` : 'GPS';
+    el.ledCochePill.textContent = dm.coche ? `#${dm.coche}` : 'PROG';
   }
   if (el.ledSrvPill) {
     const srvNum = ev?.serviceNumber || dm.serviceNumber;
@@ -1343,20 +1477,27 @@ function renderDriverLedOverlay() {
   }
 
   if (el.ledBanderaName) {
-    el.ledBanderaName.textContent = ev?.bandera || 'GPS celular en vivo';
+    const cachedBand = state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.bandera || '';
+    el.ledBanderaName.textContent = ev?.bandera || cachedBand || 'GPS celular en vivo';
   }
   if (el.ledBanderaDot) {
-    el.ledBanderaDot.style.background = ev?.banderaColor || lineColor;
+    const cachedColor = state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.color || '';
+    el.ledBanderaDot.style.background = ev?.banderaColor || cachedColor || lineColor;
   }
 
   if (el.ledNextStop && el.ledNextDist) {
-    const ns = ev?.nextStop;
+    const ns = ev?.nextStop || getDriverUpcomingStops()[0] || null;
     if (ns) {
-      el.ledNextStop.textContent = ns.nombre || ns.id || '—';
+      el.ledNextStop.textContent = cleanLedStopName(ns);
+      const distVal = Number.isFinite(ev?.distToNextStopM)
+        ? ev.distToNextStopM
+        : Number.isFinite(ns.distM)
+          ? ns.distM
+          : null;
       el.ledNextDist.textContent =
-        Number.isFinite(ev.distToNextStopM) && ev.distToNextStopM !== null
-          ? `A ${formatDistance(ev.distToNextStopM)} (${formatBlocks(ev.distToNextStopM)} c.)`
-          : 'Próxima parada';
+        distVal !== null
+          ? `A ${formatDistance(distVal)} por recorrido (${formatBlocks(distVal)} c.)`
+          : 'Tocá para ver paradas siguientes';
     } else {
       el.ledNextStop.textContent = 'Fin de bandera';
       el.ledNextDist.textContent = 'Continúa siguiente bandera';
@@ -1382,6 +1523,10 @@ function renderDriverLedOverlay() {
     const isNativeLandscape = window.innerWidth > window.innerHeight;
     const isVisualLandscape = dm.ledLandscape || isNativeLandscape;
     el.btnLedRotate.textContent = isVisualLandscape ? '📱 Vertical' : '📺 Horizontal';
+  }
+
+  if (dm.ledStopsOpen) {
+    renderDriverLedStopsList();
   }
 }
 
@@ -1419,6 +1564,8 @@ function openDriverLedMode() {
   const dm = state.driverMode;
   if (!dm?.active || !el.driverLedOverlay) return;
   dm.ledOpen = true;
+  dm.ledStopsOpen = false;
+  el.ledStopsPanel?.classList.add('hidden');
   el.driverLedOverlay.classList.remove('hidden');
   setKeepAwake(true);
   syncDriverLedOrientationCss();
@@ -1430,6 +1577,8 @@ function closeDriverLedMode() {
   if (!dm) return;
   dm.ledOpen = false;
   dm.ledLandscape = false;
+  dm.ledStopsOpen = false;
+  el.ledStopsPanel?.classList.add('hidden');
   el.driverLedOverlay?.classList.add('hidden');
   el.driverLedOverlay?.classList.remove('is-rotated-landscape');
   try {
@@ -4994,7 +5143,7 @@ function updateInspectorFields(bus) {
   const carId = String(bus.identificadorCoche || '').trim();
   const hasCar = Boolean(carId);
   if (el.btnInspBoard) {
-    const canBoard = Boolean(!bus.serviceFinished && bus.enLineaAhora !== false && Number(bus.codigoLinea) > 0);
+    const canBoard = Boolean(!bus.serviceFinished && Number(bus.codigoLinea) > 0);
     el.btnInspBoard.classList.toggle('hidden', !canBoard);
     if (canBoard) {
       const snap = uiExtras?.getLiveTripSnapshot();
@@ -11845,6 +11994,7 @@ function renderLineFlotaView() {
                       <span class="mono-meta">${sTurnos.length} ${sTurnos.length === 1 ? 'turno' : 'turnos'}${
                         fullDaySpan ? ` · ${escapeHtml(fullDaySpan)}` : ''
                       }</span>
+                      ${!isHistoricalSrvDay ? `<button type="button" class="mini-pill-btn btn-board-srv" data-board-srv="${s.serviceNumber}" style="border-color:rgba(16,185,129,0.5);color:#34d399" title="Subir como pasajero o chofer en este servicio (funciona también offline / sin GPS)">🚌 Subir</button>` : ''}
                       <button type="button" class="mini-pill-btn btn-share-srv" data-share-srv="${s.serviceNumber}" title="Compartir resumen de este servicio por WhatsApp">Compartir</button>
                     </div>
                   </div>
@@ -12160,6 +12310,142 @@ function renderLineFlotaView() {
     });
   });
 
+  el.lineasContent.querySelectorAll('.btn-board-srv').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const srvNum = Number(btn.dataset.boardSrv);
+      if (!srvNum || !linea?.codigo) return;
+      haptic('medium');
+      await ensureScheduleAssetsLoaded([linea.codigo]).catch(() => {});
+      const branches = state.routeBranchesCache.get(Number(linea.codigo)) || [];
+      const effModel = activeSrvModel || buildEffectiveLineScheduleModel(linea.codigo, branches, getArgentinaDayKey()).model || null;
+      const nowS = getArgentinaSecOfDay();
+      const effNow = nowS < 3 * 3600 ? nowS + 86400 : nowS;
+
+      const srvBlocks = (effModel?.blocks || []).filter((b) => Number(b.serviceNumber) === srvNum);
+      let matchedTrip = null;
+      let matchedBlock = null;
+      let bestErr = Infinity;
+      for (const blk of srvBlocks) {
+        for (const tr of blk.trips || []) {
+          if (effNow >= tr.startSec - 120 && effNow <= tr.endSec + 300) {
+            matchedTrip = tr;
+            matchedBlock = blk;
+            bestErr = 0;
+            break;
+          }
+          const mid = (tr.startSec + tr.endSec) / 2;
+          const err = Math.abs(mid - effNow);
+          if (err < bestErr) {
+            bestErr = err;
+            matchedTrip = tr;
+            matchedBlock = blk;
+          }
+        }
+        if (bestErr === 0) break;
+      }
+
+      const normBand = matchedTrip ? normalizeBandera(matchedTrip.bandera || matchedTrip.branch?.bandera || '') : '';
+      const activeBranch =
+        (normBand ? branches.find((b) => normalizeBandera(b.bandera || '') === normBand) : null) ||
+        matchedTrip?.branch ||
+        branches[0] ||
+        null;
+
+      // Posición inicial sobre el trazado programado (100% offline desde caché local)
+      let initLat = activeBranch?.pts?.[0]?.[0] ?? CORRIENTES_CENTER.lat;
+      let initLng = activeBranch?.pts?.[0]?.[1] ?? CORRIENTES_CENTER.lng;
+      let initHeading = 0;
+      if (matchedTrip && activeBranch) {
+        const stEval = evaluateTripState(matchedTrip, nowS);
+        if (stEval && Number.isFinite(stEval.along)) {
+          const samp = sampleBranchAtAlong(activeBranch, stEval.along);
+          if (samp) {
+            initLat = samp.lat;
+            initLng = samp.lng;
+            initHeading = samp.headingDeg || 0;
+          }
+        }
+      }
+
+      const assignInfo = matchedBlock?.blockId ? blockAssignMap.get(matchedBlock.blockId) : null;
+      const carStr = String(assignInfo?.coche || '').trim();
+      const driverStr = String(assignInfo?.chofer || '').trim();
+      const schedBusKey = `sched:${linea.codigo}:s${srvNum}`;
+      const schedBus = {
+        key: schedBusKey,
+        codigoLinea: Number(linea.codigo),
+        descripcionLinea: linea.descripcion,
+        identificadorCoche: carStr,
+        choferNombre: driverStr,
+        choferLegajo: '',
+        realBandera: activeBranch?.bandera || matchedTrip?.bandera || '',
+        descripcionBandera: activeBranch?.bandera || matchedTrip?.bandera || '',
+        realBanderaColor: activeBranch?.color || getLineColor(linea.descripcion),
+        lat: initLat,
+        lng: initLng,
+        rawLat: initLat,
+        rawLng: initLng,
+        headingDeg: initHeading,
+        serviceNumber: srvNum,
+        turnoIndex: matchedBlock?.turnoIndex || 1,
+        serviceTurnosCount: srvBlocks.length || 1,
+        blockId: matchedBlock?.blockId || '',
+        lapNumber: matchedTrip?.lapNumber || 1,
+        shiftLaps: matchedBlock?.shiftLaps || matchedTrip?.shiftLaps || null,
+        serviceSpan: matchedBlock ? `${formatSecHHMM(matchedBlock.startSec)}–${formatSecHHMM(matchedBlock.endSec)}` : '',
+        _matchedBranch: activeBranch,
+        _matchedTrip: matchedTrip,
+        scheduledTrip: matchedTrip,
+        _scheduleModel: effModel,
+        isPredicted: true,
+        isFreeTracked: true,
+        enLineaAhora: true,
+        serviceFinished: false,
+        desvio: buildExactDesvioObj(0),
+        desvioHorario: '00:00',
+        eta: { minutes: 0, display: 'Prog', unit: 'horario', urgency: 'ok', valid: true }
+      };
+
+      // Mostrar trazado + pin programado en el mapa e inspector para operar 100% offline
+      if (state.trackedUnit?.timerId) clearInterval(state.trackedUnit.timerId);
+      state.trackedUnit = {
+        codLinea: Number(linea.codigo),
+        lineName: linea.descripcion,
+        coche: carStr,
+        bus: schedBus,
+        buses: [schedBus],
+        timerId: null
+      };
+      state.selectedBusKey = schedBusKey;
+      state.inspectorOpen = true;
+      state.followSelectedBus = true;
+      if (branches.length > 0) {
+        transitMap.drawRouteCollection(
+          branches.map((b) => ({
+            abreviaturaBanderaSMP: b.bandera,
+            descripcion: b.bandera,
+            puntos: b.pts.map((p) => ({ latitud: String(p[0]), longitud: String(p[1]) })),
+            paradas: (b.orderedStops || []).map((st) => ({
+              identificador: st.id,
+              descripcion: st.descripcion || st.nombre || '',
+              latitudParada: String(st.lat),
+              longitudParada: String(st.lng)
+            }))
+          })),
+          linea.descripcion,
+          { showStops: true, fit: false }
+        );
+      }
+      transitMap.updateBuses([schedBus], { filterLine: 'ALL', selectedBusKey: schedBusKey, simulateMode: state.simulateMode });
+      updateInspectorFields(schedBus);
+      el.busInspector.classList.remove('hidden');
+      syncInspectorLayoutHeight();
+      transitMap.focusBus(schedBus, 15.5);
+      uiExtras?.openBoardModeModal(schedBus);
+    });
+  });
+
   el.lineasContent.querySelectorAll('.btn-share-srv').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -12360,7 +12646,7 @@ async function openLineFlota(linea, { force = true, announceLoad = true, initial
 
   try {
     const [res, schedSummary] = await Promise.all([
-      api.flotaLinea(linea.codigo, '', { live: true }),
+      api.flotaLinea(linea.codigo, '', { live: true }).catch(() => null),
       computeLineScheduledFleetSummary(linea.codigo)
     ]);
     const data = res?.data;
@@ -12369,9 +12655,12 @@ async function openLineFlota(linea, { force = true, announceLoad = true, initial
     state.flotaView.schedSummary = schedSummary;
     state.flotaView.model = schedSummary?._model || null;
     state.flotaView.lastSyncAt = Number(res?.savedAt) || Date.now();
-    state.flotaView.isOfflineCache = Boolean(res?.isOfflineCache);
+    state.flotaView.isOfflineCache = Boolean(!res || res?.isOfflineCache);
     state.flotaView.loading = false;
     state.flotaView.error = null;
+    if (!data && !initialTab && state.flotaView.tab === 'coches' && schedSummary?.services?.length > 0) {
+      state.flotaView.tab = 'servicios';
+    }
     state.flotaCountdownSec = REFRESH_INTERVAL_SEC;
 
     // Keep summary badge in sync with freshly fetched line roster + live capacity
@@ -13944,6 +14233,18 @@ function bindEvents() {
     haptic('light');
     openDriverLedMode();
   });
+  el.btnLedStops?.addEventListener('click', () => {
+    haptic('light');
+    openDriverLedStopsList();
+  });
+  el.ledNextStopBox?.addEventListener('click', () => {
+    haptic('light');
+    openDriverLedStopsList();
+  });
+  el.btnLedStopsClose?.addEventListener('click', () => {
+    haptic('light');
+    closeDriverLedStopsList();
+  });
   el.btnLedRotate?.addEventListener('click', () => {
     toggleDriverLedOrientation();
   });
@@ -14601,6 +14902,10 @@ function resumeRealtime() {
 
 // Layered back navigation (Escape / Android hardware Back / PWA history)
 async function handleNativeBack() {
+  if (state.driverMode?.ledStopsOpen) {
+    closeDriverLedStopsList();
+    return true;
+  }
   if (state.driverMode?.ledOpen) {
     closeDriverLedMode();
     return true;
