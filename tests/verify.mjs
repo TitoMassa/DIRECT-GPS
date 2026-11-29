@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v117') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v117 & direct-gps-data-v7');
+    assert.ok(sw.includes('direct-gps-v118') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v118 & direct-gps-data-v7');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2257,17 +2257,69 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     assert.ok(legs[0].points.length >= 2 && legs[1].points.length >= 2);
 
     // 5. Verify HTML modal, JS internal bus GPS preservation, and Android native Driver Mode + unlimited rollover
-    const idxHtml321 = await fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8');
-    for (const tok of ['id="board-mode-modal"', 'id="btn-board-passenger"', 'id="btn-board-driver"', 'Subir como pasajero', 'Subir como chofer', 'v3.2.1']) {
-      assert.ok(idxHtml321.includes(tok), `docs/index.html must include ${tok}`);
+    const idxHtml322 = await fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8');
+    for (const tok of [
+      'id="board-mode-modal"',
+      'id="btn-board-passenger"',
+      'id="btn-board-driver"',
+      'Subir como pasajero',
+      'Subir como chofer',
+      'class="modal-actions-stack"',
+      'board-mode-option-btn',
+      'id="btn-insp-led"',
+      'id="driver-led-overlay"',
+      'id="btn-led-rotate"',
+      'id="btn-led-map"',
+      'id="btn-led-alight"',
+      'v3.2.2'
+    ]) {
+      assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
+    }
+    const stylesCss322 = await fs.readFile(path.join(ROOT, 'docs', 'css', 'styles.css'), 'utf8');
+    for (const tok of [
+      '.modal-actions-stack',
+      '.board-mode-option-btn',
+      '.fav-online-pill',
+      '.driver-led-overlay',
+      '.is-rotated-landscape',
+      '.led-desvio-value'
+    ]) {
+      assert.ok(stylesCss322.includes(tok), `docs/css/styles.css must include ${tok}`);
     }
     const uiExtras321 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'ui-extras.js'), 'utf8');
     for (const tok of ['openBoardModeModal', 'closeBoardModeModal', 'btn-board-passenger', 'btn-board-driver', "rideRole: 'driver'", 'onDriverPhoneGps', 'onLiveTripAlight']) {
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
-    for (const tok of ['state.driverMode', 'snapshotInternalBusGps', '_internalBusGps', 'restoreInternalBusGps', 'applyDriverPhoneGpsOverrideToBus', 'computeDriverRealTimeDesvio', 'openBoardModeModal', 'Bajar (Chofer)']) {
+    for (const tok of [
+      "version: 'v3.2.2'",
+      'state.driverMode',
+      'snapshotInternalBusGps',
+      '_internalBusGps',
+      'restoreInternalBusGps',
+      'applyDriverPhoneGpsOverrideToBus',
+      'computeDriverRealTimeDesvio',
+      'openBoardModeModal',
+      'Bajar (Chofer)',
+      'refreshFavoritesLiveStatus',
+      'findLiveUnitForFavoriteEntity',
+      'buildFavoritesLivePool',
+      'openDriverLedMode',
+      'closeDriverLedMode',
+      'toggleDriverLedOrientation',
+      'renderDriverLedOverlay',
+      'isStationaryJitter'
+    ]) {
       assert.ok(appJsSrc.includes(tok), `docs/js/app.js must include ${tok}`);
     }
+    const simJs322 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'simulator.js'), 'utf8');
+    const simDriverSkips = simJs322.match(/if \(bus\.driverModeActive\)/g) || [];
+    assert.ok(simDriverSkips.length >= 2, 'docs/js/simulator.js must skip bus.driverModeActive in BOTH reconcile() and step()');
+
+    const mapJs322 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'map.js'), 'utf8');
+    for (const tok of ['_lastFollowPanMs', 'deadzonePx', 'minIntervalMs', 'bus.driverModeActive']) {
+      assert.ok(mapJs322.includes(tok), `docs/js/map.js followBus must include ${tok} to prevent jelly wobble`);
+    }
+
     const tripSvcJava321 = await fs.readFile(
       path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'),
       'utf8'
@@ -2284,7 +2336,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     }
   }
 
-  console.log('  ✓ Verified v3.2.1 Unlimited Subir como Pasajero + Subir como Chofer (Phone GPS & Real-Time Desvío), v3.2.0 Favorite Live Notifications, v3.1.9 7d History & Prior Rules');
+  console.log('  ✓ Verified v3.2.2 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');

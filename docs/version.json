@@ -1,11 +1,12 @@
 {
-  "version": "3.2.1",
-  "versionCode": 321,
+  "version": "3.2.2",
+  "versionCode": 322,
   "releaseDate": "2026-11-29",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.1/DIRECT-GPS-v3.2.1-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.1",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.2/DIRECT-GPS-v3.2.2-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.2",
   "notes": [
-    "Selector al tocar Subir: elegí entre Subir como pasajero (ilimitado entre banderas y vueltas hasta tocar Bajar) o Subir como chofer",
-    "Nuevo Modo Subir como chofer: reemplaza el GPS del coche (~1 min) por el GPS en vivo del celular con desvío horario exacto en tiempo real contra el horario programado, preservando el GPS real del colectivo internamente"
+    "Pestaña Favoritos con detección automática En línea ahora para coches y choferes favoritos en las 26 líneas",
+    "Nuevo Modo LED en Modo Chofer (vertical u horizontal, texto gigante estilo GPS del colectivo sin mapa)",
+    "Mapa en Modo Chofer sin vibración gelatinosa (ignora el GPS del coche) y selector Pasajero/Chofer corregido visualmente"
   ]
 }

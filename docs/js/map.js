@@ -630,8 +630,15 @@ export class TransitMap {
     this.map.setView(shiftedCenter, targetZoom, { animate: true });
   }
 
-  followBus(bus) {
+  followBus(bus, { force = false } = {}) {
     if (this.isInteracting || !bus || typeof bus.lat !== 'number' || typeof bus.lng !== 'number') return;
+    const now = performance.now();
+    const isDriver = Boolean(bus.driverModeActive);
+    const minIntervalMs = isDriver ? 950 : 350;
+    if (!force && this._lastFollowPanMs && now - this._lastFollowPanMs < minIntervalMs) {
+      return;
+    }
+
     const z = this.map.getZoom();
     const pad = this._getPadding();
     const targetPt = this.map.project([bus.lat, bus.lng], z);
@@ -640,9 +647,18 @@ export class TransitMap {
     const desiredCenter = this.map.unproject(targetPt.add([offsetX, offsetY]), z);
     const curPt = this.map.project(this.map.getCenter(), z);
     const desPt = this.map.project(desiredCenter, z);
-    // Gently glide map center as the bus moves for fluid 60fps camera tracking
-    if (curPt.distanceTo(desPt) >= 6) {
-      this.map.panTo(desiredCenter, { animate: true, duration: 0.35, easeLinearity: 0.45, noMoveStart: true });
+    const distPx = curPt.distanceTo(desPt);
+
+    // Deadzone prevents micro-jitter / jelly wobble when GPS drifts a few meters
+    const deadzonePx = isDriver ? 24 : 8;
+    if (force || distPx >= deadzonePx) {
+      this._lastFollowPanMs = now;
+      if (isDriver) {
+        // Single crisp pan with zero competing ease animations
+        this.map.panTo(desiredCenter, { animate: distPx <= 220, duration: 0.32, easeLinearity: 0.25, noMoveStart: true });
+      } else {
+        this.map.panTo(desiredCenter, { animate: true, duration: 0.35, easeLinearity: 0.45, noMoveStart: true });
+      }
     }
   }
 

@@ -372,6 +372,7 @@
         <span id="insp-gps" class="mono-meta">—</span>
         <div class="insp-foot-actions">
           <button type="button" id="btn-insp-board" class="seg-btn seg-btn-xs insp-board-btn hidden" title="Activar Modo Viaje (Subir al colectivo)">Subir</button>
+          <button type="button" id="btn-insp-led" class="seg-btn seg-btn-xs insp-led-btn hidden" title="Abrir tablero LED estilo GPS del colectivo (sin mapa)">💡 LED</button>
           <button type="button" id="btn-insp-fav-car" class="seg-btn seg-btn-xs hidden" title="Seguir este coche en Favoritos">☆</button>
           <button type="button" id="btn-insp-profile" class="seg-btn seg-btn-xs hidden" title="Ver ficha histórica de 7 días">7d</button>
           <button type="button" id="btn-insp-car-alert" class="seg-btn seg-btn-xs hidden" title="Activar alerta para este coche">🔔</button>
@@ -676,7 +677,7 @@
           <div class="settings-section-label">Versión de la aplicación</div>
           <div class="settings-toggle-row update-settings-row">
             <div>
-              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.1</span></strong>
+              <strong>DIRECT GPS <span id="settings-app-version" class="mono-meta">v3.2.2</span></strong>
               <p class="modal-sub">Se busca una versión nueva al abrir la app y cada 4 horas</p>
             </div>
             <button type="button" id="btn-check-updates" class="secondary-action-btn seg-btn-xs">🔄 Buscar actualizaciones</button>
@@ -792,34 +793,85 @@
         <p class="modal-sub" style="margin:2px 0 12px;line-height:1.45">
           ¿Querés recibir una notificación en tiempo real de Android con su línea, chofer, coche, servicio, turno, vuelta, bandera, desvío y ubicación actual?
         </p>
-        <div class="modal-actions" style="flex-direction:column;gap:8px">
-          <button type="button" id="btn-fav-live-enable" class="primary-action-btn" style="width:100%">🔔 Activar notificación en vivo</button>
-          <button type="button" id="btn-fav-live-skip" class="secondary-action-btn" style="width:100%">Solo guardar en Favoritos</button>
+        <div class="modal-actions-stack">
+          <button type="button" id="btn-fav-live-enable" class="primary-action-btn">🔔 Activar notificación en vivo</button>
+          <button type="button" id="btn-fav-live-skip" class="secondary-action-btn">Solo guardar en Favoritos</button>
         </div>
       </div>
     </div>
 
-    <!-- Boarding Role Selector Modal: Subir como pasajero vs Subir como chofer (v3.2.1) -->
+    <!-- Boarding Role Selector Modal: Subir como pasajero vs Subir como chofer (v3.2.2 fixed layout) -->
     <div id="board-mode-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="board-mode-title">
       <div class="modal-card">
         <div class="modal-head">
           <div>
-            <h2 id="board-mode-title">🚌 Elegí cómo subir</h2>
+            <h2 id="board-mode-title">Elegí cómo subir</h2>
             <p id="board-mode-sub" class="modal-sub">Modo viaje ilimitado</p>
           </div>
           <button type="button" id="btn-board-mode-close" class="mini-close-btn" aria-label="Cerrar selector de modo">✕</button>
         </div>
-        <div class="modal-actions" style="flex-direction:column;gap:10px;margin-top:8px">
-          <button type="button" id="btn-board-passenger" class="primary-action-btn" style="width:100%;text-align:left;padding:12px 14px;display:flex;flex-direction:column;gap:3px;align-items:flex-start">
-            <strong style="font-size:14px">🚌 Subir como pasajero</strong>
-            <span style="font-size:11.5px;opacity:0.88;font-weight:500;line-height:1.35">Avisa cada próxima parada y cambia automáticamente de bandera de forma ilimitada hasta que toques Bajar.</span>
+        <div class="modal-actions-stack">
+          <button type="button" id="btn-board-passenger" class="board-mode-option-btn is-passenger">
+            <span class="board-mode-icon" aria-hidden="true">🚌</span>
+            <span class="board-mode-copy">
+              <strong>Subir como pasajero</strong>
+              <span>Avisa cada próxima parada y pasa automáticamente de bandera de forma ilimitada hasta tocar Bajar.</span>
+            </span>
           </button>
-          <button type="button" id="btn-board-driver" class="secondary-action-btn" style="width:100%;text-align:left;padding:12px 14px;display:flex;flex-direction:column;gap:3px;align-items:flex-start;border-color:rgba(16,185,129,0.45)">
-            <strong style="font-size:14px">🎛️ Subir como chofer</strong>
-            <span style="font-size:11.5px;opacity:0.85;font-weight:500;line-height:1.35">Usa el GPS del celular en lugar del GPS del coche, con posición y desvío horario en tiempo real segundo a segundo (ilimitado).</span>
+          <button type="button" id="btn-board-driver" class="board-mode-option-btn is-driver">
+            <span class="board-mode-icon" aria-hidden="true">🎛️</span>
+            <span class="board-mode-copy">
+              <strong>Subir como chofer</strong>
+              <span>Usa solo el GPS del celular con desvío horario en tiempo real segundo a segundo y Modo LED sin mapa.</span>
+            </span>
           </button>
-          <button type="button" id="btn-board-mode-cancel" class="secondary-action-btn" style="width:100%">Cancelar</button>
+          <button type="button" id="btn-board-mode-cancel" class="secondary-action-btn">Cancelar</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Full-Screen Driver Mode LED Console (Vertical / Horizontal, Bus Onboard GPS Style, No Map) -->
+    <div id="driver-led-overlay" class="driver-led-overlay hidden" role="dialog" aria-modal="true" aria-label="Tablero LED Modo Chofer">
+      <div class="led-top-bar">
+        <div class="led-id-group">
+          <span id="led-line-pill" class="led-line-pill">—</span>
+          <span id="led-coche-pill" class="led-coche-pill">#—</span>
+          <span id="led-srv-pill" class="led-srv-pill hidden">Srv —</span>
+        </div>
+        <div id="led-clock" class="led-clock">00:00:00</div>
+      </div>
+
+      <div class="led-center-stage">
+        <div id="led-desvio-value" class="led-desvio-value is-waiting">GPS…</div>
+        <div id="led-desvio-state" class="led-desvio-state">ESPERANDO GPS CELULAR</div>
+        <div class="led-bandera-bar">
+          <span id="led-bandera-dot" class="led-bandera-dot" style="background:#38bdf8"></span>
+          <span id="led-bandera-name" class="led-bandera-name">—</span>
+        </div>
+      </div>
+
+      <div class="led-metrics-grid">
+        <div class="led-metric-box is-wide-portrait">
+          <span class="led-metric-label">Próxima parada</span>
+          <span id="led-next-stop" class="led-metric-val">—</span>
+          <span id="led-next-dist" class="led-metric-sub">Calculando…</span>
+        </div>
+        <div class="led-metric-box">
+          <span class="led-metric-label">Velocidad GPS</span>
+          <span id="led-speed" class="led-metric-val">0 km/h</span>
+          <span id="led-gps-tag" class="led-metric-sub">GPS celular</span>
+        </div>
+        <div class="led-metric-box">
+          <span class="led-metric-label">Programado</span>
+          <span id="led-sched" class="led-metric-val">—</span>
+          <span id="led-shift-span" class="led-metric-sub">—</span>
+        </div>
+      </div>
+
+      <div class="led-controls-bar">
+        <button type="button" id="btn-led-rotate" class="led-ctrl-btn" title="Alternar orientación horizontal / vertical">🔄 Horizontal</button>
+        <button type="button" id="btn-led-map" class="led-ctrl-btn" title="Volver al mapa manteniendo Modo Chofer">🗺️ Mapa</button>
+        <button type="button" id="btn-led-alight" class="led-ctrl-btn is-danger" title="Finalizar Modo Chofer">🚪 Bajar</button>
       </div>
     </div>
 

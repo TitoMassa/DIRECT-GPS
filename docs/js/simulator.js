@@ -554,6 +554,10 @@ export class BusSimulator {
 
     for (const bus of buses) {
       busByKey.set(bus.key, bus);
+      if (bus.driverModeActive) {
+        this.units.delete(bus.key);
+        continue;
+      }
       if (bus.isNextLap && bus.nextLapOfKey) {
         nextLapBuses.push(bus);
         continue;
@@ -1266,6 +1270,7 @@ export class BusSimulator {
     const nowSec = getArgentinaSecOfDay(new Date(nowMs));
 
     for (const bus of buses) {
+      if (bus.driverModeActive) continue;
       const st = this.units.get(bus.key);
       if (!st || !st.activeTraj) continue;
 

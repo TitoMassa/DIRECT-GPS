@@ -205,8 +205,14 @@ const state = {
     phoneHeading: null,
     phoneGpsMs: 0,
     lastEval: null,
-    timerId: null
+    timerId: null,
+    ledOpen: false,
+    ledLandscape: false
   },
+
+  favoritesLiveUnits: [],
+  favoritesLiveUpdatedAt: 0,
+  favoritesLiveLoading: false,
 
   // Catalog & Drilldown
   lineas: [],
@@ -334,12 +340,32 @@ const el = {
   inspGps: document.getElementById('insp-gps'),
   btnCloseInspector: document.getElementById('btn-close-inspector'),
   btnInspBoard: document.getElementById('btn-insp-board'),
+  btnInspLed: document.getElementById('btn-insp-led'),
   btnInspFavCar: document.getElementById('btn-insp-fav-car'),
   btnInspProfile: document.getElementById('btn-insp-profile'),
   btnInspCarAlert: document.getElementById('btn-insp-car-alert'),
   btnInspTrack: document.getElementById('btn-insp-track'),
   btnInspCenter: document.getElementById('btn-insp-center'),
   btnInspRoute: document.getElementById('btn-insp-route'),
+
+  driverLedOverlay: document.getElementById('driver-led-overlay'),
+  ledLinePill: document.getElementById('led-line-pill'),
+  ledCochePill: document.getElementById('led-coche-pill'),
+  ledSrvPill: document.getElementById('led-srv-pill'),
+  ledClock: document.getElementById('led-clock'),
+  ledDesvioValue: document.getElementById('led-desvio-value'),
+  ledDesvioState: document.getElementById('led-desvio-state'),
+  ledBanderaDot: document.getElementById('led-bandera-dot'),
+  ledBanderaName: document.getElementById('led-bandera-name'),
+  ledNextStop: document.getElementById('led-next-stop'),
+  ledNextDist: document.getElementById('led-next-dist'),
+  ledSpeed: document.getElementById('led-speed'),
+  ledGpsTag: document.getElementById('led-gps-tag'),
+  ledSched: document.getElementById('led-sched'),
+  ledShiftSpan: document.getElementById('led-shift-span'),
+  btnLedRotate: document.getElementById('btn-led-rotate'),
+  btnLedMap: document.getElementById('btn-led-map'),
+  btnLedAlight: document.getElementById('btn-led-alight'),
 
   btnOppositeStop: document.getElementById('btn-opposite-stop'),
   bunchingBanner: document.getElementById('bunching-banner'),
@@ -403,6 +429,16 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v3.2.2',
+    date: '29/11/2026 · 06:50 hs',
+    items: [
+      '<strong>Pestaña Favoritos con detección automática «En línea ahora»:</strong> detecta en vivo cuándo cualquiera de tus coches o choferes favoritos está circulando en cualquiera de las 26 líneas, mostrándolo arriba con insignia verde <strong>● En línea</strong>, línea, bandera, desvío y botón directo <strong>Mapa</strong>.',
+      '<strong>Nuevo Modo LED en Modo Chofer (vertical u horizontal, sin mapa):</strong> al subir como chofer aparece el botón <strong>💡 LED</strong> para abrir un tablero de alto contraste con texto gigante estilo GPS del colectivo (desvío horario en vivo segundo a segundo, bandera, próxima parada, velocidad GPS y horario programado) y botón para girar entre <strong>Vertical / Horizontal</strong>.',
+      '<strong>Mapa en Modo Chofer 100% estable (sin vibración gelatinosa ni interferencia del GPS del coche):</strong> al estar en Modo Chofer se ignora por completo el GPS del colectivo y se aplica seguimiento anti-vibración con zona muerta sobre el GPS del celular.',
+      '<strong>Selector de modo Pasajero / Chofer corregido visualmente:</strong> botones apilados limpios de altura automática sin recortes ni superposiciones.'
+    ]
+  },
   {
     version: 'v3.2.1',
     date: '29/11/2026 · 06:15 hs',
@@ -1189,7 +1225,7 @@ function applyDriverPhoneGpsOverrideToBus(bus) {
   return true;
 }
 
-function applyDriverOverrideAcrossAllPools({ updateUi = true } = {}) {
+function applyDriverOverrideAcrossAllPools({ updateUi = true, moveMap = true, forceFollow = false } = {}) {
   if (!state.driverMode?.active) return;
   let touchedArribos = false;
   let touchedFleet = false;
@@ -1198,6 +1234,7 @@ function applyDriverOverrideAcrossAllPools({ updateUi = true } = {}) {
   for (const b of state.arribos || []) {
     if (applyDriverPhoneGpsOverrideToBus(b)) {
       touchedArribos = true;
+      busSimulator.units?.delete?.(b.key);
       if (updateUi) {
         const row = arrivalRowCache.get(b.key);
         if (row) patchArrivalRow(row, b);
@@ -1205,10 +1242,16 @@ function applyDriverOverrideAcrossAllPools({ updateUi = true } = {}) {
     }
   }
   for (const b of state.allFleetBuses || []) {
-    if (applyDriverPhoneGpsOverrideToBus(b)) touchedFleet = true;
+    if (applyDriverPhoneGpsOverrideToBus(b)) {
+      touchedFleet = true;
+      cityFleetSim.delete(b.key);
+    }
   }
   for (const b of state.trackedUnit?.buses || []) {
-    if (applyDriverPhoneGpsOverrideToBus(b)) touchedTracked = true;
+    if (applyDriverPhoneGpsOverrideToBus(b)) {
+      touchedTracked = true;
+      cityFleetSim.delete(b.key);
+    }
   }
   if (state.trackedUnit?.bus) {
     applyDriverPhoneGpsOverrideToBus(state.trackedUnit.bus);
@@ -1216,7 +1259,7 @@ function applyDriverOverrideAcrossAllPools({ updateUi = true } = {}) {
 
   if (!updateUi) return;
 
-  if (!transitMap.isInteracting) {
+  if (moveMap && !transitMap.isInteracting) {
     if (touchedArribos && !state.trackedUnit) transitMap.moveBusPositionsFast(state.arribos);
     if (touchedTracked && state.trackedUnit?.buses) transitMap.moveBusPositionsFast(state.trackedUnit.buses);
     if (touchedFleet) transitMap.moveAllFleetPositionsFast(state.allFleetBuses);
@@ -1225,30 +1268,198 @@ function applyDriverOverrideAcrossAllPools({ updateUi = true } = {}) {
   const focused = getCurrentlySelectedBus();
   if (focused && isDriverModeTargetBus(focused)) {
     if (state.inspectorOpen) updateInspectorFields(focused);
-    if (state.followSelectedBus && !transitMap.isInteracting) {
-      transitMap.followBus(focused);
+    if (moveMap && state.followSelectedBus && !transitMap.isInteracting && !state.driverMode.ledOpen) {
+      transitMap.followBus(focused, { force: forceFollow });
     }
+  }
+  if (state.driverMode.ledOpen) {
+    renderDriverLedOverlay();
+  }
+}
+
+function renderDriverLedOverlay() {
+  const dm = state.driverMode;
+  if (!dm?.active || !dm.ledOpen || !el.driverLedOverlay) return;
+
+  const ev = dm.lastEval;
+  const lineName = dm.lineName || 'Línea';
+  const lineColor = getLineColor(lineName);
+  if (el.ledLinePill) {
+    el.ledLinePill.textContent = lineName;
+    el.ledLinePill.style.background = lineColor;
+  }
+  if (el.ledCochePill) {
+    el.ledCochePill.textContent = dm.coche ? `#${dm.coche}` : 'GPS';
+  }
+  if (el.ledSrvPill) {
+    const srvNum = ev?.serviceNumber || dm.serviceNumber;
+    if (srvNum) {
+      const parts = [`Srv ${srvNum}`];
+      const tIdx = ev?.turnoIndex || dm.turnoIndex;
+      if (tIdx) parts.push(`T${tIdx}`);
+      if (ev?.lapNumber) {
+        parts.push(`Vta ${formatLapNumber(ev.lapNumber)}${ev.shiftLaps ? `/${formatLapNumber(ev.shiftLaps)}` : ''}`);
+      }
+      el.ledSrvPill.textContent = parts.join(' · ');
+      el.ledSrvPill.classList.remove('hidden');
+    } else {
+      el.ledSrvPill.classList.add('hidden');
+    }
+  }
+  if (el.ledClock) {
+    const now = new Date();
+    el.ledClock.textContent = now.toLocaleTimeString('es-AR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+  }
+
+  if (el.ledDesvioValue && el.ledDesvioState) {
+    if (ev?.desvio) {
+      el.ledDesvioValue.textContent = ev.desvio.raw;
+      el.ledDesvioValue.className = `led-desvio-value${
+        ev.desvio.status === 'ahead' ? ' is-ahead' : ev.desvio.status === 'late' ? ' is-late' : ''
+      }`;
+      const sec = Number(ev.desvioSec) || 0;
+      el.ledDesvioState.textContent =
+        sec > 180
+          ? 'ADELANTADO'
+          : sec < -180
+            ? 'ATRASADO'
+            : sec > 20
+              ? 'EN HORA · LEVE ADELANTO'
+              : sec < -20
+                ? 'EN HORA · LEVE ATRASO'
+                : 'EN HORA · PUNTUAL';
+    } else {
+      el.ledDesvioValue.textContent = Number.isFinite(dm.phoneLat) ? '00:00' : 'GPS…';
+      el.ledDesvioValue.className = 'led-desvio-value is-waiting';
+      el.ledDesvioState.textContent = Number.isFinite(dm.phoneLat)
+        ? 'UBICADO · SIN HORARIO ACTIVO'
+        : 'ESPERANDO GPS CELULAR';
+    }
+  }
+
+  if (el.ledBanderaName) {
+    el.ledBanderaName.textContent = ev?.bandera || 'GPS celular en vivo';
+  }
+  if (el.ledBanderaDot) {
+    el.ledBanderaDot.style.background = ev?.banderaColor || lineColor;
+  }
+
+  if (el.ledNextStop && el.ledNextDist) {
+    const ns = ev?.nextStop;
+    if (ns) {
+      el.ledNextStop.textContent = ns.nombre || ns.id || '—';
+      el.ledNextDist.textContent =
+        Number.isFinite(ev.distToNextStopM) && ev.distToNextStopM !== null
+          ? `A ${formatDistance(ev.distToNextStopM)} (${formatBlocks(ev.distToNextStopM)} c.)`
+          : 'Próxima parada';
+    } else {
+      el.ledNextStop.textContent = 'Fin de bandera';
+      el.ledNextDist.textContent = 'Continúa siguiente bandera';
+    }
+  }
+
+  if (el.ledSpeed && el.ledGpsTag) {
+    const kmh = Number.isFinite(dm.phoneSpeedMps) && dm.phoneSpeedMps >= 0.4
+      ? Math.round(dm.phoneSpeedMps * 3.6)
+      : 0;
+    el.ledSpeed.textContent = `${kmh} km/h`;
+    const ageSec = dm.phoneGpsMs ? Math.max(0, Math.round((Date.now() - dm.phoneGpsMs) / 1000)) : null;
+    el.ledGpsTag.textContent = ageSec !== null ? `GPS celular · hace ${ageSec}s` : 'GPS celular';
+  }
+
+  if (el.ledSched && el.ledShiftSpan) {
+    el.ledSched.textContent = Number.isFinite(ev?.schedSecAtPos) ? formatSecHHMM(ev.schedSecAtPos) : '—';
+    el.ledShiftSpan.textContent =
+      ev?.startHHMM && ev?.endHHMM ? `Tramo ${ev.startHHMM}–${ev.endHHMM}` : 'Horario programado';
+  }
+
+  if (el.btnLedRotate) {
+    const isNativeLandscape = window.innerWidth > window.innerHeight;
+    const isVisualLandscape = dm.ledLandscape || isNativeLandscape;
+    el.btnLedRotate.textContent = isVisualLandscape ? '📱 Vertical' : '📺 Horizontal';
+  }
+}
+
+function syncDriverLedOrientationCss() {
+  if (!el.driverLedOverlay) return;
+  const dm = state.driverMode;
+  const wantLandscape = Boolean(dm.ledLandscape);
+  const viewportIsPortrait = window.innerHeight > window.innerWidth;
+  el.driverLedOverlay.classList.toggle('is-rotated-landscape', wantLandscape && viewportIsPortrait);
+  if (el.btnLedRotate) {
+    const isVisualLandscape = wantLandscape || !viewportIsPortrait;
+    el.btnLedRotate.textContent = isVisualLandscape ? '📱 Vertical' : '📺 Horizontal';
+  }
+}
+
+async function toggleDriverLedOrientation() {
+  const dm = state.driverMode;
+  if (!dm.ledOpen) return;
+  dm.ledLandscape = !dm.ledLandscape;
+  haptic('light');
+  try {
+    if (dm.ledLandscape) {
+      await screen.orientation?.lock?.('landscape');
+    } else {
+      screen.orientation?.unlock?.();
+    }
+  } catch {
+    // Fallback CSS 90deg rotation handles devices where orientation.lock is unavailable
+  }
+  syncDriverLedOrientationCss();
+  renderDriverLedOverlay();
+}
+
+function openDriverLedMode() {
+  const dm = state.driverMode;
+  if (!dm?.active || !el.driverLedOverlay) return;
+  dm.ledOpen = true;
+  el.driverLedOverlay.classList.remove('hidden');
+  setKeepAwake(true);
+  syncDriverLedOrientationCss();
+  renderDriverLedOverlay();
+}
+
+function closeDriverLedMode() {
+  const dm = state.driverMode;
+  if (!dm) return;
+  dm.ledOpen = false;
+  dm.ledLandscape = false;
+  el.driverLedOverlay?.classList.add('hidden');
+  el.driverLedOverlay?.classList.remove('is-rotated-landscape');
+  try {
+    screen.orientation?.unlock?.();
+  } catch {
+    // ignore
   }
 }
 
 function recomputeDriverModeTicker() {
   const dm = state.driverMode;
-  if (!dm?.active || !dm.lastEval) return;
-  if (!Number.isFinite(dm.lastEval.schedSecAtPos)) return;
-
-  const nowSec = getArgentinaSecOfDay();
-  let effNow = nowSec;
-  const tripStart = Number(dm.lastEval.trip?.startSec);
-  if (Number.isFinite(tripStart)) {
-    if (tripStart >= 86400 && effNow < 14400) effNow += 86400;
-    else if (effNow - tripStart > 43200) effNow -= 86400;
+  if (!dm?.active) return;
+  if (dm.lastEval && Number.isFinite(dm.lastEval.schedSecAtPos)) {
+    const nowSec = getArgentinaSecOfDay();
+    let effNow = nowSec;
+    const tripStart = Number(dm.lastEval.trip?.startSec);
+    if (Number.isFinite(tripStart)) {
+      if (tripStart >= 86400 && effNow < 14400) effNow += 86400;
+      else if (effNow - tripStart > 43200) effNow -= 86400;
+    }
+    const desvioSec = Math.round(dm.lastEval.schedSecAtPos - effNow);
+    const desvioObj = buildExactDesvioObj(desvioSec);
+    dm.lastEval.desvioSec = desvioSec;
+    dm.lastEval.desvio = desvioObj;
+    uiExtras?.setDriverLiveDesvio?.(desvioObj.raw, desvioSec);
+    // Tick de reloj 1 Hz: actualiza desvío, inspector y LED sin re-centrar ni vibrar el mapa
+    applyDriverOverrideAcrossAllPools({ updateUi: true, moveMap: false });
+  } else if (dm.ledOpen) {
+    renderDriverLedOverlay();
   }
-  const desvioSec = Math.round(dm.lastEval.schedSecAtPos - effNow);
-  const desvioObj = buildExactDesvioObj(desvioSec);
-  dm.lastEval.desvioSec = desvioSec;
-  dm.lastEval.desvio = desvioObj;
-  uiExtras?.setDriverLiveDesvio?.(desvioObj.raw, desvioSec);
-  applyDriverOverrideAcrossAllPools({ updateUi: true });
 }
 
 function handleDriverPhoneGpsUpdate(fix) {
@@ -1258,15 +1469,29 @@ function handleDriverPhoneGpsUpdate(fix) {
   const lng = Number(fix.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
-  dm.phoneLat = lat;
-  dm.phoneLng = lng;
-  if (Number.isFinite(Number(fix.speedMps)) && Number(fix.speedMps) >= 0) {
-    dm.phoneSpeedMps = Number(fix.speedMps);
+  const incomingSpeed =
+    Number.isFinite(Number(fix.speedMps)) && Number(fix.speedMps) >= 0 ? Number(fix.speedMps) : null;
+  const hadFix = Number.isFinite(dm.phoneLat) && Number.isFinite(dm.phoneLng);
+  const movedM = hadFix ? distanceMeters(dm.phoneLat, dm.phoneLng, lat, lng) : Infinity;
+
+  // Filtrar micro-rebote GPS estando detenido (< 4.5 m y < 2.5 km/h) para evitar vibración del marcador/mapa
+  const isStationaryJitter = hadFix && movedM < 4.5 && (incomingSpeed === null || incomingSpeed < 0.7);
+
+  dm.phoneGpsMs = Number(fix.gpsMs) || Date.now();
+  if (incomingSpeed !== null) {
+    dm.phoneSpeedMps = incomingSpeed;
   }
   if (Number.isFinite(Number(fix.heading)) && Number(fix.heading) >= 0) {
     dm.phoneHeading = Number(fix.heading);
   }
-  dm.phoneGpsMs = Number(fix.gpsMs) || Date.now();
+
+  if (isStationaryJitter) {
+    recomputeDriverModeTicker();
+    return;
+  }
+
+  dm.phoneLat = lat;
+  dm.phoneLng = lng;
 
   const branches = state.routeBranchesCache.get(dm.codLinea) || [];
   const { model } = buildEffectiveLineScheduleModel(dm.codLinea, branches, getArgentinaDayKey());
@@ -1296,7 +1521,7 @@ function handleDriverPhoneGpsUpdate(fix) {
     }
   }
 
-  applyDriverOverrideAcrossAllPools({ updateUi: true });
+  applyDriverOverrideAcrossAllPools({ updateUi: true, moveMap: true, forceFollow: !hadFix });
 }
 
 function startDriverModeForBus(bus, driverCtx = null) {
@@ -1329,7 +1554,7 @@ function startDriverModeForBus(bus, driverCtx = null) {
     state.followSelectedBus = true;
   }
 
-  applyDriverOverrideAcrossAllPools({ updateUi: true });
+  applyDriverOverrideAcrossAllPools({ updateUi: true, moveMap: false });
   dm.timerId = setInterval(recomputeDriverModeTicker, 1000);
 
   // Pedir un primer fix rápido del GPS del celular para respuesta instantánea
@@ -1353,6 +1578,7 @@ function startDriverModeForBus(bus, driverCtx = null) {
 
 function stopDriverMode() {
   const dm = state.driverMode;
+  closeDriverLedMode();
   if (!dm?.active) return;
   if (dm.timerId) {
     clearInterval(dm.timerId);
@@ -1421,7 +1647,10 @@ const uiExtras = createUiExtras({
       entityType: u.entityType === 'chofer' ? 'chofer' : 'coche'
     });
   },
-  onFavoritesChanged: () => renderFavorites(),
+  onFavoritesChanged: () => {
+    renderFavorites();
+    refreshFavoritesLiveStatus({ force: false });
+  },
   getOfflineBundleData: () => getCachedOfflineBundle(),
   getAllLiveUnits: () => {
     const out = [];
@@ -2004,6 +2233,135 @@ function toggleActiveStopFavorite() {
   saveFavorites();
 }
 
+function normalizeFavMatchText(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/^#/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isLiveUnitCurrentlyActive(u) {
+  if (!u) return false;
+  if (u.serviceFinished) return false;
+  if (u.enLineaAhora === false) return false;
+  if (u.isPredicted && !u.nextLapSourceLive) return false;
+  const gpsRaw = u.ultimaFechaHoraGPS || u.lastGps || '';
+  if (gpsRaw) {
+    const ms = parseGpsTimestampMs(gpsRaw);
+    if (Number.isFinite(ms) && ms > 0) {
+      const ageMin = (Date.now() - ms) / 60000;
+      if (ageMin > 25) return false;
+    }
+  }
+  return true;
+}
+
+function buildFavoritesLivePool() {
+  const raw = [
+    ...(state.favoritesLiveUnits || []),
+    ...(state.allFleetBuses || []),
+    ...(state.arribos || []).filter((b) => !b.isNextLap && !b.isPredicted),
+    ...(state.trackedUnit?.buses || []),
+    ...(getCachedOfflineBundle()?.activeUnits || [])
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const u of raw) {
+    if (!isLiveUnitCurrentlyActive(u)) continue;
+    const cod = Number(u.codigoLinea) || 0;
+    const car = normalizeFavMatchText(u.identificadorCoche || u.coche || '');
+    const key = car ? `${cod}:${car}` : `${cod}:${normalizeFavMatchText(u.choferLegajo || u.choferNombre || u.chofer || '')}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(u);
+  }
+  return out;
+}
+
+function findLiveUnitForFavoriteEntity(ent, livePool = null) {
+  if (!ent) return null;
+  const pool = Array.isArray(livePool) ? livePool : buildFavoritesLivePool();
+  const idNorm = normalizeFavMatchText(ent.id);
+  const labelNorm = normalizeFavMatchText(ent.label);
+  const idNoZeros = idNorm.replace(/^0+(?=\d)/, '');
+
+  return (
+    pool.find((u) => {
+      if (ent.type === 'coche') {
+        const carNorm = normalizeFavMatchText(u.identificadorCoche || u.coche || '');
+        if (!carNorm) return false;
+        return carNorm === idNorm || carNorm.replace(/^0+(?=\d)/, '') === idNoZeros;
+      }
+      const leg = normalizeFavMatchText(u.choferLegajo || '');
+      const nom = normalizeFavMatchText(u.choferNombre || u.chofer || '');
+      if (leg && (leg === idNorm || leg.replace(/^0+(?=\d)/, '') === idNoZeros)) return true;
+      if (nom && (nom === idNorm || (labelNorm && nom === labelNorm))) return true;
+      // Match flexible por apellido/nombre cuando la tarjeta guardó etiqueta legible
+      if (nom && labelNorm && labelNorm.length >= 4 && (nom.includes(labelNorm) || labelNorm.includes(nom))) {
+        return true;
+      }
+      return false;
+    }) || null
+  );
+}
+
+let favLiveFetchSeq = 0;
+async function refreshFavoritesLiveStatus({ force = false } = {}) {
+  const favEntities = uiExtras ? uiExtras.getFavEntities() : [];
+  if (favEntities.length === 0) return;
+  const nowMs = Date.now();
+  if (!force && state.favoritesLiveLoading) return;
+  if (!force && nowMs - state.favoritesLiveUpdatedAt < 15000 && state.favoritesLiveUnits.length > 0) return;
+
+  const seq = ++favLiveFetchSeq;
+  state.favoritesLiveLoading = true;
+  try {
+    const res = await api.flotaActiva({ live: true }).catch(() => null);
+    if (seq !== favLiveFetchSeq) return;
+    const rawUnits = Array.isArray(res?.data?.units) ? res.data.units : [];
+    if (rawUnits.length > 0) {
+      state.favoritesLiveUnits = rawUnits.map((u) => {
+        const cod = Number(u.codigoLinea) || 0;
+        const lineDesc = u.descripcionLinea || state.catalogo?.lineByCode?.get(cod)?.descripcion || `L${cod}`;
+        const desvioRaw = u.desvioRaw || u.desvioHorario || '';
+        const parsedDesv = desvioRaw ? parseDesvioHorario(desvioRaw) : null;
+        return {
+          codigoLinea: cod,
+          descripcionLinea: lineDesc,
+          identificadorCoche: String(u.coche || u.identificadorCoche || '').trim(),
+          coche: String(u.coche || u.identificadorCoche || '').trim(),
+          choferNombre: String(u.choferNombre || u.chofer || '').trim(),
+          choferLegajo: String(u.choferLegajo || '').trim(),
+          esAdaptado: Boolean(u.esAdaptado),
+          lat: Number(u.lat),
+          lng: Number(u.lng),
+          rawLat: Number(u.lat),
+          rawLng: Number(u.lng),
+          realBandera: String(u.bandera || u.descripcionBandera || '').trim(),
+          descripcionBandera: String(u.bandera || u.descripcionBandera || '').trim(),
+          ultimaFechaHoraGPS: u.ultimaGps || u.ultimaFechaHoraGPS || '',
+          lastStopId: u.lastStopId || '',
+          desvio: parsedDesv,
+          lastDesvioRaw: desvioRaw,
+          lastDesvioSec: Number(u.desvioSec) || parsedDesv?.seconds || 0,
+          enLineaAhora: true
+        };
+      });
+      state.favoritesLiveUpdatedAt = Date.now();
+    }
+  } catch {
+    // Non-fatal: fallback to local pools
+  } finally {
+    if (seq === favLiveFetchSeq) {
+      state.favoritesLiveLoading = false;
+      renderFavorites();
+    }
+  }
+}
+
 function renderFavorites() {
   const favEntities = uiExtras ? uiExtras.getFavEntities() : [];
   const totalCount = state.favorites.length + favEntities.length;
@@ -2057,42 +2415,46 @@ function renderFavorites() {
       `
       : '';
 
-  const livePool = [
-    ...(state.allFleetBuses || []),
-    ...(state.arribos || []).filter((b) => !b.isNextLap),
-    ...(getCachedOfflineBundle()?.activeUnits || [])
-  ];
-  const findLiveForEntity = (ent) => {
-    const idUp = String(ent.id || '').toUpperCase();
-    return livePool.find((u) => {
-      if (ent.type === 'coche') {
-        return String(u.identificadorCoche || u.coche || '').toUpperCase() === idUp;
-      }
-      const leg = String(u.choferLegajo || '').toUpperCase();
-      const nom = String(u.choferNombre || '').toUpperCase();
-      return (leg && leg === idUp) || nom === idUp || nom === String(ent.label || '').toUpperCase();
-    });
-  };
+  const livePool = buildFavoritesLivePool();
+  const findLiveForEntity = (ent) => findLiveUnitForFavoriteEntity(ent, livePool);
+
+  const enrichedFavs = favEntities.map((ent, idx) => ({
+    ent,
+    idx,
+    live: findLiveForEntity(ent)
+  }));
+  // Mostrar primero los coches/choferes que están EN LÍNEA ahora mismo
+  enrichedFavs.sort((a, b) => Number(Boolean(b.live)) - Number(Boolean(a.live)) || a.idx - b.idx);
+  const onlineCount = enrichedFavs.filter((x) => Boolean(x.live)).length;
 
   const entitiesHtml =
     favEntities.length > 0
       ? `
-        <div class="fav-section-title">Coches y choferes seguidos (${favEntities.length})</div>
-        ${favEntities
-          .map((ent, idx) => {
-            const live = findLiveForEntity(ent);
+        <div class="fav-section-title">Coches y choferes seguidos (${favEntities.length}${onlineCount > 0 ? ` · ${onlineCount} en línea` : ''})</div>
+        ${enrichedFavs
+          .map(({ ent, idx, live }) => {
             const liveLine = live?.descripcionLinea || ent.lineName || '';
             const badgeColor = liveLine ? getLineColor(liveLine) : '#334155';
+            const bandTxt = live ? live.realBandera || live.descripcionBandera || '' : '';
+            const partnerTxt = live
+              ? ent.type === 'chofer'
+                ? live.identificadorCoche || live.coche
+                  ? `#${live.identificadorCoche || live.coche}`
+                  : ''
+                : live.choferNombre || ''
+              : '';
+            const desvLabel = live?.desvio?.label || live?.lastDesvioRaw || '';
             const statusTxt = live
-              ? `● En línea ahora${liveLine ? ` · L${liveLine}` : ''}${live.realBandera || live.descripcionBandera ? ` · ${live.realBandera || live.descripcionBandera}` : ''}`
-              : ent.sub || (ent.type === 'coche' ? 'Fuera de línea ahora' : 'Chofer seguido');
+              ? [bandTxt || 'Circulando ahora', partnerTxt, desvLabel].filter(Boolean).join(' · ')
+              : ent.sub || (ent.type === 'coche' ? 'Fuera de línea ahora' : 'Fuera de línea ahora');
             const liveOn = Boolean(ent.liveNotif);
             return `
-              <div class="fav-entity-card" data-fav-ent-idx="${idx}">
+              <div class="fav-entity-card ${live ? 'is-online' : ''}" data-fav-ent-idx="${idx}">
                 <div class="fav-entity-main">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <strong style="font-size:13px">${escapeHtml(ent.label || ent.id)}</strong>
                     ${liveLine ? `<span class="fleet-roster-line-pill" style="background:${badgeColor}">${escapeHtml(liveLine)}</span>` : ''}
+                    ${live ? `<span class="fav-online-pill"><span class="fav-online-dot" aria-hidden="true"></span>En línea</span>` : ''}
                     ${liveOn ? `<span class="pilot-tag" style="background:rgba(16,185,129,0.18);color:#34d399;border-color:rgba(16,185,129,0.35)">🔔 En vivo</span>` : ''}
                   </div>
                   <span class="mono-meta" style="${live ? 'color:#34d399;font-weight:700' : ''}">${escapeHtml(statusTxt)}</span>
@@ -2249,6 +2611,9 @@ function switchTab(tabName) {
   }
   if (tabName === 'lineas') {
     loadFlotaResumen(false);
+  } else if (tabName === 'favoritas') {
+    renderFavorites();
+    refreshFavoritesLiveStatus({ force: true });
   }
 }
 
@@ -3501,9 +3866,9 @@ function startSimLoop() {
 
       if (shouldFollow) {
         simLastFollowMs = now;
-        if (state.followSelectedBus && state.selectedBusKey && !transitMap.isInteracting) {
+        if (state.followSelectedBus && state.selectedBusKey && !transitMap.isInteracting && !state.driverMode.ledOpen) {
           const followed = getCurrentlySelectedBus();
-          if (followed) transitMap.followBus(followed);
+          if (followed && !followed.driverModeActive) transitMap.followBus(followed);
         }
       }
 
@@ -4658,6 +5023,10 @@ function updateInspectorFields(bus) {
         : 'Elegir Subir como pasajero o Subir como chofer (GPS del celular)';
     }
   }
+  if (el.btnInspLed) {
+    const showLedBtn = Boolean(bus.driverModeActive || (state.driverMode.active && isDriverModeTargetBus(bus)));
+    el.btnInspLed.classList.toggle('hidden', !showLedBtn);
+  }
   if (el.btnInspFavCar) {
     el.btnInspFavCar.classList.toggle('hidden', !hasCar);
     if (hasCar) {
@@ -5420,6 +5789,11 @@ function reconcileCityFleetSim(buses = [], { keepOtherKeys = false } = {}) {
   const seenKeys = new Set();
 
   for (const bus of buses) {
+    if (bus.driverModeActive || isDriverModeTargetBus(bus)) {
+      cityFleetSim.delete(bus.key);
+      applyDriverPhoneGpsOverrideToBus(bus);
+      continue;
+    }
     if (bus.serviceFinished) {
       cityFleetSim.delete(bus.key);
       bus.gpsLost = false;
@@ -5853,6 +6227,7 @@ function stepCityFleetSim(dtSec, busesList = state.allFleetBuses) {
 
   for (let i = 0; i < busesList.length; i++) {
     const bus = busesList[i];
+    if (bus.driverModeActive || isDriverModeTargetBus(bus)) continue;
     const sim = cityFleetSim.get(bus.key);
     if (!sim || !sim.branch) continue;
 
@@ -6282,8 +6657,8 @@ async function refreshAllFleetBuses({ fit = false, silent = true } = {}) {
     const missingAssetLines = enrichCityFleetWithSchedules(candidateBuses, nowSec, todayTipo);
     state.allFleetBuses = filterActiveCityFleetBuses(candidateBuses, nowSec);
 
+    if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false, moveMap: false });
     reconcileCityFleetSim(state.allFleetBuses);
-    if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false });
     transitMap.updateAllFleetBuses(state.allFleetBuses, { selectedBusKey: state.selectedBusKey, simulateMode: state.simulateMode });
     updateAllFleetButtonUi();
     if (state.allFleetRosterOpen) renderAllFleetRoster();
@@ -6300,8 +6675,8 @@ async function refreshAllFleetBuses({ fit = false, silent = true } = {}) {
           const postNowSec = getArgentinaSecOfDay();
           enrichCityFleetWithSchedules(state.allFleetBuses, postNowSec, getArgentinaTodayTipo());
           state.allFleetBuses = filterActiveCityFleetBuses(state.allFleetBuses, postNowSec);
+          if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false, moveMap: false });
           reconcileCityFleetSim(state.allFleetBuses);
-          if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false });
           transitMap.updateAllFleetBuses(state.allFleetBuses, { selectedBusKey: state.selectedBusKey, simulateMode: state.simulateMode });
           updateAllFleetButtonUi();
           if (state.allFleetRosterOpen) renderAllFleetRoster();
@@ -6322,7 +6697,7 @@ async function refreshAllFleetBuses({ fit = false, silent = true } = {}) {
       const refreshed = state.allFleetBuses.find((b) => b.key === state.selectedBusKey);
       if (refreshed) {
         updateInspectorFields(refreshed);
-        if (state.followSelectedBus) transitMap.followBus(refreshed);
+        if (state.followSelectedBus && !refreshed.driverModeActive) transitMap.followBus(refreshed);
       }
     }
 
@@ -7613,6 +7988,9 @@ async function locateFleetUnitOnMap({
         tracker.bus = found;
         tracker.coche = found.identificadorCoche || tracker.coche;
         tracker.buses = [found, ...activeOtherBuses.filter((b) => b.key !== found.key)];
+        if (state.driverMode.active) {
+          for (const tb of tracker.buses) applyDriverPhoneGpsOverrideToBus(tb);
+        }
         reconcileCityFleetSim(tracker.buses, { keepOtherKeys: true });
         state.selectedBusKey = found.key;
         state.inspectorOpen = true;
@@ -7643,7 +8021,7 @@ async function locateFleetUnitOnMap({
                   found.choferNombre ? `, chofer ${found.choferNombre}` : ''
                 }${srvTxt ? `, ${srvTxt}` : ''}${lapTxt}${spanTxt}.`
           );
-        } else if (state.followSelectedBus && !found.serviceFinished) {
+        } else if (state.followSelectedBus && !found.serviceFinished && !found.driverModeActive) {
           transitMap.followBus(found);
         }
       } else if (isFirst) {
@@ -8719,9 +9097,11 @@ async function fetchArribos(showSkeleton = false, { announceSummary = false, isR
 
     state.arribos = reconciled;
 
+    // En Modo Chofer ignorar por completo el GPS del colectivo antes de reconciliar el simulador
+    if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false, moveMap: false });
+
     // Always learn real speeds & stopped states from fresh GPS fixes; apply smooth non-backjumping motion in EN VIVO
     busSimulator.reconcile(state.arribos, { applyPositions: state.simulateMode, stopId });
-    if (state.driverMode.active) applyDriverOverrideAcrossAllPools({ updateUi: false });
 
     const extLabel = payload.extendedCount > 0 ? ` · +${payload.extendedCount} flota` : '';
     el.lastSyncLabel.textContent = `Act. ${state.lastSyncAt.toLocaleTimeString('es-AR', {
@@ -8759,8 +9139,8 @@ async function fetchArribos(showSkeleton = false, { announceSummary = false, isR
       if (stillHere) {
         if (state.inspectorOpen) updateInspectorFields(stillHere);
         transitMap.drawFocusVector(stillHere);
-        if (state.followSelectedBus) transitMap.followBus(stillHere);
-      } else {
+        if (state.followSelectedBus && !stillHere.driverModeActive) transitMap.followBus(stillHere);
+      } else if (!state.driverMode.active) {
         closeBusInspector();
       }
     }
@@ -13560,6 +13940,24 @@ function bindEvents() {
     syncKeepAwake();
     updateInspectorFields(bus);
   });
+  el.btnInspLed?.addEventListener('click', () => {
+    haptic('light');
+    openDriverLedMode();
+  });
+  el.btnLedRotate?.addEventListener('click', () => {
+    toggleDriverLedOrientation();
+  });
+  el.btnLedMap?.addEventListener('click', () => {
+    haptic('light');
+    closeDriverLedMode();
+  });
+  el.btnLedAlight?.addEventListener('click', () => {
+    haptic('medium');
+    uiExtras?.alightFromBus();
+  });
+  window.addEventListener('resize', () => {
+    if (state.driverMode.ledOpen) syncDriverLedOrientationCss();
+  });
   el.btnInspFavCar?.addEventListener('click', () => {
     const carId = el.btnInspFavCar.dataset.carId;
     if (!carId) return;
@@ -14193,6 +14591,9 @@ function resumeRealtime() {
     if (state.drill.step === 'flota') refreshActiveLineFlotaSilent();
     else if (state.drill.step === 'lineas') loadFlotaResumen(true);
   }
+  if (shouldRefresh && getActiveTab() === 'favoritas') {
+    refreshFavoritesLiveStatus({ force: true });
+  }
   if (shouldRefresh && state.eventsModalOpen && state.eventsDayOffset === 0) {
     loadEventsTimelineData({ forceBundle: true, silent: true });
   }
@@ -14200,6 +14601,10 @@ function resumeRealtime() {
 
 // Layered back navigation (Escape / Android hardware Back / PWA history)
 async function handleNativeBack() {
+  if (state.driverMode?.ledOpen) {
+    closeDriverLedMode();
+    return true;
+  }
   const boardModeModalEl = document.getElementById('board-mode-modal');
   if (boardModeModalEl && !boardModeModalEl.classList.contains('hidden')) {
     uiExtras?.closeBoardModeModal?.();
@@ -14444,6 +14849,7 @@ async function init() {
 
   // Hydrate 7-day fleet bundle from IndexedDB immediately (0ms delay for Ficha 7d & Favoritos), then refresh in background
   hydrateOfflineBundleMemory().catch(() => {});
+  refreshFavoritesLiveStatus({ force: false });
   setTimeout(() => warmOfflineArchive(), 1500);
   setInterval(() => {
     if (!state.isAppPaused && !state.isOffline) {
@@ -14476,6 +14882,10 @@ async function init() {
         state.countdownSec = REFRESH_INTERVAL_SEC;
         fetchArribos(false);
       }
+    }
+
+    if (getActiveTab() === 'favoritas' && !state.isOffline && Date.now() - state.favoritesLiveUpdatedAt >= 20000) {
+      refreshFavoritesLiveStatus({ force: false });
     }
 
     if (getActiveTab() === 'lineas' && (state.drill.step === 'flota' || state.drill.step === 'lineas')) {
