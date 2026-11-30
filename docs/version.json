@@ -1,11 +1,10 @@
 {
-  "version": "3.2.4",
-  "versionCode": 324,
+  "version": "3.2.5",
+  "versionCode": 325,
   "releaseDate": "2026-11-29",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.4/DIRECT-GPS-v3.2.4-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.4",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.5/DIRECT-GPS-v3.2.5-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.5",
   "notes": [
-    "Horarios hábiles restaurados: el diagrama especial de un día futuro ya no pisa los horarios de los días normales",
-    "Historial de flota reducido a 3 días para bajar el uso de Durable Objects en Cloudflare"
+    "Nuevo tipo de horario «Vacaciones» (Lun–Vie desde el 1/12) en todas las líneas; hoy lunes sigue el hábil típico"
   ]
 }

@@ -1,3 +1,4 @@
+import { tipoFromDayKeyAndDow } from './holidays.js';
 import {
   DEFAULT_API_BASE,
   REMOVED_LINE_CODES,
@@ -581,8 +582,7 @@ export function getArgentinaNow() {
 export function getArgentinaTodayTipo() {
   // Service day cuts over at 03:00 AM ART so 00:00-02:59 stays in the prior service day
   const serviceArt = new Date(Date.now() - 6 * 3600 * 1000);
-  const dow = serviceArt.getUTCDay();
-  return dow === 0 ? 'domingo' : dow === 6 ? 'sabado' : 'habil';
+  return tipoFromDayKeyAndDow(serviceArt.toISOString().slice(0, 10), serviceArt.getUTCDay());
 }
 
 export const api = {

@@ -15,6 +15,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tipoFromDayKeyAndDow } from '../docs/js/holidays.js';
 
 const SOAP_ENDPOINT = 'http://clsw.smartmovepro.net/ModuloParadas/SWParadas.asmx';
 const SOAP_NS = 'http://clsw.smartmovepro.net/';
@@ -37,11 +38,11 @@ const OFFSETS = String(args.offsets || process.env.SCAN_OFFSETS || '1,2')
   .filter((n) => Number.isInteger(n) && n >= 0);
 const ONLY_LINES = args.lineas ? new Set(String(args.lineas).split(',').map(Number)) : null;
 const CONCURRENCY = Math.max(1, Number(args.concurrency || process.env.SCAN_CONCURRENCY || 10));
-const TIPOS = ['habil', 'sabado', 'domingo'];
+const TIPOS = ['habil', 'vacaciones', 'sabado', 'domingo'];
 
 const pad = (n) => String(n).padStart(2, '0');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const getTipo = (dow) => (dow === 0 ? 'domingo' : dow === 6 ? 'sabado' : 'habil');
+const getTipo = (dow, iso = '') => tipoFromDayKeyAndDow(iso, dow);
 
 function unescapeXml(str) {
   return String(str ?? '')
@@ -459,7 +460,7 @@ async function main() {
     return {
       off,
       iso: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
-      tipo: getTipo(d.getUTCDay())
+      tipo: getTipo(d.getUTCDay(), `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`)
     };
   });
   const feriados = await getFeriados([...new Set(candidates.map((c) => c.iso.slice(0, 4)))]);
@@ -594,7 +595,7 @@ async function main() {
   );
 }
 
-export { decodeLineFile, detectReducedScheduleAnomaly };
+export { decodeLineFile, encodeLineFile, detectReducedScheduleAnomaly };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((err) => {

@@ -438,6 +438,13 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.2.5',
+    date: '30/11/2026 · 12:30 hs',
+    items: [
+      '<strong>Nuevo horario «Vacaciones» en todas las líneas:</strong> desde el martes 1/12, de lunes a viernes rige el diagrama de Vacaciones (pestaña propia en Horarios y Recorridos). Hoy lunes sigue el horario hábil típico.'
+    ]
+  },
+  {
     version: 'v3.2.4',
     date: '30/11/2026 · 12:10 hs',
     items: [
@@ -3523,7 +3530,9 @@ function resolveSystemDayTipo(dayKey) {
       ? 'Domingo'
       : calTipo === 'sabado'
         ? 'Sábado'
-        : 'Lun–Vie';
+        : calTipo === 'vacaciones'
+          ? 'Vacaciones'
+          : 'Lun–Vie';
   const dayData = state.liveHorariosDays?.[dayKey];
   if (!dayData || !dayData.lineas) {
     return { tipo: calTipo, tipoLabel: defaultLabel, isOverride: Boolean(holiday), holiday };
@@ -3531,7 +3540,7 @@ function resolveSystemDayTipo(dayKey) {
   const cacheKey = `${dayKey}:${state.liveHorariosSig}:${state.horariosArchiveCache.size}`;
   if (systemDayTipoCache.has(cacheKey)) return systemDayTipoCache.get(cacheKey);
 
-  const votes = { domingo: 0, sabado: 0, habil: 0, custom: 0 };
+  const votes = { domingo: 0, sabado: 0, habil: 0, vacaciones: 0, custom: 0 };
   let evaluated = 0;
   let overrideVotes = 0;
 
@@ -9732,7 +9741,7 @@ async function toggleHorariosView() {
   }
   await ensureScheduleAssetsLoaded([state.horariosLineCode]);
   const effToday = resolveEffectiveLineHorarios(state.horariosLineCode, getArgentinaDayKey());
-  if (effToday.tipoDia === 'habil' || effToday.tipoDia === 'sabado' || effToday.tipoDia === 'domingo') {
+  if (effToday.tipoDia === 'habil' || effToday.tipoDia === 'vacaciones' || effToday.tipoDia === 'sabado' || effToday.tipoDia === 'domingo') {
     state.horariosTipoDia = effToday.tipoDia;
   }
   await loadAndRenderHorarios(state.horariosLineCode, state.horariosTipoDia, { autoLive: true });
@@ -9763,6 +9772,7 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
 
   const dayTabs = [
     { key: 'habil', label: 'Lun–Vie', spoken: 'Lunes a viernes' },
+    { key: 'vacaciones', label: 'Vacaciones', spoken: 'Vacaciones' },
     { key: 'sabado', label: 'Sábado', spoken: 'Sábado' },
     { key: 'domingo', label: 'Domingo', spoken: 'Domingo' }
   ];
@@ -12088,7 +12098,7 @@ function renderLineFlotaView() {
     const tipoKey = sched?.tipoDia || cap?.tipoDia || getArgentinaTodayTipo();
     const tipoLabel =
       sched?.liveLabel ||
-      (tipoKey === 'domingo' ? 'Domingo' : tipoKey === 'sabado' ? 'Sábado' : String(tipoKey).startsWith('live_') ? 'Horario especial' : 'Lun–Vie');
+      (tipoKey === 'domingo' ? 'Domingo' : tipoKey === 'sabado' ? 'Sábado' : String(tipoKey).startsWith('live_') ? 'Horario especial' : tipoKey === 'vacaciones' ? 'Vacaciones' : 'Lun–Vie');
     const schedTotal = sched?.totalServices || 0;
     const schedVal =
       schedTotal > 0
@@ -12923,6 +12933,7 @@ function renderLineRecorridoView() {
   };
   const tipoOpts = [
     { key: 'habil', label: 'Lun–Vie', avail: checkTipoAvailable('habil') },
+    { key: 'vacaciones', label: 'Vacaciones', avail: checkTipoAvailable('vacaciones') },
     { key: 'sabado', label: 'Sábado', avail: checkTipoAvailable('sabado') },
     { key: 'domingo', label: 'Domingo', avail: checkTipoAvailable('domingo') }
   ];
@@ -13046,7 +13057,7 @@ function renderLineRecorridoView() {
     bodyHtml = `
       <div class="rec-notice-bar">
         <span>Sin horarios programados publicados para <strong>${
-          rv.tipoDia === 'domingo' ? 'Domingo' : rv.tipoDia === 'sabado' ? 'Sábado' : 'Lun–Vie'
+          rv.tipoDia === 'domingo' ? 'Domingo' : rv.tipoDia === 'sabado' ? 'Sábado' : rv.tipoDia === 'vacaciones' ? 'Vacaciones' : 'Lun–Vie'
         }</strong> en este sentido. Se muestran las ${visibleStops.length} paradas en orden de recorrido.</span>
       </div>
       <div class="rec-stops-timeline" style="--branch-color:${branchColor}">
@@ -13351,7 +13362,7 @@ function renderLineRecorridoView() {
   document.getElementById('btn-rec-export-img')?.addEventListener('click', () => {
     if (!model || !branches.length) return;
     haptic('light');
-    const tipoLabel = rv.tipoDia === 'domingo' ? 'Domingo / Feriado' : rv.tipoDia === 'sabado' ? 'Sábado' : 'Lun–Vie';
+    const tipoLabel = rv.tipoDia === 'domingo' ? 'Domingo / Feriado' : rv.tipoDia === 'sabado' ? 'Sábado' : rv.tipoDia === 'vacaciones' ? 'Vacaciones' : 'Lun–Vie';
     uiExtras?.openScheduleExportModal({
       linea,
       model,

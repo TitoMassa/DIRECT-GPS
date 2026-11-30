@@ -865,12 +865,18 @@ function getArgentinaDayKey(nowMs = Date.now()) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
-function getArgentinaServiceTipo(nowMs = Date.now()) {
-  const d = new Date(nowMs - 6 * 3600 * 1000);
-  const dow = d.getUTCDay();
+// Vacaciones: Lun–Vie desde 2026-12-01 rige el diagrama "vacaciones" (hasta nuevo aviso).
+const VACATION_FROM_DAYKEY = '2026-12-01';
+const VACATION_TO_DAYKEY = null;
+function tipoForDayKeyAndDow(dayKey, dow) {
   if (dow === 0) return 'domingo';
   if (dow === 6) return 'sabado';
-  return 'habil';
+  return dayKey >= VACATION_FROM_DAYKEY && (!VACATION_TO_DAYKEY || dayKey <= VACATION_TO_DAYKEY) ? 'vacaciones' : 'habil';
+}
+
+function getArgentinaServiceTipo(nowMs = Date.now()) {
+  const d = new Date(nowMs - 6 * 3600 * 1000);
+  return tipoForDayKeyAndDow(d.toISOString().slice(0, 10), d.getUTCDay());
 }
 
 const SIMULTANEOUS_ACTIVE_WINDOW_MS = 38 * 60 * 1000; // 38 min covers full 20-min Cron cycle + cabecera layover
@@ -1854,7 +1860,7 @@ export class FleetMemory {
           : Number(todayRow?.peak_at) || null;
       const replacementSwapsToday = Math.max(0, totalUniqueToday - peakSimultaneousToday);
 
-      const byTipo = { habil: [], sabado: [], domingo: [] };
+      const byTipo = { habil: [], vacaciones: [], sabado: [], domingo: [] };
       for (const r of rows) {
         const t = r.tipo_dia;
         const p =
@@ -1871,6 +1877,7 @@ export class FleetMemory {
 
       const learnedByTipo = {
         habil: computeQuantile75(byTipo.habil),
+        vacaciones: computeQuantile75(byTipo.vacaciones),
         sabado: computeQuantile75(byTipo.sabado),
         domingo: computeQuantile75(byTipo.domingo)
       };
@@ -5134,9 +5141,10 @@ export default {
 
         const nowArt = new Date(Date.now() - 3 * 3600 * 1000);
         const pad = (n) => String(n).padStart(2, '0');
-        const getTipo = (dow) => (dow === 0 ? 'domingo' : dow === 6 ? 'sabado' : 'habil');
+        const getTipo = (dow, iso = '') => tipoForDayKeyAndDow(iso, dow);
+        const isoOf = (dt) => `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
         const dayStartUtcMs = Date.UTC(nowArt.getUTCFullYear(), nowArt.getUTCMonth(), nowArt.getUTCDate(), 0, 0, 0);
-        const todayTipo = getTipo(nowArt.getUTCDay());
+        const todayTipo = getTipo(nowArt.getUTCDay(), isoOf(nowArt));
         const requestedTipo = tipoDia === 'auto' ? todayTipo : tipoDia;
 
         let targetOffset = null;
@@ -5145,7 +5153,7 @@ export default {
         } else {
           for (const offset of [1, 2]) {
             const d = new Date(dayStartUtcMs + offset * 86400 * 1000);
-            if (getTipo(d.getUTCDay()) === requestedTipo) {
+            if (getTipo(d.getUTCDay(), isoOf(d)) === requestedTipo) {
               targetOffset = offset;
               break;
             }
@@ -5156,7 +5164,7 @@ export default {
         }
 
         if (targetOffset === null) {
-          const labelMap = { habil: 'Lun–Vie', sabado: 'Sábado', domingo: 'Domingo' };
+          const labelMap = { habil: 'Lun–Vie', vacaciones: 'Vacaciones', sabado: 'Sábado', domingo: 'Domingo' };
           return jsonResponse({
             data: {
               idParada: stopId,

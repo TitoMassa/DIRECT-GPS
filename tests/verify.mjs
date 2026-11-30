@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v120') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v120 & direct-gps-data-v7');
+    assert.ok(sw.includes('direct-gps-v121') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v121 & direct-gps-data-v7');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2271,7 +2271,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-rotate"',
       'id="btn-led-map"',
       'id="btn-led-alight"',
-      'v3.2.4'
+      'v3.2.5'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2291,7 +2291,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.2.4'",
+      "version: 'v3.2.5'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2336,7 +2336,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     }
   }
 
-  console.log('  ✓ Verified v3.2.4 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
+  console.log('  ✓ Verified v3.2.5 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
@@ -2348,6 +2348,15 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   const html = fs3.readFileSync('docs/index.html','utf8');
   const pred = fs3.readFileSync('docs/js/predictor.js','utf8');
   const java = fs3.readFileSync('android/app/src/main/java/ar/corrientes/directgps/RouteDistanceCalculator.java','utf8');
-  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.4 hooks missing');
-  console.log('  ✓ Verified v3.2.4 offline boarding, windowed polyline desvío, LED stops list');
+  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.5 hooks missing');
+  console.log('  ✓ Verified v3.2.5 offline boarding, windowed polyline desvío, LED stops list');
+}
+
+{
+  const h = await import('../docs/js/holidays.js');
+  assert.equal(h.getCalendarTipoDiaWithHolidays('2026-11-30').tipo, 'habil');
+  assert.equal(h.getCalendarTipoDiaWithHolidays('2026-12-01').tipo, 'vacaciones');
+  assert.equal(h.getCalendarTipoDiaWithHolidays('2026-12-05').tipo, 'sabado');
+  assert.equal(h.getCalendarTipoDiaWithHolidays('2026-12-06').tipo, 'domingo');
+  console.log('  ✓ Verified Vacaciones day type from 2026-12-01 (Mon 30/11 stays habil)');
 }

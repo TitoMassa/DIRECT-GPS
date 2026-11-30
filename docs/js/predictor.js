@@ -14,6 +14,7 @@ import {
   distanceMeters
 } from './api.js';
 import { getLineColor } from './config.js';
+import { tipoFromDayKeyAndDow } from './holidays.js';
 
 const modelCacheByBranches = new WeakMap(); // branches[] -> Map<`${codLinea}:${tipoDia}`, LineScheduleModel>
 
@@ -393,8 +394,7 @@ export function getArgentinaDayKey(date = new Date()) {
 
 export function getArgentinaServiceTipo(date = new Date()) {
   const serviceArt = new Date(date.getTime() - (3 * 3600 + SERVICE_DAY_CUTOFF_SEC) * 1000);
-  const dow = serviceArt.getUTCDay();
-  return dow === 0 ? 'domingo' : dow === 6 ? 'sabado' : 'habil';
+  return tipoFromDayKeyAndDow(serviceArt.toISOString().slice(0, 10), serviceArt.getUTCDay());
 }
 
 export const GPS_SILENT_DESVIO_SEC = 180; // 3 min sin novedad GPS -> simular con último desvío horario visto
@@ -430,6 +430,12 @@ export function resolveAvailableTipoDia(horariosFile, requestedTipo = 'habil') {
   for (const entry of Object.values(paradas)) {
     if (Array.isArray(entry?.[requestedTipo]) && entry[requestedTipo].length > 0) {
       return { tipo: requestedTipo, exact: true };
+    }
+  }
+  // Vacaciones aún no archivadas para esta línea: se usa el diagrama hábil hasta que se escanee.
+  if (requestedTipo === 'vacaciones') {
+    for (const entry of Object.values(paradas)) {
+      if (Array.isArray(entry?.habil) && entry.habil.length > 0) return { tipo: 'habil', exact: false };
     }
   }
   return null;
@@ -671,7 +677,7 @@ export function resolveLiveHorariosForDay(archiveFile, liveLineData, fallbackTip
   // spurious half-lap Turnos (e.g. "T3 00:29-01:19"). Truly custom schedules fall through to Case 2.
   if (bestScore >= 0.72) {
     const isOverride = bestTipo !== fallbackTipo;
-    const tipoName = bestTipo === 'domingo' ? 'Domingo / Feriado' : bestTipo === 'sabado' ? 'Sábado' : 'Lun–Vie';
+    const tipoName = bestTipo === 'domingo' ? 'Domingo / Feriado' : bestTipo === 'sabado' ? 'Sábado' : bestTipo === 'vacaciones' ? 'Vacaciones' : 'Lun–Vie';
     return {
       horariosFile: archiveFile,
       tipoDia: bestTipo,

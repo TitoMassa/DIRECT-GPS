@@ -133,6 +133,25 @@ export function getHolidayInfo(dayKey) {
  * Resuelve el tipo de día calendario (`habil` | `sabado` | `domingo`) contemplando feriados
  * nacionales y locales de Corrientes.
  */
+/**
+ * Períodos de vacaciones: de lunes a viernes (no feriados) rige el diagrama "Vacaciones"
+ * (tipo de archivo `vacaciones`). Hasta (inclusive) en `null` = hasta nuevo aviso.
+ */
+export const VACATION_PERIODS = [{ from: '2026-12-01', to: null }];
+
+export function isVacationDay(dayKey) {
+  const k = String(dayKey || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return false;
+  return VACATION_PERIODS.some((p) => k >= p.from && (!p.to || k <= p.to));
+}
+
+/** Tipo de día (`habil`|`vacaciones`|`sabado`|`domingo`) para un día de servicio sin feriados. */
+export function tipoFromDayKeyAndDow(dayKey, dow) {
+  if (dow === 0) return 'domingo';
+  if (dow === 6) return 'sabado';
+  return isVacationDay(dayKey) ? 'vacaciones' : 'habil';
+}
+
 export function getCalendarTipoDiaWithHolidays(dayKey) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || '').trim());
   if (!m) return { tipo: 'habil', holiday: null };
@@ -142,5 +161,5 @@ export function getCalendarTipoDiaWithHolidays(dayKey) {
   if (dow === 0) return { tipo: 'domingo', holiday };
   if (holiday) return { tipo: holiday.suggestedTipo, holiday };
   if (dow === 6) return { tipo: 'sabado', holiday: null };
-  return { tipo: 'habil', holiday: null };
+  return { tipo: isVacationDay(dayKey) ? 'vacaciones' : 'habil', holiday: null };
 }
