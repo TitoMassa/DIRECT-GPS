@@ -438,6 +438,14 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.2.4',
+    date: '30/11/2026 · 12:10 hs',
+    items: [
+      '<strong>Horarios de días hábiles corregidos:</strong> se restauró el diagrama normal de Lun–Vie y el escáner ya no lo reemplaza cuando un día futuro tiene un horario especial (asueto, paro, etc.), que sigue detectándose en vivo.',
+      '<strong>Historial de flota reducido a 3 días</strong> (coches, choferes, servicios y eventos pasados) para bajar el consumo de Durable Objects en Cloudflare.'
+    ]
+  },
+  {
     version: 'v3.2.3',
     date: '29/11/2026 · 07:35 hs',
     items: [
@@ -6976,7 +6984,7 @@ function toggleAllFleetMode(forceState = null) {
 // ============================================================================
 // Global Vertical Chronological Events Timeline (-7d History / Today / +7d)
 // ============================================================================
-const EVENTS_MAX_PAST_DAYS = 7;
+const EVENTS_MAX_PAST_DAYS = 3;
 const EVENTS_MAX_FUTURE_DAYS = 7;
 const eventsLineModelCache = new Map(); // `${codLinea}:${tipoDia}` -> LineScheduleModel | null
 
@@ -7500,7 +7508,7 @@ function renderEventsTimeline({ scrollToNow = false, preserveScroll = false } = 
           ? `Sin conexión · Caché local${clock ? ` (${clock})` : ''} · Tocá un evento para ver el chip`
           : `Actualización automática cada ${REFRESH_INTERVAL_SEC} s · Tocá un evento para ir al chip`;
     } else if (built.isPastDay) {
-      el.eventsModalSub.textContent = 'Registro histórico (últimos 7 días) · Tocá un coche registrado para verlo en mapa';
+      el.eventsModalSub.textContent = 'Registro histórico (últimos 3 días) · Tocá un coche registrado para verlo en mapa';
     } else {
       el.eventsModalSub.textContent = 'Eventos programados (próximos 7 días) · Coches y choferes se asignan al iniciar';
     }

@@ -66,8 +66,8 @@ const CORRIENTES_HUBS = [
   { name: 'Hospital Escuela', lat: -27.47582, lng: -58.83461 }
 ];
 
-// Central Fleet & Driver Roster configuration (rolling 7-day retention + daily 03:00 ART view)
-const ROSTER_RETENTION_DAYS = 7;
+// Central Fleet & Driver Roster configuration (rolling 3-day retention + daily 03:00 ART view)
+const ROSTER_RETENTION_DAYS = 3;
 const ROSTER_RETENTION_MS = ROSTER_RETENTION_DAYS * 86400 * 1000;
 const CRON_SCAN_INTERVAL_MIN = 5;
 const CRON_BATCH_SIZE = 18; // <= 18 SOAP + 2 DO = 20 subrequests/tick (Cloudflare Free limit: 50)

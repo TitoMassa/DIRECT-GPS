@@ -405,6 +405,14 @@ function detectReducedScheduleAnomaly(tipo, storedMap, stagedMergedByStop, fresh
   }
 
   if (tipo === 'habil' && prevTotal >= 60) {
+    // Día hábil con diagrama especial (asueto/paro/horario distinto): si la grilla nueva casi no coincide
+    // con la archivada, NO se mezcla con ella (mezclar ventanas parciales rompe el diagrama de los días normales).
+    if (freshCount >= 20 && habilMatches / freshCount < 0.6 && !process.env.FORCE_HABIL) {
+      return {
+        anomalous: true,
+        reason: `diagrama especial distinto al hábil habitual (solo ${Math.round((habilMatches / freshCount) * 100)}% coincide)`
+      };
+    }
     if (mergedTotal < prevTotal * 0.85) {
       return {
         anomalous: true,

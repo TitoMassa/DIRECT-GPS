@@ -1,12 +1,11 @@
 {
-  "version": "3.2.3",
-  "versionCode": 323,
+  "version": "3.2.4",
+  "versionCode": 324,
   "releaseDate": "2026-11-29",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.3/DIRECT-GPS-v3.2.3-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.3",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.4/DIRECT-GPS-v3.2.4-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.4",
   "notes": [
-    "Modo Pasajero y Chofer funcionan también con coches programados, sin GPS o con el celular offline (usa horarios y trazados guardados)",
-    "Desvío horario y distancias calculados siempre por el trazado de la bandera, nunca en línea recta",
-    "Modo LED muestra el nombre de la próxima parada (sin código) y un botón 📋 Paradas con la lista en texto grande"
+    "Horarios hábiles restaurados: el diagrama especial de un día futuro ya no pisa los horarios de los días normales",
+    "Historial de flota reducido a 3 días para bajar el uso de Durable Objects en Cloudflare"
   ]
 }
