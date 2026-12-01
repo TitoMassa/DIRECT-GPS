@@ -562,13 +562,22 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     private final Set<String> announcedStopIds = new HashSet<>();
     private String rideRole = "passenger"; // "passenger" | "driver"
     private int onboardBranchIdx = 0;
+    private boolean onboardHasExplicitBranchIdx = false;
     private double onboardCurrentAlong = 0;
     private int onboardBanderaRollovers = 0;
     private double onboardPhoneLat = 0;
     private double onboardPhoneLng = 0;
     private double onboardPhoneSpeedMps = -1;
     private float onboardPhoneBearing = -1f;
+    private float onboardPhoneAccuracyM = -1f;
     private long onboardPhoneGpsMs = 0;
+    private double onboardDirAnchorLat = Double.NaN;
+    private double onboardDirAnchorLng = Double.NaN;
+    private double onboardMoveBearingDeg = Double.NaN;
+    private int wrongDirCandIdx = -1;
+    private int wrongDirStreak = 0;
+    private double wrongDirStartAlong = 0;
+    private double wrongDirLastAlong = 0;
     private String driverTripLegsJson = "";
     private int driverActiveLegIdx = 0;
     private String driverLiveDesvioRaw = "";
@@ -2338,11 +2347,28 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             onboardBranchIdx = 0;
             return;
         }
+        // Si la app ya indicó explícitamente el índice exacto de ramal/bandera, respetarlo primero
+        if (onboardHasExplicitBranchIdx && onboardBranchIdx >= 0 && onboardBranchIdx < all.size()) {
+            RouteDistanceCalculator.BranchStopsBundle chosen = all.get(onboardBranchIdx);
+            if (bandera.isEmpty()) bandera = chosen.bandera;
+            if (orderedStops.isEmpty()) loadStopsFromBundle(chosen);
+            return;
+        }
         String normBand = normalizeBanderaCmp(bandera);
         if (!normBand.isEmpty()) {
+            // 1) Coincidencia EXACTA primero (evita que "PUERTO" o un prefijo parcial agarre la bandera opuesta)
             for (RouteDistanceCalculator.BranchStopsBundle b : all) {
                 String nb = normalizeBanderaCmp(b.bandera);
-                if (!nb.isEmpty() && (nb.equals(normBand) || nb.contains(normBand) || normBand.contains(nb))) {
+                if (!nb.isEmpty() && nb.equals(normBand)) {
+                    onboardBranchIdx = b.branchIndex;
+                    if (orderedStops.isEmpty()) loadStopsFromBundle(b);
+                    return;
+                }
+            }
+            // 2) Respaldo por inclusión solo si no hubo coincidencia exacta
+            for (RouteDistanceCalculator.BranchStopsBundle b : all) {
+                String nb = normalizeBanderaCmp(b.bandera);
+                if (!nb.isEmpty() && (nb.contains(normBand) || normBand.contains(nb))) {
                     onboardBranchIdx = b.branchIndex;
                     if (orderedStops.isEmpty()) loadStopsFromBundle(b);
                     return;
@@ -2374,6 +2400,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     }
 
     private void handleRequestBoard(JSONObject p, boolean immediate) {
+        onboardHasExplicitBranchIdx = false;
         if (p != null) {
             applyPrefs(p);
             String l = p.optString("lineName", "").trim();
@@ -2395,8 +2422,12 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             if ("driver".equals(role) || "passenger".equals(role)) {
                 rideRole = role;
             }
-            if (p.has("branchIdx")) {
-                onboardBranchIdx = Math.max(0, p.optInt("branchIdx", onboardBranchIdx));
+            if (p.has("branchIdx") && !p.isNull("branchIdx")) {
+                int parsedIdx = p.optInt("branchIdx", -1);
+                if (parsedIdx >= 0) {
+                    onboardBranchIdx = parsedIdx;
+                    onboardHasExplicitBranchIdx = true;
+                }
             }
             JSONArray legs = p.optJSONArray("driverTripLegs");
             if (legs != null && legs.length() > 0) {
@@ -2448,6 +2479,14 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         progress01 = 0;
         onboardCurrentAlong = 0;
         onboardBanderaRollovers = 0;
+        onboardPhoneAccuracyM = -1f;
+        onboardDirAnchorLat = Double.NaN;
+        onboardDirAnchorLng = Double.NaN;
+        onboardMoveBearingDeg = Double.NaN;
+        wrongDirCandIdx = -1;
+        wrongDirStreak = 0;
+        wrongDirStartAlong = 0;
+        wrongDirLastAlong = 0;
         resolveInitialOnboardBranchIndex();
 
         nextStopIdx = 0;
@@ -3521,11 +3560,63 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         }
     }
 
+    private double computePassengerStopAlertDistanceM(double speedMps, double segLenM) {
+        double effSpeed = (Double.isFinite(speedMps) && speedMps >= 1.5) ? speedMps : 7.5;
+        double baseM = Math.max(240.0, Math.min(340.0, Math.round(effSpeed * 24.0 + 80.0)));
+        if (Double.isFinite(segLenM) && segLenM > 120.0) {
+            return Math.max(175.0, Math.min(baseM, Math.round(segLenM * 0.82)));
+        }
+        return baseM;
+    }
+
+    private void switchOnboardBranch(
+        List<RouteDistanceCalculator.BranchStopsBundle> all,
+        int nextIdx,
+        double nextAlong,
+        boolean isDirectionCorrection
+    ) {
+        RouteDistanceCalculator.BranchStopsBundle nextBundle = all.get(nextIdx);
+        onboardBranchIdx = nextIdx;
+        onboardHasExplicitBranchIdx = true;
+        bandera = nextBundle.bandera;
+        loadStopsFromBundle(nextBundle);
+        announcedStopIds.clear();
+        arrivingNow = false;
+        onboardCurrentAlong = nextAlong;
+        wrongDirCandIdx = -1;
+        wrongDirStreak = 0;
+        wrongDirStartAlong = 0;
+        wrongDirLastAlong = 0;
+        if (!isDirectionCorrection) {
+            onboardBanderaRollovers++;
+        }
+        nextStopIdx = 0;
+        double aheadPad = isDirectionCorrection ? 15.0 : 25.0;
+        for (int i = 0; i < orderedStops.size(); i++) {
+            if (orderedStops.get(i).along > nextAlong + aheadPad) {
+                nextStopIdx = i;
+                break;
+            }
+        }
+        persistState();
+        if (!isDirectionCorrection && ttsEnabled && !bandera.isEmpty()) {
+            scheduleSpeech("Cambio de bandera, " + bandera + ".", 150, true);
+        }
+    }
+
     /**
-     * Cambio automático e ILIMITADO de bandera al finalizar la bandera actual en Modo A Bordo
-     * (tanto Pasajero como Chofer): carga el ramal conectado siguiente y continúa sin detenerse jamás.
+     * Cambio automático e ILIMITADO de bandera SOLO al finalizar la bandera actual en Modo A Bordo
+     * (tanto Pasajero como Chofer), con verificación de rumbo para no cambiar antes de la punta de línea.
      */
-    private boolean tryRolloverToNextBandera(double lat, double lng, double curAlong, double curTotalLen, double curDistToLine) {
+    private boolean tryRolloverToNextBandera(
+        double lat,
+        double lng,
+        double curAlong,
+        double curTotalLen,
+        double curDistToLine,
+        double curHeadingDeg,
+        double moveBearingDeg
+    ) {
         List<RouteDistanceCalculator.BranchStopsBundle> all = RouteDistanceCalculator.loadAllBranchesForLine(
             this, codLinea, lineName
         );
@@ -3533,53 +3624,43 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
 
         boolean lastStopReached = orderedStops.isEmpty()
             || (nextStopIdx >= orderedStops.size() - 1 && announcedStopIds.contains(orderedStops.get(orderedStops.size() - 1).id));
-        boolean nearEnd = (curTotalLen > 120.0 && (curAlong >= curTotalLen - 170.0 || onboardCurrentAlong >= curTotalLen - 220.0))
+        boolean nearEnd = (curTotalLen > 120.0 && (curAlong >= curTotalLen - 190.0 || onboardCurrentAlong >= curTotalLen - 230.0))
             || lastStopReached;
+        if (!nearEnd) return false;
 
         if (all.size() >= 2) {
             int nextIdx = RouteDistanceCalculator.findNextBranchIndex(this, codLinea, lineName, onboardBranchIdx);
+            double nextCap = all.get(nextIdx).totalLen > 100.0 ? Math.max(500.0, all.get(nextIdx).totalLen * 0.55) : 1200.0;
             RouteDistanceCalculator.UnitRouteProjection nextProj = RouteDistanceCalculator.projectOnSpecificBranch(
-                this, codLinea, lineName, nextIdx, lat, lng
+                this, codLinea, lineName, nextIdx, lat, lng, 0.0, nextCap
             );
             if (nextProj == null) return false;
-            boolean enteredNext = nextProj.distToLine <= 165.0
-                && nextProj.along >= 40.0
+            boolean enteredNext = nextProj.distToLine <= 135.0
+                && nextProj.along >= 35.0
                 && nextProj.along <= nextProj.totalLen * 0.55;
-            boolean clearlySwitched = curDistToLine > 165.0
-                && nextProj.distToLine <= 95.0
-                && nextProj.along <= nextProj.totalLen * 0.70;
             boolean movedAwayFromLast = lastStopReached
                 && !orderedStops.isEmpty()
                 && haversineMeters(lat, lng, orderedStops.get(orderedStops.size() - 1).lat, orderedStops.get(orderedStops.size() - 1).lng) > 95.0
-                && nextProj.distToLine <= 165.0;
+                && nextProj.distToLine <= 155.0
+                && nextProj.along <= nextProj.totalLen * 0.55;
 
-            if ((nearEnd && enteredNext) || clearlySwitched || movedAwayFromLast) {
-                RouteDistanceCalculator.BranchStopsBundle nextBundle = all.get(nextIdx);
-                onboardBranchIdx = nextIdx;
-                bandera = nextBundle.bandera;
-                loadStopsFromBundle(nextBundle);
-                announcedStopIds.clear();
-                arrivingNow = false;
-                onboardCurrentAlong = nextProj.along;
-                onboardBanderaRollovers++;
-                nextStopIdx = 0;
-                for (int i = 0; i < orderedStops.size(); i++) {
-                    if (orderedStops.get(i).along > nextProj.along + 25.0) {
-                        nextStopIdx = i;
-                        break;
-                    }
+            if (!enteredNext && !movedAwayFromLast) return false;
+
+            // Resguardo de rumbo: si todavía avanza claramente en el sentido actual y opuesto al siguiente antes de la punta, esperar giro
+            if (Double.isFinite(moveBearingDeg) && curAlong < curTotalLen - 35.0) {
+                double curAng = RouteDistanceCalculator.angleDiffDeg(moveBearingDeg, curHeadingDeg);
+                double nextAng = RouteDistanceCalculator.angleDiffDeg(moveBearingDeg, nextProj.headingDeg);
+                if (Double.isFinite(curAng) && Double.isFinite(nextAng) && curAng <= 50.0 && nextAng >= 120.0) {
+                    return false;
                 }
-                persistState();
-                if (ttsEnabled && !bandera.isEmpty()) {
-                    scheduleSpeech("Cambio de bandera, " + bandera + ".", 150, true);
-                }
-                return true;
             }
-            return false;
+
+            switchOnboardBranch(all, nextIdx, nextProj.along, false);
+            return true;
         }
 
         // Línea circular de 1 solo ramal: reiniciar vuelta automáticamente de forma ilimitada
-        if (curTotalLen > 250.0 && nearEnd && curAlong <= curTotalLen * 0.25) {
+        if (curTotalLen > 250.0 && curAlong <= curTotalLen * 0.25) {
             announcedStopIds.clear();
             arrivingNow = false;
             onboardCurrentAlong = curAlong;
@@ -3592,6 +3673,82 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 }
             }
             persistState();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Autocorrección anti-contramano verificada por movimiento real (>= 3 fixes móviles seguidos
+     * y >= 65 m de avance sobre el otro ramal). Jamás cambia por un pico GPS puntual ni desvío corto.
+     */
+    private boolean tryRecoverWrongDirection(
+        double lat,
+        double lng,
+        double curDistToLine,
+        double curHeadingDeg,
+        double moveBearingDeg,
+        double stepMovedM,
+        float accuracyM
+    ) {
+        if (!Double.isFinite(moveBearingDeg)) return false;
+        if (accuracyM > 0f && accuracyM > 55f) return false;
+        if (stepMovedM < 16.0) return false;
+        if (onboardPhoneSpeedMps >= 0.0 && onboardPhoneSpeedMps < 1.5) return false;
+
+        List<RouteDistanceCalculator.BranchStopsBundle> all = RouteDistanceCalculator.loadAllBranchesForLine(
+            this, codLinea, lineName
+        );
+        if (all.size() < 2) return false;
+
+        double curAng = RouteDistanceCalculator.angleDiffDeg(moveBearingDeg, curHeadingDeg);
+        int bestCandIdx = -1;
+        RouteDistanceCalculator.UnitRouteProjection bestCandProj = null;
+
+        for (int ci = 0; ci < all.size(); ci++) {
+            if (ci == onboardBranchIdx) continue;
+            RouteDistanceCalculator.UnitRouteProjection cp = RouteDistanceCalculator.projectOnSpecificBranch(
+                this, codLinea, lineName, ci, lat, lng
+            );
+            if (cp == null || !Double.isFinite(cp.distToLine) || cp.distToLine > 85.0) continue;
+            double cAng = RouteDistanceCalculator.angleDiffDeg(moveBearingDeg, cp.headingDeg);
+            if (!Double.isFinite(cAng) || cAng > 55.0) continue;
+            boolean curIsOpposite = Double.isFinite(curAng) && curAng >= 120.0;
+            boolean curIsFarOff = curDistToLine > 165.0 && cp.distToLine + 60.0 < curDistToLine;
+            if (!curIsOpposite && !curIsFarOff) continue;
+            if (bestCandProj == null || cp.distToLine < bestCandProj.distToLine) {
+                bestCandIdx = ci;
+                bestCandProj = cp;
+            }
+        }
+
+        if (bestCandIdx < 0 || bestCandProj == null) {
+            wrongDirCandIdx = -1;
+            wrongDirStreak = 0;
+            return false;
+        }
+
+        if (wrongDirCandIdx == bestCandIdx) {
+            double deltaAlong = bestCandProj.along - wrongDirLastAlong;
+            if (deltaAlong >= 10.0 && deltaAlong <= 900.0) {
+                wrongDirStreak += 1;
+                wrongDirLastAlong = bestCandProj.along;
+            } else {
+                wrongDirCandIdx = bestCandIdx;
+                wrongDirStreak = 1;
+                wrongDirStartAlong = bestCandProj.along;
+                wrongDirLastAlong = bestCandProj.along;
+            }
+        } else {
+            wrongDirCandIdx = bestCandIdx;
+            wrongDirStreak = 1;
+            wrongDirStartAlong = bestCandProj.along;
+            wrongDirLastAlong = bestCandProj.along;
+        }
+
+        double totalAdv = wrongDirLastAlong - wrongDirStartAlong;
+        if (wrongDirStreak >= 3 && totalAdv >= 65.0) {
+            switchOnboardBranch(all, bestCandIdx, bestCandProj.along, true);
             return true;
         }
         return false;
@@ -3613,6 +3770,29 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         if (location.hasBearing()) {
             onboardPhoneBearing = location.getBearing();
         }
+        float accM = location.hasAccuracy() ? location.getAccuracy() : -1f;
+        onboardPhoneAccuracyM = accM;
+
+        // Calcular rumbo real de desplazamiento entre fixes precisos (>= 20 m)
+        double anchorMovedM = 0.0;
+        if (accM <= 0f || accM <= 60f) {
+            if (!Double.isFinite(onboardDirAnchorLat) || !Double.isFinite(onboardDirAnchorLng)) {
+                onboardDirAnchorLat = lat;
+                onboardDirAnchorLng = lng;
+            } else {
+                double dAnchor = haversineMeters(onboardDirAnchorLat, onboardDirAnchorLng, lat, lng);
+                if (Double.isFinite(dAnchor) && dAnchor >= 20.0) {
+                    double brg = RouteDistanceCalculator.computeBearingDeg(onboardDirAnchorLat, onboardDirAnchorLng, lat, lng);
+                    if (Double.isFinite(brg)) onboardMoveBearingDeg = brg;
+                    anchorMovedM = dAnchor;
+                    onboardDirAnchorLat = lat;
+                    onboardDirAnchorLng = lng;
+                }
+            }
+        }
+        double effectiveBearing = Double.isFinite(onboardMoveBearingDeg)
+            ? onboardMoveBearingDeg
+            : (onboardPhoneBearing >= 0f && onboardPhoneSpeedMps >= 2.2 ? onboardPhoneBearing : Double.NaN);
 
         if (orderedStops.isEmpty()) {
             resolveInitialOnboardBranchIndex();
@@ -3627,8 +3807,18 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 this, codLinea, lineName, onboardBranchIdx, lat, lng
             );
         boolean rolledOver = false;
+        boolean goodFixForDir = accM <= 0f || accM <= 65f;
         if (proj != null) {
-            rolledOver = tryRolloverToNextBandera(lat, lng, proj.along, proj.totalLen, proj.distToLine);
+            if (goodFixForDir) {
+                rolledOver = tryRolloverToNextBandera(
+                    lat, lng, proj.along, proj.totalLen, proj.distToLine, proj.headingDeg, effectiveBearing
+                );
+                if (!rolledOver) {
+                    rolledOver = tryRecoverWrongDirection(
+                        lat, lng, proj.distToLine, proj.headingDeg, effectiveBearing, anchorMovedM, accM
+                    );
+                }
+            }
             if (rolledOver) {
                 proj = RouteDistanceCalculator.projectOnSpecificBranch(this, codLinea, lineName, onboardBranchIdx, lat, lng);
             }
@@ -3682,22 +3872,24 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             : haversineMeters(lat, lng, target.lat, target.lng);
         distToNextM = dist;
 
-        if (announcedStopIds.contains(target.id) && dist > 110 && nextStopIdx < orderedStops.size() - 1) {
+        // Solo usar avance por alejamiento cuando NO estamos proyectados sobre la polilínea
+        // (sobre polilínea el paso de parada ya se detecta con precisión en `onboardCurrentAlong > target.along + 45`)
+        if (!onPolyline && announcedStopIds.contains(target.id) && dist > 140.0 && nextStopIdx < orderedStops.size() - 1) {
             RouteStop prev = target;
             nextStopIdx += 1;
             target = orderedStops.get(nextStopIdx);
             arrivingNow = false;
-            prevStopDistRef = onPolyline
-                ? Math.max(120, Math.abs(target.along - prev.along))
-                : Math.max(120, haversineMeters(prev.lat, prev.lng, target.lat, target.lng));
-            dist = onPolyline
-                ? Math.max(0.0, target.along - onboardCurrentAlong)
-                : haversineMeters(lat, lng, target.lat, target.lng);
+            prevStopDistRef = Math.max(120, haversineMeters(prev.lat, prev.lng, target.lat, target.lng));
+            dist = haversineMeters(lat, lng, target.lat, target.lng);
             distToNextM = dist;
         }
 
-        // Zona de arribo a parada (<= 150 m) — actualiza la MISMA notificación en el lugar + timbre + TTS
-        if (dist <= 150.0 && !announcedStopIds.contains(target.id)) {
+        // Zona de arribo anticipada a parada (~240–340 m según velocidad, con resguardo de cuadras cortas)
+        double segLenM = (onPolyline && nextStopIdx > 0)
+            ? Math.max(120.0, target.along - orderedStops.get(nextStopIdx - 1).along)
+            : Double.NaN;
+        double alertTriggerM = computePassengerStopAlertDistanceM(onboardPhoneSpeedMps, segLenM);
+        if (dist <= alertTriggerM && !announcedStopIds.contains(target.id)) {
             announcedStopIds.add(target.id);
             arrivingNow = true;
 
@@ -4463,7 +4655,8 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         if (ttsEnabled && speechText != null && !speechText.isEmpty()) {
             int ringerMode = audioManager != null ? audioManager.getRingerMode() : AudioManager.RINGER_MODE_NORMAL;
             if (ttsSpeakInDnd || ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-                scheduleSpeech(speechText, playedSound ? 950 : 120, true);
+                long delayMs = playedSound ? ("onboard".equals(phase) ? 600 : 900) : 100;
+                scheduleSpeech(speechText, delayMs, true);
             } else {
                 releaseTtsWakeLock();
             }
@@ -4717,6 +4910,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 o.put("phoneLng", onboardPhoneLng);
                 o.put("phoneSpeedMps", onboardPhoneSpeedMps >= 0 ? onboardPhoneSpeedMps : JSONObject.NULL);
                 o.put("phoneBearing", onboardPhoneBearing >= 0 ? onboardPhoneBearing : JSONObject.NULL);
+                o.put("phoneAccuracyM", onboardPhoneAccuracyM > 0 ? onboardPhoneAccuracyM : JSONObject.NULL);
                 o.put("phoneGpsMs", onboardPhoneGpsMs);
             }
             if ("driver".equals(rideRole) && !driverLiveDesvioRaw.isEmpty()) {

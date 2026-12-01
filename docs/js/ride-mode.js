@@ -1,6 +1,6 @@
 import { distanceMeters, formatDistance, formatBlocks, getApiBase } from './api.js';
 import { playArrivalChime } from './audio.js';
-import { projectOnPolyline } from './trajectory.js';
+import { projectOnPolyline, sampleBranchAtAlong } from './trajectory.js';
 import {
   getDirectGpsNativePlugin,
   haptic,
@@ -67,6 +67,36 @@ function shortStopLabel(name, maxLen = 24) {
   const clean = formatStopNameForTts(name);
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen - 1).trim()}…`;
+}
+
+function rideComputeBearingDeg(lat1, lng1, lat2, lng2) {
+  const f1 = (Number(lat1) * Math.PI) / 180;
+  const f2 = (Number(lat2) * Math.PI) / 180;
+  const dl = ((Number(lng2) - Number(lng1)) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  if (Math.abs(x) < 1e-12 && Math.abs(y) < 1e-12) return null;
+  return (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+}
+
+function rideAngleDiffDeg(a, b) {
+  if (!Number.isFinite(Number(a)) || !Number.isFinite(Number(b))) return null;
+  return Math.abs((((Number(a) - Number(b)) % 360) + 540) % 360 - 180);
+}
+
+/**
+ * Calcula la distancia anticipada ideal (sobre el trazado) para anunciar la próxima parada
+ * en Modo Pasajero: avisa ~240-340 m antes (~25-30 s según velocidad) con resguardo para
+ * cuadras cortas para nunca anunciar antes de pasar la parada anterior.
+ */
+export function computePassengerStopAlertDistanceM(speedMps = null, segLenM = null) {
+  const effSpeed =
+    Number.isFinite(Number(speedMps)) && Number(speedMps) >= 1.5 ? Number(speedMps) : 7.5;
+  const baseM = Math.max(240, Math.min(340, Math.round(effSpeed * 24 + 80)));
+  if (Number.isFinite(Number(segLenM)) && Number(segLenM) > 120) {
+    return Math.max(175, Math.min(baseM, Math.round(Number(segLenM) * 0.82)));
+  }
+  return baseM;
 }
 
 /**
@@ -277,6 +307,10 @@ export class LiveTripTracker {
     this.phoneLng = null;
     this.phoneSpeedMps = null;
     this.phoneHeading = null;
+    this.dirAnchorLat = null;
+    this.dirAnchorLng = null;
+    this.moveBearingDeg = null;
+    this.wrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0 };
     this.currentAlong = 0;
     this.prevStopAlong = 0;
     this.nextStopIdx = 0;
@@ -418,6 +452,7 @@ export class LiveTripTracker {
           lng: this.phoneLng,
           speedMps: this.phoneSpeedMps,
           heading: this.phoneHeading,
+          accuracy: Number.isFinite(Number(s.phoneAccuracyM)) && Number(s.phoneAccuracyM) > 0 ? Number(s.phoneAccuracyM) : null,
           gpsMs: pMs,
           rideRole: this.rideRole,
           source: 'native_gps'
@@ -609,8 +644,9 @@ export class LiveTripTracker {
     }
 
     if (speechText && this.ttsEnabled && isSpeechSupported()) {
-      // Esperar ~950 ms para que termine el timbre nativo de Android antes de hablar
-      speakAfterNotification(speechText, { delayMs: alertSound ? 950 : 0 });
+      // Esperar ~600 ms a bordo (o ~900 ms en espera) para que suene el timbre antes de hablar
+      const speechDelay = alertSound ? (this.phase === 'onboard' ? 600 : 900) : 0;
+      speakAfterNotification(speechText, { delayMs: speechDelay });
     }
   }
 
@@ -948,10 +984,13 @@ export class LiveTripTracker {
           this.branchIdx = byBand >= 0 ? byBand : 0;
         }
       } else {
-        const normBand = String(this.bandera || '').toUpperCase();
+        const normBand = String(this.bandera || '').trim().toUpperCase();
         let idx = normBand
-          ? this.branches.findIndex((b) => String(b.bandera || '').toUpperCase().includes(normBand))
+          ? this.branches.findIndex((b) => String(b.bandera || '').trim().toUpperCase() === normBand)
           : -1;
+        if (idx < 0 && normBand) {
+          idx = this.branches.findIndex((b) => String(b.bandera || '').trim().toUpperCase().includes(normBand));
+        }
         if (idx < 0 && this.originStop?.id) {
           idx = this.branches.findIndex((b) =>
             (b.orderedStops || []).some((s) => String(s.id || '').toUpperCase() === this.originStop.id)
@@ -1156,6 +1195,10 @@ export class LiveTripTracker {
     this.gpsErrorNotified = false;
     this.distToNextM = null;
     this.progress01 = 0.05;
+    this.dirAnchorLat = null;
+    this.dirAnchorLng = null;
+    this.moveBearingDeg = null;
+    this.wrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0 };
 
     // Determinar el punto de inicio (parada de ascenso o posición del bus)
     let startAlong = 0;
@@ -1247,19 +1290,26 @@ export class LiveTripTracker {
               ? Number(pos.coords.heading)
               : null;
 
+          const accM = Number.isFinite(Number(pos.coords.accuracy)) && Number(pos.coords.accuracy) > 0
+            ? Number(pos.coords.accuracy)
+            : null;
           this.onPhoneGps({
             lat,
             lng,
             speedMps: this.phoneSpeedMps,
             heading: this.phoneHeading,
-            accuracy: Number.isFinite(Number(pos.coords.accuracy)) ? Number(pos.coords.accuracy) : null,
+            accuracy: accM,
             gpsMs: nowMs,
             rideRole: this.rideRole,
             source: 'web_gps'
           });
 
           if (!this._nativePlugin) {
-            this.evaluateOnboardPosition(lat, lng, 'phone');
+            this.evaluateOnboardPosition(lat, lng, 'phone', {
+              accuracyM: accM,
+              speedMps: this.phoneSpeedMps,
+              heading: this.phoneHeading
+            });
           }
         },
         (err) => {
@@ -1306,15 +1356,48 @@ export class LiveTripTracker {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     // Priorizar GPS del celular si tuvo señal reciente (< 20 s)
     if (Date.now() - this.lastPhoneGpsMs < 20000) return;
-    this.evaluateOnboardPosition(lat, lng, 'bus');
+    this.evaluateOnboardPosition(lat, lng, 'bus', { speedMps: bus.simSpeedMps ?? null });
+  }
+
+  _switchToBranch(nextIdx, nextBranch, nextProj, { isDirectionCorrection = false } = {}) {
+    const nextStops = normalizeOrderedStopsForRide(nextBranch);
+    if (nextStops.length === 0) return null;
+
+    this.branchIdx = nextIdx;
+    this.branch = nextBranch;
+    this.bandera = String(nextBranch.bandera || nextBranch.descripcionBandera || this.bandera || '').trim();
+    this.orderedStops = nextStops;
+    this.announcedStopIds.clear();
+    this.currentAlong = nextProj.along;
+    let firstAhead = this.orderedStops.findIndex((s, i) => {
+      if (!isDirectionCorrection && i === 0 && s.along <= 25 && this.currentAlong >= 15) return false;
+      return s.along >= this.currentAlong - (isDirectionCorrection ? 15 : 30);
+    });
+    if (firstAhead < 0) firstAhead = this.orderedStops.length - 1;
+    this.nextStopIdx = firstAhead;
+    this.prevStopAlong = this.nextStopIdx > 0 ? this.orderedStops[this.nextStopIdx - 1].along : 0;
+    this.arrivingNow = false;
+    this.wrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0 };
+    if (!isDirectionCorrection) {
+      this.rolloverCount += 1;
+    }
+    this._persistSession();
+    this.onBranchRollover({
+      branch: this.branch,
+      branchIdx: this.branchIdx,
+      bandera: this.bandera,
+      rolloverCount: this.rolloverCount,
+      directionCorrected: Boolean(isDirectionCorrection)
+    });
+    return nextProj;
   }
 
   /**
    * Intenta pasar automáticamente a la siguiente bandera conectada al llegar/cruzar
-   * el final de la bandera actual (o reiniciar vuelta en líneas circulares de 1 sola bandera).
-   * Así Modo A Bordo funciona de forma ILIMITADA sin detenerse nunca al terminar una bandera.
+   * el final de la bandera actual (o reiniciar vuelta en líneas circulares de 1 sola bandera),
+   * con verificación de rumbo para no cambiar antes de girar en la punta de línea.
    */
-  _tryRolloverBranch(lat, lng, curProj) {
+  _tryRolloverBranch(lat, lng, curProj, moveBearingDeg = null) {
     const curTotalLen =
       Number(this.branch?.totalLen) ||
       (Array.isArray(this.branch?.cum) && this.branch.cum.length > 0
@@ -1325,8 +1408,8 @@ export class LiveTripTracker {
     const lastStop = this.orderedStops[this.orderedStops.length - 1] || null;
     const lastStopAnnounced = Boolean(lastStop && this.announcedStopIds.has(lastStop.id));
     const nearEnd =
-      this.currentAlong >= curTotalLen - 180 ||
-      (curProj && curProj.along >= curTotalLen - 170) ||
+      this.currentAlong >= curTotalLen - 190 ||
+      (curProj && curProj.along >= curTotalLen - 180) ||
       (lastStopAnnounced && this.nextStopIdx >= this.orderedStops.length - 1);
 
     if (!nearEnd) return null;
@@ -1363,86 +1446,203 @@ export class LiveTripTracker {
     const nextBranch = this.branches[nextIdx];
     if (!nextBranch?.pts || nextBranch.pts.length < 2) return null;
 
-    const nextProj = projectOnPolyline(nextBranch.pts, nextBranch.cum, Number(lat), Number(lng));
-    if (!nextProj || nextProj.perp > 450) return null;
-
     const nextTotalLen =
       Number(nextBranch.totalLen) ||
       (Array.isArray(nextBranch.cum) && nextBranch.cum.length > 0
         ? Number(nextBranch.cum[nextBranch.cum.length - 1])
         : 0);
+    const nextProj = projectOnPolyline(
+      nextBranch.pts,
+      nextBranch.cum,
+      Number(lat),
+      Number(lng),
+      0,
+      Math.max(500, nextTotalLen * 0.55)
+    );
+    if (!nextProj || nextProj.perp > 165) return null;
     if (nextTotalLen > 200 && nextProj.along > nextTotalLen * 0.55) return null;
+
+    // Resguardo de rumbo: si todavía avanza claramente en el sentido de la bandera actual y opuesto a la siguiente
+    // antes de la punta de línea, no voltear prematuramente
+    if (moveBearingDeg !== null && curProj && curProj.along < curTotalLen - 35) {
+      const curHeading = sampleBranchAtAlong(this.branch, curProj.along)?.headingDeg ?? null;
+      const nextHeading = sampleBranchAtAlong(nextBranch, nextProj.along)?.headingDeg ?? null;
+      const curAng = rideAngleDiffDeg(moveBearingDeg, curHeading);
+      const nextAng = rideAngleDiffDeg(moveBearingDeg, nextHeading);
+      if (curAng !== null && nextAng !== null && curAng <= 50 && nextAng >= 120) {
+        return null;
+      }
+    }
 
     const distFromLastStop = lastStop ? distanceMeters(lat, lng, lastStop.lat, lastStop.lng) : null;
     const clearlyOnNext =
       !curProj ||
-      curProj.perp > 300 ||
-      (nextProj.along >= 45 &&
+      curProj.perp > 260 ||
+      (nextProj.along >= 40 &&
         (this.currentAlong >= curTotalLen - 140 ||
           nextProj.perp + 15 < curProj.perp ||
           (lastStopAnnounced && nextProj.along >= 35))) ||
       (lastStopAnnounced && distFromLastStop !== null && distFromLastStop >= 75 && nextProj.along >= 20);
 
     if (!clearlyOnNext) return null;
+    return this._switchToBranch(nextIdx, nextBranch, nextProj, { isDirectionCorrection: false });
+  }
 
-    const nextStops = normalizeOrderedStopsForRide(nextBranch);
-    if (nextStops.length === 0) return null;
+  /**
+   * Autocorrección anti-contramano verificada por movimiento real (>= 3 fixes móviles seguidos
+   * y >= 65 m de avance sobre el sentido correcto). Nunca salta por un pico GPS puntual.
+   */
+  _checkWrongDirectionSwitch(lat, lng, curProj, moveBearingDeg, { accuracyM = null, speedMps = null, movedM = null } = {}) {
+    if (!Array.isArray(this.branches) || this.branches.length < 2 || !curProj) return null;
+    if (moveBearingDeg === null) return null;
+    if (accuracyM !== null && accuracyM > 55) return null;
+    const isMoving =
+      (movedM === null || movedM >= 16) &&
+      (!Number.isFinite(Number(speedMps)) || Number(speedMps) >= 1.5);
+    if (!isMoving) return null;
 
-    this.branchIdx = nextIdx;
-    this.branch = nextBranch;
-    this.bandera = String(nextBranch.bandera || nextBranch.descripcionBandera || this.bandera || '').trim();
-    this.orderedStops = nextStops;
-    this.announcedStopIds.clear();
-    this.currentAlong = nextProj.along;
-    let firstAhead = this.orderedStops.findIndex((s, i) => {
-      if (i === 0 && s.along <= 25 && this.currentAlong >= 15) return false;
-      return s.along >= this.currentAlong - 30;
-    });
-    if (firstAhead < 0) firstAhead = this.orderedStops.length - 1;
-    this.nextStopIdx = firstAhead;
-    this.prevStopAlong = this.nextStopIdx > 0 ? this.orderedStops[this.nextStopIdx - 1].along : 0;
-    this.arrivingNow = false;
-    this.rolloverCount += 1;
-    this._persistSession();
-    this.onBranchRollover({
-      branch: this.branch,
-      branchIdx: this.branchIdx,
-      bandera: this.bandera,
-      rolloverCount: this.rolloverCount
-    });
-    return nextProj;
+    const curHeading = sampleBranchAtAlong(this.branch, curProj.along)?.headingDeg ?? null;
+    const curAng = rideAngleDiffDeg(moveBearingDeg, curHeading);
+
+    let bestCand = null;
+    for (let ci = 0; ci < this.branches.length; ci++) {
+      if (ci === this.branchIdx) continue;
+      const cb = this.branches[ci];
+      if (!cb?.pts?.length) continue;
+      const cp = projectOnPolyline(cb.pts, cb.cum, Number(lat), Number(lng));
+      if (!cp || !Number.isFinite(cp.perp) || cp.perp > 85) continue;
+      const cHead = sampleBranchAtAlong(cb, cp.along)?.headingDeg ?? null;
+      const cAng = rideAngleDiffDeg(moveBearingDeg, cHead);
+      if (cAng === null || cAng > 55) continue;
+      const curIsOpposite = curAng !== null && curAng >= 120;
+      const curIsFarOff = curProj.perp > 165 && cp.perp + 60 < curProj.perp;
+      if (!curIsOpposite && !curIsFarOff) continue;
+      if (!bestCand || cp.perp < bestCand.proj.perp) {
+        bestCand = { idx: ci, branch: cb, proj: cp };
+      }
+    }
+
+    if (!bestCand) {
+      this.wrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0 };
+      return null;
+    }
+
+    const st = this.wrongDirState || { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0 };
+    if (st.candIdx === bestCand.idx) {
+      const deltaAlong = bestCand.proj.along - st.lastAlong;
+      if (deltaAlong >= 10 && deltaAlong <= 900) {
+        st.streak += 1;
+        st.lastAlong = bestCand.proj.along;
+      } else {
+        this.wrongDirState = {
+          candIdx: bestCand.idx,
+          streak: 1,
+          startAlong: bestCand.proj.along,
+          lastAlong: bestCand.proj.along
+        };
+        return null;
+      }
+    } else {
+      this.wrongDirState = {
+        candIdx: bestCand.idx,
+        streak: 1,
+        startAlong: bestCand.proj.along,
+        lastAlong: bestCand.proj.along
+      };
+      return null;
+    }
+
+    const totalAdv = st.lastAlong - st.startAlong;
+    if (st.streak >= 3 && totalAdv >= 65) {
+      return this._switchToBranch(bestCand.idx, bestCand.branch, bestCand.proj, { isDirectionCorrection: true });
+    }
+    return null;
   }
 
   /**
    * Evalúa la posición actual a bordo sobre la polilínea del ramal:
-   *  - Soporta salto automático ILIMITADO entre banderas y vueltas
+   *  - Soporta salto automático ILIMITADO entre banderas y vueltas (con resguardo de rumbo)
+   *  - Autocorrige si el usuario subió en contramano (tras >= 3 fixes móviles seguidos)
    *  - Avanza de forma monotónica por `orderedStops`
-   *  - Dispara timbre + "ARRIBANDO, <nombre de parada>" al entrar en zona de arribo (<= 155 m)
+   *  - Dispara timbre + "ARRIBANDO, <nombre de parada>" con anticipación adaptativa (240–340 m)
    */
-  evaluateOnboardPosition(lat, lng, source = 'phone') {
+  evaluateOnboardPosition(lat, lng, source = 'phone', { accuracyM = null, speedMps = null, heading = null } = {}) {
     if (this.phase !== 'onboard' || !this.branch?.pts || this.orderedStops.length === 0) {
       return { announcedStop: null, nextStop: null, rolledOver: false };
     }
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    const numAcc = Number.isFinite(Number(accuracyM)) && Number(accuracyM) > 0 ? Number(accuracyM) : null;
+    const effSpeed =
+      Number.isFinite(Number(speedMps)) && Number(speedMps) >= 0
+        ? Number(speedMps)
+        : Number.isFinite(this.phoneSpeedMps)
+          ? this.phoneSpeedMps
+          : null;
+
+    // Actualizar rumbo de desplazamiento real entre puntos precisos (>= 20 m)
+    let anchorMovedM = null;
+    if (numAcc === null || numAcc <= 60) {
+      if (!Number.isFinite(this.dirAnchorLat) || !Number.isFinite(this.dirAnchorLng)) {
+        this.dirAnchorLat = numLat;
+        this.dirAnchorLng = numLng;
+      } else {
+        const dAnchor = distanceMeters(this.dirAnchorLat, this.dirAnchorLng, numLat, numLng);
+        if (Number.isFinite(dAnchor) && dAnchor >= 20) {
+          const brg = rideComputeBearingDeg(this.dirAnchorLat, this.dirAnchorLng, numLat, numLng);
+          if (brg !== null) this.moveBearingDeg = brg;
+          anchorMovedM = dAnchor;
+          this.dirAnchorLat = numLat;
+          this.dirAnchorLng = numLng;
+        }
+      }
+    }
+    const gpsHead =
+      Number.isFinite(Number(heading)) && Number(heading) >= 0
+        ? Number(heading)
+        : Number.isFinite(this.phoneHeading) && this.phoneHeading >= 0
+          ? this.phoneHeading
+          : null;
+    const effectiveBearing =
+      Number.isFinite(this.moveBearingDeg)
+        ? this.moveBearingDeg
+        : gpsHead !== null && effSpeed !== null && effSpeed >= 2.2
+          ? gpsHead
+          : null;
+
     let proj =
       this.currentAlong > 0
         ? projectOnPolyline(
             this.branch.pts,
             this.branch.cum,
-            Number(lat),
-            Number(lng),
+            numLat,
+            numLng,
             Math.max(0, this.currentAlong - 280),
             this.currentAlong + 1600
           )
         : null;
     if (!proj || !Number.isFinite(proj.perp) || proj.perp > 130) {
-      proj = projectOnPolyline(this.branch.pts, this.branch.cum, Number(lat), Number(lng));
+      proj = projectOnPolyline(this.branch.pts, this.branch.cum, numLat, numLng);
     }
     let rolledOver = false;
+    const goodFixForDir = numAcc === null || numAcc <= 65;
 
-    const rolloverProj = this._tryRolloverBranch(Number(lat), Number(lng), proj);
-    if (rolloverProj) {
-      proj = rolloverProj;
-      rolledOver = true;
+    if (goodFixForDir) {
+      const rolloverProj = this._tryRolloverBranch(numLat, numLng, proj, effectiveBearing);
+      if (rolloverProj) {
+        proj = rolloverProj;
+        rolledOver = true;
+      } else {
+        const corrProj = this._checkWrongDirectionSwitch(numLat, numLng, proj, effectiveBearing, {
+          accuracyM: numAcc,
+          speedMps: effSpeed,
+          movedM: anchorMovedM
+        });
+        if (corrProj) {
+          proj = corrProj;
+          rolledOver = true;
+        }
+      }
     }
 
     if (!proj || proj.perp > 450) {
@@ -1471,15 +1671,21 @@ export class LiveTripTracker {
     }
 
     const distAlong = nextStop.along - this.currentAlong;
-    const straightM = distanceMeters(Number(lat), Number(lng), nextStop.lat, nextStop.lng);
+    const straightM = distanceMeters(numLat, numLng, nextStop.lat, nextStop.lng);
     const effDistM = Math.max(0, Math.round(distAlong));
     this.distToNextM = effDistM;
 
     const segLen = Math.max(80, nextStop.along - this.prevStopAlong);
     this.progress01 = Math.max(0.04, Math.min(1, (this.currentAlong - this.prevStopAlong) / segLen));
 
+    // Aviso anticipado adaptativo según velocidad (~240-340 m antes de la parada, con resguardo de cuadras cortas)
+    const alertTriggerM = computePassengerStopAlertDistanceM(
+      effSpeed,
+      this.nextStopIdx > 0 ? nextStop.along - this.prevStopAlong : null
+    );
     const inArrivalZone =
-      (distAlong <= 155 && distAlong >= -35) || (straightM !== null && straightM <= 130 && distAlong <= 220);
+      (distAlong <= alertTriggerM && distAlong >= -35) ||
+      (straightM !== null && straightM <= Math.min(200, alertTriggerM) && distAlong <= alertTriggerM + 50);
 
     let announcedStop = null;
     if (inArrivalZone && !this.announcedStopIds.has(nextStop.id)) {
@@ -1520,6 +1726,10 @@ export class LiveTripTracker {
     this.phoneLng = null;
     this.phoneSpeedMps = null;
     this.phoneHeading = null;
+    this.dirAnchorLat = null;
+    this.dirAnchorLng = null;
+    this.moveBearingDeg = null;
+    this.wrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0 };
     this.driverDesvioRaw = '';
     this.driverDesvioSec = null;
     this.arrivingNow = false;

@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v122') && sw.includes('direct-gps-data-v8'), 'sw.js should have direct-gps-v122 & direct-gps-data-v8');
+    assert.ok(sw.includes('direct-gps-v123') && sw.includes('direct-gps-data-v8'), 'sw.js should have direct-gps-v123 & direct-gps-data-v8');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2271,7 +2271,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-rotate"',
       'id="btn-led-map"',
       'id="btn-led-alight"',
-      'v3.2.6'
+      'v3.2.7'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2291,7 +2291,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.2.6'",
+      "version: 'v3.2.7'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2336,7 +2336,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     }
   }
 
-  console.log('  ✓ Verified v3.2.6 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
+  console.log('  ✓ Verified v3.2.7 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
@@ -2348,8 +2348,8 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   const html = fs3.readFileSync('docs/index.html','utf8');
   const pred = fs3.readFileSync('docs/js/predictor.js','utf8');
   const java = fs3.readFileSync('android/app/src/main/java/ar/corrientes/directgps/RouteDistanceCalculator.java','utf8');
-  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.6 hooks missing');
-  console.log('  ✓ Verified v3.2.6 offline boarding, windowed polyline desvío, LED stops list');
+  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.7 hooks missing');
+  console.log('  ✓ Verified v3.2.7 offline boarding, windowed polyline desvío, LED stops list');
 }
 
 {
@@ -2362,7 +2362,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
 }
 
 {
-  // v3.2.6: Full 25-line verification of Vacaciones + Hábil live resolution, zero cortados in Vacaciones,
+  // v3.2.7: Full 25-line verification of Vacaciones + Hábil live resolution, zero cortados in Vacaciones,
   // scanner anomaly protection for Vacaciones, 4-tab CSS layout & system day label
   const idx = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', 'index.json'), 'utf8'));
   const scanMod = await import('../scripts/scan-horarios.mjs');
@@ -2434,5 +2434,106 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.ok(css326.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'), '.day-type-tabs must use 4 columns');
   const app326 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
   assert.ok(app326.includes("bestBucket === 'vacaciones'"), 'resolveSystemDayTipo must handle vacaciones override label');
-  console.log('  ✓ Verified v3.2.6 25/25 Vacaciones+Hábil live resolution, 0 cortados, holiday override, scanner guard & 4-tab layout');
+  console.log('  ✓ Verified v3.2.7 25/25 Vacaciones+Hábil live resolution, 0 cortados, holiday override, scanner guard & 4-tab layout');
+}
+
+{
+  // v3.2.7: Behavioral tests for bulletproof onboard direction detection (Driver + Passenger)
+  // and earlier speed-adaptive passenger stop voice alerts
+  const { computeDriverRealTimeDesvio } = await import('../docs/js/predictor.js');
+  const { LiveTripTracker, computePassengerStopAlertDistanceM } = await import('../docs/js/ride-mode.js');
+  const { sampleBranchAtAlong } = await import('../docs/js/trajectory.js');
+
+  // Build synthetic 2-bandera corridor: Branch 0 goes East 2000m (lat -27.4700), Branch 1 returns West 2000m (lat -27.4718, ~200m south, connected at tip)
+  const makeBranch = (bandera, pts) => {
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) {
+      const dLat = (pts[i][0] - pts[i - 1][0]) * 111320;
+      const dLng = (pts[i][1] - pts[i - 1][1]) * 111320 * Math.cos((-27.47 * Math.PI) / 180);
+      cum.push(cum[i - 1] + Math.hypot(dLat, dLng));
+    }
+    const totalLen = cum[cum.length - 1];
+    const orderedStops = [0, 400, 800, 1200, 1600, totalLen].map((al, i) => {
+      const frac = Math.min(1, al / totalLen);
+      const lat = pts[0][0] + (pts[pts.length - 1][0] - pts[0][0]) * frac;
+      const lng = pts[0][1] + (pts[pts.length - 1][1] - pts[0][1]) * frac;
+      return { id: `${bandera}_S${i}`, descripcion: `Parada ${i}`, nombre: `Parada ${i}`, lat, lng, along: al };
+    });
+    return { bandera, color: '#f59e0b', pts, cum, totalLen, orderedStops };
+  };
+  const lngStep = 2000 / (111320 * Math.cos((-27.47 * Math.PI) / 180));
+  const b0 = makeBranch('HACIA CENTRO', [[-27.4700, -58.8300], [-27.4700, -58.8300 + lngStep]]);
+  const b1 = makeBranch('HACIA BARRIO', [[-27.4700, -58.8300 + lngStep], [-27.4718, -58.8300 + lngStep], [-27.4718, -58.8300]]);
+  const testBranches = [b0, b1];
+
+  // 1) Driver Mode: single mid-route GPS spike onto opposite street (~200m south) MUST NOT flip bandera!
+  const midPtB0 = sampleBranchAtAlong(b0, 900);
+  let r1 = computeDriverRealTimeDesvio(null, {
+    branches: testBranches, currentBranchIdx: 0, lat: midPtB0.lat, lng: midPtB0.lng,
+    previousAlong: 850, moveBearingDeg: 90, speedMps: 8, accuracyM: 15, movedM: 50
+  });
+  assert.equal(r1.branchIdx, 0, 'Driver moving East on branch 0 must stay on branch 0');
+
+  // Spike directly onto branch 1 while still heading East -> MUST NOT flip!
+  const spikeOnB1 = sampleBranchAtAlong(b1, 1100);
+  let rSpike = computeDriverRealTimeDesvio(null, {
+    branches: testBranches, currentBranchIdx: 0, lat: spikeOnB1.lat, lng: spikeOnB1.lng,
+    previousAlong: r1.along, moveBearingDeg: 90, speedMps: 8, accuracyM: 25, movedM: 200, wrongDirState: r1.wrongDirState
+  });
+  assert.equal(rSpike.branchIdx, 0, 'Single mid-route GPS spike onto opposite street must NEVER flip bandera');
+
+  // Even a noisy fix with bad accuracy (80m) moving West must NOT flip!
+  let rNoisy = computeDriverRealTimeDesvio(null, {
+    branches: testBranches, currentBranchIdx: 0, lat: spikeOnB1.lat, lng: spikeOnB1.lng,
+    previousAlong: r1.along, moveBearingDeg: 270, speedMps: 8, accuracyM: 80, movedM: 50, wrongDirState: rSpike.wrongDirState
+  });
+  assert.equal(rNoisy.branchIdx, 0, 'Low-accuracy GPS fix (>65m) must NEVER flip bandera');
+
+  // 2) Driver Mode: genuine wrong-direction driving (3 consecutive accurate moving fixes going West on b1) MUST auto-recover!
+  let wdState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0, movedM: 0 };
+  let lastRes = null;
+  for (const al of [600, 640, 680]) {
+    const pt = sampleBranchAtAlong(b1, al);
+    lastRes = computeDriverRealTimeDesvio(null, {
+      branches: testBranches, currentBranchIdx: 0, lat: pt.lat, lng: pt.lng,
+      previousAlong: 1300, moveBearingDeg: 270, speedMps: 8, accuracyM: 12, movedM: 40, wrongDirState: wdState
+    });
+    wdState = lastRes.wrongDirState;
+  }
+  assert.equal(lastRes.branchIdx, 1, '3 consecutive accurate moving fixes going opposite direction must auto-recover to branch 1');
+  assert.equal(lastRes.directionCorrected, true, 'Auto-recovery must set directionCorrected=true');
+
+  // 3) Passenger Mode: earlier speed-adaptive voice alerts (240-340m, short-block guarded)
+  assert.ok(computePassengerStopAlertDistanceM(5, 450) >= 240, 'Slow city speed must alert >=240m ahead');
+  assert.ok(computePassengerStopAlertDistanceM(8.3, 450) >= 270, '30 km/h speed must alert >=270m ahead');
+  assert.ok(computePassengerStopAlertDistanceM(11.1, 600) >= 330, '40 km/h speed must alert >=330m ahead');
+  assert.ok(computePassengerStopAlertDistanceM(11.1, 200) <= 175, 'Short 200m block must cap alert distance to avoid announcing before previous stop');
+
+  // Test LiveTripTracker triggers voice alert at 220m before next stop (400m spacing, 30 km/h)
+  let announcedAt220 = null;
+  const tracker = new LiveTripTracker({ onStopArrival: (ev) => { announcedAt220 = ev; } });
+  tracker.branches = testBranches;
+  tracker.branch = b0;
+  tracker.branchIdx = 0;
+  tracker.orderedStops = b0.orderedStops.map((s) => ({ ...s, cleanName: s.nombre }));
+  tracker.phase = 'onboard';
+  tracker.rideRole = 'passenger';
+  tracker.currentAlong = 50;
+  tracker.prevStopAlong = 0;
+  tracker.nextStopIdx = 1; // Stop at along=400m
+  const ptAt180 = sampleBranchAtAlong(b0, 180); // 220m before stop at 400m
+  tracker.evaluateOnboardPosition(ptAt180.lat, ptAt180.lng, 'phone', { accuracyM: 10, speedMps: 8.3 });
+  assert.ok(announcedAt220 && announcedAt220.stop.id === 'HACIA CENTRO_S1', 'Passenger voice alert must fire at 220m before stop (earlier than old 155m)');
+
+  // 4) Android Java native hooks
+  const routeCalcJava327 = await fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'RouteDistanceCalculator.java'), 'utf8');
+  const tripSvcJava327 = await fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'), 'utf8');
+  for (const tok of ['headingDeg', 'computeBearingDeg', 'angleDiffDeg']) {
+    assert.ok(routeCalcJava327.includes(tok), `RouteDistanceCalculator.java must include ${tok}`);
+  }
+  for (const tok of ['tryRecoverWrongDirection', 'computePassengerStopAlertDistanceM', 'onboardHasExplicitBranchIdx', 'phoneAccuracyM']) {
+    assert.ok(tripSvcJava327.includes(tok), `DirectGpsTripService.java must include ${tok}`);
+  }
+  assert.ok(!tripSvcJava327.includes('clearlySwitched'), 'DirectGpsTripService.java must not keep fragile 1-fix clearlySwitched');
+  console.log('  ✓ Verified v3.2.7 bulletproof onboard direction guard, 3-fix wrong-direction recovery & earlier 240-340m passenger voice alerts');
 }

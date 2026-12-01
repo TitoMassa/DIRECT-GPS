@@ -1,12 +1,11 @@
 {
-  "version": "3.2.6",
-  "versionCode": 326,
+  "version": "3.2.7",
+  "versionCode": 327,
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.6/DIRECT-GPS-v3.2.6-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.6",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.7/DIRECT-GPS-v3.2.7-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.7",
   "notes": [
-    "Horarios programados de Vacaciones corregidos en todas las líneas: el motor en vivo ahora reconoce Vacaciones y usa la grilla completa 24 h sin cortados",
-    "Barra de 4 pestañas (Lun–Vie, Vacaciones, Sábado, Domingo) en una sola fila y limpieza de caché local/OTA de horarios",
-    "Protección anti-feriados para Vacaciones en el escáner y unificación de etiquetas de historial a 3 días"
+    "Modo A Bordo (Chofer y Pasajero): sentido de bandera blindado con verificación de rumbo real, filtro de precisión GPS y autocorrección anti-contramano (sin saltos repentinos a la bandera opuesta)",
+    "Alertas por voz anticipadas en Modo Pasajero: avisa 240–340 m antes según velocidad (con resguardo de cuadras cortas) y respuesta más ágil tras el timbre"
   ]
 }

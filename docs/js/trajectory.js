@@ -108,27 +108,57 @@ function findCumSegment(cum, meters) {
   return lo;
 }
 
+function computeSegBearingDeg(lat1, lng1, lat2, lng2) {
+  const f1 = (lat1 * Math.PI) / 180;
+  const f2 = (lat2 * Math.PI) / 180;
+  const dl = ((lng2 - lng1) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  if (Math.abs(x) < 1e-12 && Math.abs(y) < 1e-12) return null;
+  return (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+}
+
 export function sampleBranchAtAlong(branch, alongMeters) {
   const { pts, cum, totalLen } = branch;
   if (!pts || pts.length === 0) return null;
-  if (pts.length === 1 || alongMeters <= 0) {
-    return { segIdx: 0, t: 0, lat: pts[0][0], lng: pts[0][1], along: 0 };
+  if (pts.length === 1) {
+    return { segIdx: 0, t: 0, lat: pts[0][0], lng: pts[0][1], along: 0, headingDeg: null };
   }
-  if (alongMeters >= totalLen) {
+  let segIdx = 0;
+  let t = 0;
+  let lat = pts[0][0];
+  let lng = pts[0][1];
+  let along = 0;
+  if (alongMeters <= 0) {
+    segIdx = 0;
+    t = 0;
+    lat = pts[0][0];
+    lng = pts[0][1];
+    along = 0;
+  } else if (alongMeters >= totalLen) {
     const lastIdx = pts.length - 1;
-    return { segIdx: Math.max(0, lastIdx - 1), t: 1, lat: pts[lastIdx][0], lng: pts[lastIdx][1], along: totalLen };
+    segIdx = Math.max(0, lastIdx - 1);
+    t = 1;
+    lat = pts[lastIdx][0];
+    lng = pts[lastIdx][1];
+    along = totalLen;
+  } else {
+    segIdx = findCumSegment(cum, alongMeters);
+    const segStart = cum[segIdx];
+    const segLen = Math.max(0.001, cum[segIdx + 1] - segStart);
+    t = Math.max(0, Math.min(1, (alongMeters - segStart) / segLen));
+    lat = pts[segIdx][0] + (pts[segIdx + 1][0] - pts[segIdx][0]) * t;
+    lng = pts[segIdx][1] + (pts[segIdx + 1][1] - pts[segIdx][1]) * t;
+    along = alongMeters;
   }
-  const i = findCumSegment(cum, alongMeters);
-  const segStart = cum[i];
-  const segLen = Math.max(0.001, cum[i + 1] - segStart);
-  const t = Math.max(0, Math.min(1, (alongMeters - segStart) / segLen));
-  return {
-    segIdx: i,
-    t,
-    lat: pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t,
-    lng: pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t,
-    along: alongMeters
-  };
+  let i0 = segIdx;
+  let i1 = Math.min(pts.length - 1, segIdx + 1);
+  if (Array.isArray(cum) && cum.length === pts.length) {
+    while (i0 > 0 && cum[segIdx] - cum[i0] < 12) i0--;
+    while (i1 < pts.length - 1 && cum[i1] - cum[Math.min(pts.length - 1, segIdx + 1)] < 12) i1++;
+  }
+  const headingDeg = computeSegBearingDeg(pts[i0][0], pts[i0][1], pts[i1][0], pts[i1][1]);
+  return { segIdx, t, lat, lng, along, headingDeg };
 }
 
 const MAX_TERMINAL_CONNECT_GAP_M = 430;

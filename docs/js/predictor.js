@@ -5517,6 +5517,22 @@ function cleanDriverStopName(st) {
   return 'Parada sobre recorrido';
 }
 
+function computeGeoBearingDeg(lat1, lng1, lat2, lng2) {
+  const f1 = (Number(lat1) * Math.PI) / 180;
+  const f2 = (Number(lat2) * Math.PI) / 180;
+  const dl = ((Number(lng2) - Number(lng1)) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  if (Math.abs(x) < 1e-12 && Math.abs(y) < 1e-12) return null;
+  return (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+}
+
+function angleDiffDeg(a, b) {
+  if (!Number.isFinite(Number(a)) || !Number.isFinite(Number(b))) return null;
+  const d = Math.abs((((Number(a) - Number(b)) % 360) + 540) % 360 - 180);
+  return d;
+}
+
 export function computeDriverRealTimeDesvio(
   model,
   {
@@ -5528,7 +5544,12 @@ export function computeDriverRealTimeDesvio(
     lat,
     lng,
     nowSec = getArgentinaSecOfDay(),
-    previousAlong = null
+    previousAlong = null,
+    moveBearingDeg = null,
+    speedMps = null,
+    accuracyM = null,
+    movedM = null,
+    wrongDirState = null
   } = {}
 ) {
   const numLat = Number(lat);
@@ -5551,47 +5572,139 @@ export function computeDriverRealTimeDesvio(
     activeProj = projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng);
   }
   let rolledOver = false;
+  let directionCorrected = false;
+  let nextWrongDirState =
+    wrongDirState && typeof wrongDirState === 'object'
+      ? { ...wrongDirState }
+      : { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0, movedM: 0 };
 
-  // 1) Detección automática e ilimitada de cambio de bandera al finalizar el trazado de la bandera actual
-  if (branches.length >= 2 && activeProj) {
+  const numAcc = Number.isFinite(Number(accuracyM)) && Number(accuracyM) > 0 ? Number(accuracyM) : null;
+  const goodFixForDir = numAcc === null || numAcc <= 65;
+  const validMoveBearing =
+    Number.isFinite(Number(moveBearingDeg)) && Number(moveBearingDeg) >= 0 ? ((Number(moveBearingDeg) % 360) + 360) % 360 : null;
+  const curSampledHeading = activeProj ? sampleBranchAtAlong(activeBranch, activeProj.along)?.headingDeg ?? null : null;
+
+  // 1) Detección automática e ilimitada de cambio de bandera SOLO al finalizar la bandera actual
+  //    (con verificación de rumbo para no voltear antes de llegar a la punta de línea)
+  if (branches.length >= 2 && activeProj && goodFixForDir) {
     const nextIdx = findNextConnectedBranchIndex(branches, activeIdx);
     const nextBranch = branches[nextIdx];
     if (nextBranch?.pts?.length >= 2) {
       const curTotal = Math.max(100, activeBranch.totalLen || 0);
       const nextTotal = Math.max(100, nextBranch.totalLen || 0);
-      // Proyectar estrictamente sobre el inicio del trazado de la bandera siguiente
+      // Proyectar estrictamente sobre el INICIO del trazado de la bandera siguiente
       const nextProj = projectOnPolyline(
         nextBranch.pts,
         nextBranch.cum,
         numLat,
         numLng,
         0,
-        Math.max(600, nextTotal * 0.55)
+        Math.max(500, nextTotal * 0.55)
       );
       const nearCurEnd =
-        activeProj.along >= curTotal - 170 ||
-        (hasPrevAlong && prevA >= curTotal - 220);
+        activeProj.along >= curTotal - 190 ||
+        (hasPrevAlong && prevA >= curTotal - 230);
       const enteredNextLeg =
         nextProj &&
         Number.isFinite(nextProj.perp) &&
-        nextProj.perp <= 165 &&
-        nextProj.along >= 40 &&
+        nextProj.perp <= 135 &&
+        nextProj.along >= 35 &&
         nextProj.along <= nextTotal * 0.55;
-      const clearlyOnNextBranch =
-        nextProj &&
-        Number.isFinite(nextProj.perp) &&
-        activeProj.perp > 160 &&
-        nextProj.perp <= 95 &&
-        nextProj.along <= nextTotal * 0.7;
 
-      if ((nearCurEnd && enteredNextLeg) || clearlyOnNextBranch) {
+      let headingBlocksEarlyRollover = false;
+      if (nearCurEnd && enteredNextLeg && validMoveBearing !== null) {
+        const nextHeading = sampleBranchAtAlong(nextBranch, nextProj.along)?.headingDeg ?? null;
+        const curAng = angleDiffDeg(validMoveBearing, curSampledHeading);
+        const nextAng = angleDiffDeg(validMoveBearing, nextHeading);
+        // Si todavía avanza en el sentido de la bandera actual y opuesto a la siguiente antes de la punta, esperar el giro real
+        if (
+          curAng !== null &&
+          nextAng !== null &&
+          curAng <= 50 &&
+          nextAng >= 120 &&
+          activeProj.along < curTotal - 35
+        ) {
+          headingBlocksEarlyRollover = true;
+        }
+      }
+
+      if (nearCurEnd && enteredNextLeg && !headingBlocksEarlyRollover) {
         activeIdx = nextIdx;
         activeBranch = nextBranch;
         activeProj = nextProj;
         rolledOver = true;
+        nextWrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0, movedM: 0 };
       }
     }
-  } else if (branches.length === 1 && activeProj) {
+
+    // 1b) Autocorrección anti-contramano verificada por movimiento real (requiere >= 3 fixes móviles seguidos
+    //     y >= 65 m de avance real en el sentido de la otra bandera; nunca cambia por un pico GPS ni un desvío puntual)
+    if (!rolledOver && validMoveBearing !== null && (numAcc === null || numAcc <= 55)) {
+      const stepMovedM = Number.isFinite(Number(movedM)) ? Number(movedM) : null;
+      const isMoving =
+        (stepMovedM === null || stepMovedM >= 16) &&
+        (!Number.isFinite(Number(speedMps)) || Number(speedMps) >= 1.5);
+      if (isMoving) {
+        const curAng = angleDiffDeg(validMoveBearing, curSampledHeading);
+        let bestCand = null;
+        for (let ci = 0; ci < branches.length; ci++) {
+          if (ci === activeIdx) continue;
+          const cb = branches[ci];
+          if (!cb?.pts?.length) continue;
+          const cp = projectOnPolyline(cb.pts, cb.cum, numLat, numLng);
+          if (!cp || !Number.isFinite(cp.perp) || cp.perp > 85) continue;
+          const cHead = sampleBranchAtAlong(cb, cp.along)?.headingDeg ?? null;
+          const cAng = angleDiffDeg(validMoveBearing, cHead);
+          if (cAng === null || cAng > 55) continue;
+          const curIsOpposite = curAng !== null && curAng >= 120;
+          const curIsFarOff = activeProj.perp > 165 && cp.perp + 60 < activeProj.perp;
+          if (!curIsOpposite && !curIsFarOff) continue;
+          if (!bestCand || cp.perp < bestCand.proj.perp) {
+            bestCand = { idx: ci, branch: cb, proj: cp };
+          }
+        }
+
+        if (bestCand) {
+          if (nextWrongDirState.candIdx === bestCand.idx) {
+            const deltaAlong = bestCand.proj.along - nextWrongDirState.lastAlong;
+            if (deltaAlong >= 10 && deltaAlong <= 900) {
+              nextWrongDirState.streak += 1;
+              nextWrongDirState.lastAlong = bestCand.proj.along;
+              nextWrongDirState.movedM += stepMovedM !== null ? stepMovedM : deltaAlong;
+            } else {
+              nextWrongDirState = {
+                candIdx: bestCand.idx,
+                streak: 1,
+                startAlong: bestCand.proj.along,
+                lastAlong: bestCand.proj.along,
+                movedM: 0
+              };
+            }
+          } else {
+            nextWrongDirState = {
+              candIdx: bestCand.idx,
+              streak: 1,
+              startAlong: bestCand.proj.along,
+              lastAlong: bestCand.proj.along,
+              movedM: 0
+            };
+          }
+
+          const totalCandAdvance = nextWrongDirState.lastAlong - nextWrongDirState.startAlong;
+          if (nextWrongDirState.streak >= 3 && totalCandAdvance >= 65) {
+            activeIdx = bestCand.idx;
+            activeBranch = bestCand.branch;
+            activeProj = bestCand.proj;
+            rolledOver = true;
+            directionCorrected = true;
+            nextWrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0, movedM: 0 };
+          }
+        } else {
+          nextWrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0, movedM: 0 };
+        }
+      }
+    }
+  } else if (branches.length === 1 && activeProj && goodFixForDir) {
     const curTotal = Math.max(100, activeBranch.totalLen || 0);
     if (hasPrevAlong && prevA >= curTotal - 220) {
       const wrapProj = projectOnPolyline(activeBranch.pts, activeBranch.cum, numLat, numLng, 0, curTotal * 0.25);
@@ -5781,6 +5894,8 @@ export function computeDriverRealTimeDesvio(
     distToNextStopM,
     upcomingStops,
     rolledOver,
+    directionCorrected,
+    wrongDirState: nextWrongDirState,
     serviceNumber: bi?.serviceNumber || serviceNumber || null,
     turnoIndex: bi?.turnoIndex || null,
     lapNumber: activeTrip?.lapNumber || null,

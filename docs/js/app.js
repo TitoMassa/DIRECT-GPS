@@ -438,6 +438,14 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.2.7',
+    date: '01/12/2026 · 05:30 hs',
+    items: [
+      '<strong>Modo A Bordo (Chofer y Pasajero) — sentido de bandera blindado:</strong> se eliminó el salto brusco a la bandera contraria ante un pico GPS o desvío en medio del recorrido. Ahora verifica rumbo real de desplazamiento, precisión GPS, espera el giro real en punta de línea y autocorrige automáticamente si se subió en contramano tras 3 tramos móviles confirmados.',
+      '<strong>Alertas por voz anticipadas en Modo Pasajero:</strong> ahora avisan con mayor anticipación según la velocidad del colectivo (<code>240–340 m</code> antes de la parada, con resguardo en cuadras cortas) y menor demora tras el timbre, para dar tiempo cómodo antes de bajar.'
+    ]
+  },
+  {
     version: 'v3.2.6',
     date: '01/12/2026 · 05:05 hs',
     items: [
@@ -1644,6 +1652,8 @@ function handleDriverPhoneGpsUpdate(fix) {
 
   const incomingSpeed =
     Number.isFinite(Number(fix.speedMps)) && Number(fix.speedMps) >= 0 ? Number(fix.speedMps) : null;
+  const incomingAccuracy =
+    Number.isFinite(Number(fix.accuracy)) && Number(fix.accuracy) > 0 ? Number(fix.accuracy) : null;
   const hadFix = Number.isFinite(dm.phoneLat) && Number.isFinite(dm.phoneLng);
   const movedM = hadFix ? distanceMeters(dm.phoneLat, dm.phoneLng, lat, lng) : Infinity;
 
@@ -1663,6 +1673,36 @@ function handleDriverPhoneGpsUpdate(fix) {
     return;
   }
 
+  // Calcular rumbo real de desplazamiento entre puntos GPS precisos (>= 20 m) para blindar sentido de bandera
+  let anchorMovedM = null;
+  if (incomingAccuracy === null || incomingAccuracy <= 60) {
+    if (!Number.isFinite(dm.dirAnchorLat) || !Number.isFinite(dm.dirAnchorLng)) {
+      dm.dirAnchorLat = lat;
+      dm.dirAnchorLng = lng;
+    } else {
+      const dAnchor = distanceMeters(dm.dirAnchorLat, dm.dirAnchorLng, lat, lng);
+      if (Number.isFinite(dAnchor) && dAnchor >= 20) {
+        const f1 = (dm.dirAnchorLat * Math.PI) / 180;
+        const f2 = (lat * Math.PI) / 180;
+        const dl = ((lng - dm.dirAnchorLng) * Math.PI) / 180;
+        const y = Math.sin(dl) * Math.cos(f2);
+        const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+        if (Math.abs(x) > 1e-12 || Math.abs(y) > 1e-12) {
+          dm.moveBearingDeg = (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+        }
+        anchorMovedM = dAnchor;
+        dm.dirAnchorLat = lat;
+        dm.dirAnchorLng = lng;
+      }
+    }
+  }
+  const effectiveBearing =
+    Number.isFinite(dm.moveBearingDeg)
+      ? dm.moveBearingDeg
+      : Number.isFinite(dm.phoneHeading) && dm.phoneHeading >= 0 && Number.isFinite(dm.phoneSpeedMps) && dm.phoneSpeedMps >= 2.2
+        ? dm.phoneHeading
+        : null;
+
   dm.phoneLat = lat;
   dm.phoneLng = lng;
 
@@ -1678,12 +1718,18 @@ function handleDriverPhoneGpsUpdate(fix) {
       lat,
       lng,
       nowSec: getArgentinaSecOfDay(),
-      previousAlong: dm.previousAlong
+      previousAlong: dm.previousAlong,
+      moveBearingDeg: effectiveBearing,
+      speedMps: dm.phoneSpeedMps,
+      accuracyM: incomingAccuracy,
+      movedM: anchorMovedM !== null ? anchorMovedM : hadFix ? movedM : null,
+      wrongDirState: dm.wrongDirState
     });
     if (res) {
       dm.lastEval = res;
       dm.branchIdx = res.branchIdx;
       dm.previousAlong = res.along;
+      if (res.wrongDirState) dm.wrongDirState = res.wrongDirState;
       if (res.trip) dm.currentTrip = res.trip;
       if (res.serviceNumber) dm.serviceNumber = res.serviceNumber;
       if (res.turnoIndex) dm.turnoIndex = res.turnoIndex;
@@ -1717,6 +1763,10 @@ function startDriverModeForBus(bus, driverCtx = null) {
   dm.previousAlong = null;
   dm.phoneLat = null;
   dm.phoneLng = null;
+  dm.dirAnchorLat = null;
+  dm.dirAnchorLng = null;
+  dm.moveBearingDeg = null;
+  dm.wrongDirState = { candIdx: -1, streak: 0, startAlong: 0, lastAlong: 0, movedM: 0 };
   dm.phoneSpeedMps = null;
   dm.phoneHeading = null;
   dm.phoneGpsMs = 0;
@@ -1740,6 +1790,7 @@ function startDriverModeForBus(bus, driverCtx = null) {
           lng: pos.lng,
           speedMps: pos.speed ?? null,
           heading: pos.heading ?? null,
+          accuracy: pos.accuracy ?? null,
           gpsMs: Date.now(),
           rideRole: 'driver',
           source: 'initial_fix'
@@ -1761,6 +1812,10 @@ function stopDriverMode() {
   dm.lastEval = null;
   dm.phoneLat = null;
   dm.phoneLng = null;
+  dm.dirAnchorLat = null;
+  dm.dirAnchorLng = null;
+  dm.moveBearingDeg = null;
+  dm.wrongDirState = null;
 
   for (const b of state.arribos || []) {
     if (b.driverModeActive || b._driverOverrideApplied) {

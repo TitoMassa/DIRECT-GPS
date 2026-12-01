@@ -72,6 +72,7 @@ public final class RouteDistanceCalculator {
         public final double distToLine;
         public final String lastPassedStopId;
         public final String lastPassedStopName;
+        public final double headingDeg;
 
         UnitRouteProjection(
             int branchIndex,
@@ -83,6 +84,20 @@ public final class RouteDistanceCalculator {
             String lastPassedStopId,
             String lastPassedStopName
         ) {
+            this(branchIndex, totalBranches, bandera, along, totalLen, distToLine, lastPassedStopId, lastPassedStopName, Double.NaN);
+        }
+
+        UnitRouteProjection(
+            int branchIndex,
+            int totalBranches,
+            String bandera,
+            double along,
+            double totalLen,
+            double distToLine,
+            String lastPassedStopId,
+            String lastPassedStopName,
+            double headingDeg
+        ) {
             this.branchIndex = branchIndex;
             this.totalBranches = totalBranches;
             this.bandera = bandera;
@@ -91,6 +106,7 @@ public final class RouteDistanceCalculator {
             this.distToLine = distToLine;
             this.lastPassedStopId = lastPassedStopId;
             this.lastPassedStopName = lastPassedStopName;
+            this.headingDeg = headingDeg;
         }
     }
 
@@ -131,10 +147,12 @@ public final class RouteDistanceCalculator {
     private static final class Projection {
         final double along;
         final double distToLine;
+        final double headingDeg;
 
-        Projection(double along, double distToLine) {
+        Projection(double along, double distToLine, double headingDeg) {
             this.along = along;
             this.distToLine = distToLine;
+            this.headingDeg = headingDeg;
         }
     }
 
@@ -543,7 +561,8 @@ public final class RouteDistanceCalculator {
             b.totalLen,
             pr.distToLine,
             "",
-            ""
+            "",
+            pr.headingDeg
         );
     }
 
@@ -740,6 +759,7 @@ public final class RouteDistanceCalculator {
 
         double bestDistSq = Double.POSITIVE_INFINITY;
         double bestAlong = 0.0;
+        int bestSeg = -1;
 
         for (int i = 0; i < b.lats.length - 1; i++) {
             double segStart = b.cum[i];
@@ -767,10 +787,35 @@ public final class RouteDistanceCalculator {
             if (distSq < bestDistSq) {
                 bestDistSq = distSq;
                 bestAlong = along;
+                bestSeg = i;
             }
         }
 
-        return new Projection(bestAlong, Math.sqrt(bestDistSq));
+        double headingDeg = Double.NaN;
+        if (bestSeg >= 0 && b.lats.length >= 2) {
+            int i0 = bestSeg;
+            int i1 = bestSeg + 1;
+            while (i0 > 0 && b.cum[bestSeg] - b.cum[i0] < 12.0) i0--;
+            while (i1 < b.lats.length - 1 && b.cum[i1] - b.cum[bestSeg + 1] < 12.0) i1++;
+            headingDeg = computeBearingDeg(b.lats[i0], b.lngs[i0], b.lats[i1], b.lngs[i1]);
+        }
+
+        return new Projection(bestAlong, Math.sqrt(bestDistSq), headingDeg);
+    }
+
+    public static double computeBearingDeg(double lat1, double lng1, double lat2, double lng2) {
+        double f1 = Math.toRadians(lat1);
+        double f2 = Math.toRadians(lat2);
+        double dl = Math.toRadians(lng2 - lng1);
+        double y = Math.sin(dl) * Math.cos(f2);
+        double x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+        if (Math.abs(x) < 1e-12 && Math.abs(y) < 1e-12) return Double.NaN;
+        return (Math.toDegrees(Math.atan2(y, x)) + 360.0) % 360.0;
+    }
+
+    public static double angleDiffDeg(double a, double b) {
+        if (!Double.isFinite(a) || !Double.isFinite(b)) return Double.NaN;
+        return Math.abs((((a - b) % 360.0) + 540.0) % 360.0 - 180.0);
     }
 
     private static String readAssetText(Context ctx, String assetPath) {
