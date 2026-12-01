@@ -832,53 +832,71 @@ export const api = {
     try {
       const res = await apiGet(`/api/fleet-memory${qs}`, null, 5500);
       if (res?.data) {
-        // Merge into read-only offline mirror so airplane mode retains latest system assignments & stop arrivals
-        readFleetMirror().then((existing) => {
-          const sameDay = existing?.dayKey === res.data.dayKey;
-          const mergedTrips = new Map();
-          const mergedUnits = new Map();
-          const rawStops = sameDay ? { ...(existing?.stops || {}) } : {};
-          if (sameDay) {
-            for (const t of existing?.trips || []) {
-              if (!t.dayKey || t.dayKey === res.data.dayKey) {
-                mergedTrips.set(`${t.codigoLinea}:${t.tripKey}`, t);
-              }
-            }
-            for (const u of existing?.units || []) {
-              if (!u.dayKey || u.dayKey === res.data.dayKey) {
-                mergedUnits.set(`${u.codigoLinea}:${u.coche}`, u);
-              }
+        const isDegraded = isDegradedServerResponse(res);
+        // Merge into read-only offline mirror so airplane mode AND DO fallback retain full day trips/units
+        const existing = await readFleetMirror().catch(() => null);
+        const sameDay = Boolean(existing?.dayKey && res.data.dayKey && existing.dayKey === res.data.dayKey);
+        const mergedTrips = new Map();
+        const mergedUnits = new Map();
+        const rawStops = sameDay ? { ...(existing?.stops || {}) } : {};
+        if (sameDay) {
+          for (const t of existing?.trips || []) {
+            if (!t.dayKey || t.dayKey === res.data.dayKey) {
+              mergedTrips.set(`${t.codigoLinea}:${t.tripKey}`, t);
             }
           }
-          for (const t of res.data.trips || []) {
-            mergedTrips.set(`${t.codigoLinea}:${t.tripKey}`, t);
+          for (const u of existing?.units || []) {
+            if (!u.dayKey || u.dayKey === res.data.dayKey) {
+              mergedUnits.set(`${u.codigoLinea}:${u.coche}`, u);
+            }
           }
-          for (const u of res.data.units || []) {
-            mergedUnits.set(`${u.codigoLinea}:${u.coche}`, u);
-          }
-          if (res.data.stopSnapshot?.idParada) {
-            rawStops[res.data.stopSnapshot.idParada] = {
-              ...res.data.stopSnapshot,
-              _savedAt: Date.now()
-            };
-          }
-          const stopEntries = Object.entries(rawStops);
-          const mergedStops =
-            stopEntries.length > 60
-              ? Object.fromEntries(
-                  stopEntries
-                    .sort((a, b) => (Number(b[1]?._savedAt || b[1]?.ts) || 0) - (Number(a[1]?._savedAt || a[1]?.ts) || 0))
-                    .slice(0, 60)
-                )
-              : rawStops;
-          saveFleetMirror({
-            dayKey: res.data.dayKey,
-            trips: [...mergedTrips.values()],
-            units: [...mergedUnits.values()],
-            stops: mergedStops,
-            syncedAt: Date.now()
-          });
-        });
+        }
+        for (const t of res.data.trips || []) {
+          mergedTrips.set(`${t.codigoLinea}:${t.tripKey}`, t);
+        }
+        for (const u of res.data.units || []) {
+          mergedUnits.set(`${u.codigoLinea}:${u.coche}`, u);
+        }
+        if (res.data.stopSnapshot?.idParada) {
+          rawStops[res.data.stopSnapshot.idParada] = {
+            ...res.data.stopSnapshot,
+            _savedAt: Date.now()
+          };
+        }
+        const stopEntries = Object.entries(rawStops);
+        const mergedStops =
+          stopEntries.length > 60
+            ? Object.fromEntries(
+                stopEntries
+                  .sort((a, b) => (Number(b[1]?._savedAt || b[1]?.ts) || 0) - (Number(a[1]?._savedAt || a[1]?.ts) || 0))
+                  .slice(0, 60)
+              )
+            : rawStops;
+        const nextMirror = {
+          dayKey: res.data.dayKey || existing?.dayKey || '',
+          trips: [...mergedTrips.values()],
+          units: [...mergedUnits.values()],
+          stops: mergedStops,
+          syncedAt: Date.now()
+        };
+        if (nextMirror.trips.length > 0 || nextMirror.units.length > 0 || Object.keys(mergedStops).length > 0) {
+          saveFleetMirror(nextMirror);
+        }
+        if (isDegraded && sameDay) {
+          const filteredTrips = cleanLine
+            ? nextMirror.trips.filter((t) => Number(t.codigoLinea) === cleanLine)
+            : nextMirror.trips;
+          const filteredUnits = cleanLine
+            ? nextMirror.units.filter((u) => Number(u.codigoLinea) === cleanLine)
+            : nextMirror.units;
+          return {
+            ...res.data,
+            trips: filteredTrips,
+            units: filteredUnits,
+            stopSnapshot:
+              res.data.stopSnapshot || (cleanStop && mergedStops[cleanStop] ? mergedStops[cleanStop] : null)
+          };
+        }
         return res.data;
       }
     } catch {
@@ -937,7 +955,21 @@ export const api = {
     const res = await apiGet('/api/offline-bundle', null, 15000);
     if (res?.data && hasOfflineBundleContent(res.data)) {
       const savedAt = Number(res.savedAt) || Date.now();
-      await persistOfflineBundleSnapshot(res.data, savedAt);
+      const isDegraded = isDegradedServerResponse(res);
+      const existingSnap = hasOfflineBundleContent(lastBundleMemSnap?.data)
+        ? lastBundleMemSnap
+        : await readIdbValue('offline_bundle').catch(() => null);
+      const existingData = hasOfflineBundleContent(existingSnap?.data) ? sanitizeApiPayload(existingSnap.data) : null;
+      const finalBundle =
+        existingData && existingData.dayKey && existingData.dayKey === res.data.dayKey
+          ? mergeOfflineBundleData(res.data, existingData, { allowTripsFromSecondary: isDegraded })
+          : res.data;
+      if (!isDegraded || !existingData) {
+        await persistOfflineBundleSnapshot(finalBundle, savedAt);
+      } else {
+        lastBundleMemSnap = { savedAt: Math.max(savedAt, Number(existingSnap?.savedAt) || 0), data: finalBundle, isServerFallback: true };
+      }
+      return { ...res, data: finalBundle };
     }
     return res;
   },
@@ -952,7 +984,8 @@ export const api = {
       return {
         data: lastBundleMemSnap.data,
         savedAt: lastBundleMemSnap.savedAt,
-        isOfflineCache: isBrowserOffline()
+        isOfflineCache: isBrowserOffline(),
+        isServerFallback: !isBrowserOffline() && Boolean(lastBundleMemSnap.isServerFallback)
       };
     }
 
@@ -966,52 +999,159 @@ export const api = {
         (isBrowserOffline() || now - idbTs < maxAgeMs)
       ) {
         sanitizeApiPayload(idbSnap.data);
-        lastBundleMemSnap = { savedAt: idbTs, data: idbSnap.data };
+        lastBundleMemSnap = { savedAt: idbTs, data: idbSnap.data, isServerFallback: false };
         return {
           data: idbSnap.data,
           savedAt: idbTs,
-          isOfflineCache: isBrowserOffline()
+          isOfflineCache: isBrowserOffline(),
+          isServerFallback: false
         };
       }
     }
 
     if (!isBrowserOffline()) {
+      let serverResponded = false;
       try {
         const res = await apiGet('/api/offline-bundle', null, 15000);
+        if (res && typeof res === 'object') serverResponded = true;
+        const isDegraded = isDegradedServerResponse(res);
         if (res?.data && hasOfflineBundleContent(res.data)) {
           const savedAt = Number(res.savedAt) || Date.now();
-          lastBundleMemSnap = { savedAt, data: res.data };
-          if (res.data.liveHorarios && typeof res.data.liveHorarios === 'object') {
-            mergeLiveHorariosPayload(res.data.liveHorarios, savedAt);
+          if (!idbSnap && !hasOfflineBundleContent(lastBundleMemSnap?.data)) {
+            idbSnap = await readIdbValue('offline_bundle').catch(() => null);
           }
+          const localSnap = hasOfflineBundleContent(lastBundleMemSnap?.data)
+            ? lastBundleMemSnap
+            : hasOfflineBundleContent(idbSnap?.data)
+              ? { savedAt: Number(idbSnap.savedAt) || 0, data: sanitizeApiPayload(idbSnap.data) }
+              : null;
+          const sameDayLocal = Boolean(
+            localSnap?.data && (!res.data.dayKey || !localSnap.data.dayKey || localSnap.data.dayKey === res.data.dayKey)
+          );
+          const mergedBundle = sameDayLocal
+            ? mergeOfflineBundleData(res.data, localSnap.data, { allowTripsFromSecondary: isDegraded })
+            : res.data;
+          if (mergedBundle.liveHorarios && typeof mergedBundle.liveHorarios === 'object') {
+            mergeLiveHorariosPayload(mergedBundle.liveHorarios, savedAt);
+          }
+          if (isDegraded) {
+            const effSavedAt = localSnap?.savedAt ? Math.max(savedAt, localSnap.savedAt) : savedAt;
+            lastBundleMemSnap = { savedAt: effSavedAt, data: mergedBundle, isServerFallback: true };
+            return {
+              data: mergedBundle,
+              savedAt: effSavedAt,
+              isOfflineCache: false,
+              isServerFallback: true
+            };
+          }
+          lastBundleMemSnap = { savedAt, data: mergedBundle, isServerFallback: false };
           // Throttle heavy multi-store IndexedDB writes to once every 45s during 10s live polling
           if (now - lastBundleIdbPersistMs >= 45000 || !idbSnap) {
             lastBundleIdbPersistMs = now;
-            persistOfflineBundleSnapshot(res.data, savedAt).catch(() => {});
+            persistOfflineBundleSnapshot(mergedBundle, savedAt).catch(() => {});
           }
-          return { data: res.data, savedAt, isOfflineCache: false };
+          return { data: mergedBundle, savedAt, isOfflineCache: false, isServerFallback: false };
         }
       } catch {
-        // Fall back to memory/IDB snapshot below
+        // Network error or timeout: fall back to memory/IDB snapshot below
+      }
+      // Online and the Worker responded with an empty degraded fallback (e.g. DO quota exhausted):
+      // serve our local IndexedDB backup as a server fallback ("En vivo + respaldo local"), NOT "Sin conexión"!
+      if (serverResponded) {
+        if (hasOfflineBundleContent(lastBundleMemSnap?.data)) {
+          lastBundleMemSnap.isServerFallback = true;
+          return {
+            data: lastBundleMemSnap.data,
+            savedAt: lastBundleMemSnap.savedAt,
+            isOfflineCache: false,
+            isServerFallback: true
+          };
+        }
+        if (!idbSnap) idbSnap = await readIdbValue('offline_bundle');
+        if (hasOfflineBundleContent(idbSnap?.data)) {
+          const idbTs = Number(idbSnap.savedAt) || 0;
+          sanitizeApiPayload(idbSnap.data);
+          lastBundleMemSnap = { savedAt: idbTs, data: idbSnap.data, isServerFallback: true };
+          return {
+            data: idbSnap.data,
+            savedAt: idbTs,
+            isOfflineCache: false,
+            isServerFallback: true
+          };
+        }
       }
     }
 
     if (hasOfflineBundleContent(lastBundleMemSnap?.data)) {
-      return { data: lastBundleMemSnap.data, savedAt: lastBundleMemSnap.savedAt, isOfflineCache: true };
+      return {
+        data: lastBundleMemSnap.data,
+        savedAt: lastBundleMemSnap.savedAt,
+        isOfflineCache: true,
+        isServerFallback: false
+      };
     }
     if (!idbSnap) idbSnap = await readIdbValue('offline_bundle');
     if (hasOfflineBundleContent(idbSnap?.data)) {
       const idbTs = Number(idbSnap.savedAt) || 0;
       sanitizeApiPayload(idbSnap.data);
-      lastBundleMemSnap = { savedAt: idbTs, data: idbSnap.data };
-      return { data: idbSnap.data, savedAt: idbTs, isOfflineCache: true };
+      lastBundleMemSnap = { savedAt: idbTs, data: idbSnap.data, isServerFallback: false };
+      return { data: idbSnap.data, savedAt: idbTs, isOfflineCache: true, isServerFallback: false };
     }
-    return { data: null, savedAt: 0, isOfflineCache: isBrowserOffline() };
+    return { data: null, savedAt: 0, isOfflineCache: isBrowserOffline(), isServerFallback: false };
   },
 
   flotaResumen: async ({ live = true } = {}) => {
     try {
       const res = await apiGet(`/api/flota-resumen${live ? '?live=1' : ''}`, null, 9000);
+      const isDegraded = isDegradedServerResponse(res);
+      if (isDegraded) {
+        const cached = await readOfflineFlotaResumen();
+        if (cached?.data && Array.isArray(cached.data.lineas)) {
+          const byCod = new Map();
+          for (const l of cached.data.lineas) {
+            if (l?.codigoLinea) byCod.set(Number(l.codigoLinea), { ...l });
+          }
+          for (const l of res?.data?.lineas || []) {
+            const cod = Number(l?.codigoLinea);
+            if (!cod) continue;
+            const prev = byCod.get(cod);
+            if (!prev) {
+              byCod.set(cod, { ...l });
+            } else {
+              byCod.set(cod, {
+                ...prev,
+                ...l,
+                cochesHoy: Math.max(Number(prev.cochesHoy) || 0, Number(l.cochesHoy) || 0),
+                cochesSemana: Math.max(Number(prev.cochesSemana) || 0, Number(l.cochesSemana) || 0),
+                choferesHoy: Math.max(Number(prev.choferesHoy) || 0, Number(l.choferesHoy) || 0),
+                choferesSemana: Math.max(Number(prev.choferesSemana) || 0, Number(l.choferesSemana) || 0),
+                activeNow: Number(l.activeNow) > 0 ? Number(l.activeNow) : Number(prev.activeNow) || 0,
+                peakSimultaneousToday: Math.max(
+                  Number(prev.peakSimultaneousToday) || 0,
+                  Number(l.peakSimultaneousToday) || 0
+                ),
+                lastSeenAt: Math.max(Number(prev.lastSeenAt) || 0, Number(l.lastSeenAt) || 0)
+              });
+            }
+          }
+          const mergedLineas = Array.from(byCod.values()).sort((a, b) =>
+            String(a.descripcionLinea || '').localeCompare(String(b.descripcionLinea || ''), 'es', { numeric: true })
+          );
+          return {
+            ...res,
+            data: {
+              ...(cached.data || {}),
+              ...(res?.data || {}),
+              lineas: mergedLineas
+            },
+            source: 'live+local-backup',
+            isOfflineCache: false,
+            isServerFallback: true,
+            fallbackSavedAt: cached.savedAt
+          };
+        }
+        return { ...res, isOfflineCache: false, isServerFallback: true };
+      }
       if (res?.data && Array.isArray(res.data.lineas)) {
         saveIdbValue('flota_resumen', { savedAt: Number(res.savedAt) || Date.now(), data: res.data });
       }
@@ -1032,8 +1172,43 @@ export const api = {
     try {
       const res = await apiGet(`/api/flota?${params.join('&')}`, null, 9000);
       if (res?.data && cleanCod) {
+        const isDegraded = isDegradedServerResponse(res);
         const cacheKey = `flota_line:${cleanCod}:${cleanDay || 'today'}`;
-        saveIdbValue(cacheKey, { savedAt: Number(res.savedAt) || Date.now(), data: res.data });
+        const savedAt = Number(res.savedAt) || Date.now();
+        const cached = await readOfflineFlotaLinea(cleanCod, cleanDay).catch(() => null);
+        const targetDayKey = cleanDay || res.data.selectedDayKey || res.data.dayKey || getArgentinaDayKeyLocal(savedAt);
+
+        if (isDegraded) {
+          const mergedData = cached?.data
+            ? mergeFlotaLineData(res.data, cached.data, targetDayKey, {
+                allowTripsFromSecondary: true,
+                primaryIsDegraded: true
+              })
+            : res.data;
+          // Persist the healed merged snapshot (never overwrite good local history with an empty degraded response!)
+          saveIdbValue(cacheKey, { savedAt, data: mergedData });
+          syncMergedLineIntoBundleMem(cleanCod, mergedData, targetDayKey);
+          return {
+            ...res,
+            data: mergedData,
+            source: cached?.data ? 'live+local-backup' : res.source,
+            isOfflineCache: false,
+            isServerFallback: true,
+            fallbackSavedAt: cached?.savedAt || savedAt
+          };
+        }
+
+        // Healthy DO response: preserve any same-day morning/afternoon records captured locally while DO was degraded
+        // (allowTripsFromSecondary: false avoids resurrecting supersededTripKey corrections for car+driver pairs present in DO)
+        const mergedData = cached?.data
+          ? mergeFlotaLineData(res.data, cached.data, targetDayKey, {
+              allowTripsFromSecondary: false,
+              primaryIsDegraded: false
+            })
+          : res.data;
+        saveIdbValue(cacheKey, { savedAt, data: mergedData });
+        syncMergedLineIntoBundleMem(cleanCod, mergedData, targetDayKey);
+        return { ...res, data: mergedData, isOfflineCache: false, isServerFallback: false };
       }
       return res;
     } catch (err) {
@@ -1045,7 +1220,28 @@ export const api = {
 
   flotaBuscar: async (q) => {
     try {
-      return await apiGet(`/api/flota-buscar?q=${encodeURIComponent(q)}`, null, 5000);
+      const res = await apiGet(`/api/flota-buscar?q=${encodeURIComponent(q)}`, null, 5000);
+      if (isDegradedServerResponse(res)) {
+        const cached = await searchOfflineFlotaBundle(q).catch(() => null);
+        if (cached?.data?.results?.length) {
+          const seen = new Set();
+          const combined = [];
+          for (const item of [...(res?.data?.results || []), ...cached.data.results]) {
+            const k = `${item.type}:${item.codigoLinea}:${item.coche}:${item.driverKey || item.choferNombre || ''}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            combined.push(item);
+          }
+          return {
+            ...res,
+            data: { ...(res?.data || cached.data), results: combined.slice(0, 12) },
+            source: 'live+local-backup',
+            isOfflineCache: false,
+            isServerFallback: true
+          };
+        }
+      }
+      return res;
     } catch (err) {
       const cached = await searchOfflineFlotaBundle(q);
       if (cached) return cached;
@@ -1059,7 +1255,9 @@ export const api = {
         const qs = live ? '?live=1' : '?live=0';
         const res = await apiGet(`/api/flota-activa${qs}`, null, 10000);
         if (Array.isArray(res?.data?.units)) {
-          saveIdbValue('flota_activa', { savedAt: Number(res.savedAt) || Date.now(), data: res.data });
+          if (res.data.units.length > 0 || !isDegradedServerResponse(res)) {
+            saveIdbValue('flota_activa', { savedAt: Number(res.savedAt) || Date.now(), data: res.data });
+          }
           return res;
         }
       } catch {
@@ -1288,80 +1486,739 @@ async function readOfflineFlotaResumen() {
   });
 }
 
+function isDegradedServerResponse(res) {
+  if (!res || typeof res !== 'object') return false;
+  if (res.degraded === true) return true;
+  const src = String(res.source || '');
+  return (
+    src === 'fleet-memory-mem' ||
+    src === 'fleet-memory-stale' ||
+    src === 'offline-bundle-stale' ||
+    src === 'offline-bundle-empty' ||
+    src === 'live-horarios-stale' ||
+    src === 'live-horarios-empty'
+  );
+}
+
+function getDriverMergeKey(item) {
+  if (!item || typeof item !== 'object') return '';
+  const leg = String(item.choferLegajo || item.lastChoferLegajo || '').trim().toUpperCase();
+  if (leg && leg !== '0' && leg !== '-') return `leg:${leg}`;
+  const dk = String(item.driverKey || '').trim();
+  if (dk.startsWith('leg:')) return dk.toUpperCase();
+  const normName = normalizeOfflineSearchText(item.choferNombre || item.lastChoferNombre || '');
+  if (normName) return `name:${normName}`;
+  return dk || '';
+}
+
+function mergeTripArrays(primaryTrips = [], secondaryTrips = [], { allowSecondary = true } = {}) {
+  const byKey = new Map();
+  const primaryPairs = new Set();
+
+  for (const t of Array.isArray(primaryTrips) ? primaryTrips : []) {
+    const tk = String(t?.tripKey || '').trim();
+    if (!tk) continue;
+    byKey.set(tk, { ...t });
+    const c = String(t.coche || '').trim();
+    const dk = getDriverMergeKey(t);
+    if (c && dk) primaryPairs.add(`${c}|${dk}`);
+    if (dk) primaryPairs.add(`*|${dk}`);
+  }
+
+  for (const t of Array.isArray(secondaryTrips) ? secondaryTrips : []) {
+    const tk = String(t?.tripKey || '').trim();
+    if (!tk) continue;
+    const prev = byKey.get(tk);
+    if (prev) {
+      const tTs = Number(t.updatedAt) || 0;
+      const pTs = Number(prev.updatedAt) || 0;
+      const fresher = tTs > pTs ? t : prev;
+      const older = tTs > pTs ? prev : t;
+      byKey.set(tk, {
+        ...older,
+        ...fresher,
+        choferNombre: fresher.choferNombre || older.choferNombre || '',
+        choferLegajo: fresher.choferLegajo || older.choferLegajo || '',
+        turnoHora: fresher.turnoHora || older.turnoHora || '',
+        ultimaGps: fresher.ultimaGps || older.ultimaGps || '',
+        desvioRaw: fresher.desvioRaw || older.desvioRaw || '',
+        stopId: fresher.stopId || older.stopId || '',
+        lat: fresher.lat ?? older.lat ?? null,
+        lng: fresher.lng ?? older.lng ?? null,
+        esAdaptado: Boolean(fresher.esAdaptado || older.esAdaptado),
+        updatedAt: Math.max(pTs, tTs)
+      });
+      continue;
+    }
+    if (!allowSecondary) {
+      const c = String(t.coche || '').trim();
+      const dk = getDriverMergeKey(t);
+      if ((c && dk && primaryPairs.has(`${c}|${dk}`)) || (dk && primaryPairs.has(`*|${dk}`))) {
+        continue;
+      }
+    }
+    byKey.set(tk, { ...t });
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+export function mergeFlotaLineData(
+  primary,
+  secondary,
+  targetDayKey = '',
+  { allowTripsFromSecondary = true, primaryIsDegraded = false, nowMs = Date.now() } = {}
+) {
+  if (!primary && !secondary) return null;
+  if (!primary) return secondary;
+  if (!secondary) return primary;
+
+  const todayKey = primary.dayKey || secondary.dayKey || getArgentinaDayKeyLocal(nowMs);
+  const cleanTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(targetDayKey || '').trim())
+    ? String(targetDayKey).trim()
+    : '';
+  const selectedDayKey = cleanTarget || primary.selectedDayKey || secondary.selectedDayKey || todayKey;
+  const isHistoricalDay = selectedDayKey !== todayKey;
+  const activeCutoff = nowMs - 38 * 60 * 1000;
+
+  // 1. Merge coches (non-destructively; preserve earlier same-day driver in synthesized dayObs if car changed shift)
+  const cochesMap = new Map();
+  const synthesizedDayObs = [];
+
+  for (const c of Array.isArray(secondary.coches) ? secondary.coches : []) {
+    const id = String(c?.coche || '').trim();
+    if (!id) continue;
+    const lastSeenAt = Number(c.lastSeenAt) || 0;
+    const lastDayKey = c.lastDayKey || (c.vistoHoy ? secondary.dayKey || '' : '');
+    const vistoHoy = lastDayKey === todayKey;
+    const enLineaAhora = Boolean(vistoHoy && lastSeenAt >= activeCutoff && c.enLineaAhora !== false);
+    cochesMap.set(id, {
+      ...c,
+      coche: id,
+      lastDayKey,
+      vistoHoy,
+      enLineaAhora,
+      _fromPrimary: false
+    });
+  }
+
+  for (const c of Array.isArray(primary.coches) ? primary.coches : []) {
+    const id = String(c?.coche || '').trim();
+    if (!id) continue;
+    const prev = cochesMap.get(id);
+    const pTs = Number(c.lastSeenAt) || 0;
+    const pDay = c.lastDayKey || (c.vistoHoy ? todayKey : '');
+    const pVistoHoy = pDay === todayKey;
+    const pActive = Boolean(pVistoHoy && (c.enLineaAhora === true || (c.enLineaAhora !== false && pTs >= activeCutoff)));
+
+    if (!prev) {
+      cochesMap.set(id, {
+        ...c,
+        coche: id,
+        lastDayKey: pDay,
+        vistoHoy: pVistoHoy,
+        enLineaAhora: pActive,
+        _fromPrimary: true
+      });
+      continue;
+    }
+
+    const prevTs = Number(prev.lastSeenAt) || 0;
+    // If both records are from today with DIFFERENT drivers (e.g., T1 morning Dabrio vs T2 afternoon driver on same car),
+    // preserve the earlier driver in synthesized dayObs so T1 is never lost even if secondary had no dayObs!
+    const prevDrvKey = getDriverMergeKey(prev);
+    const pDrvKey = getDriverMergeKey(c);
+    if (
+      !isHistoricalDay &&
+      prev.lastDayKey === todayKey &&
+      pDay === todayKey &&
+      prevDrvKey &&
+      pDrvKey &&
+      prevDrvKey !== pDrvKey
+    ) {
+      const earlier = pTs >= prevTs ? prev : c;
+      const earlierDk = pTs >= prevTs ? prevDrvKey : pDrvKey;
+      synthesizedDayObs.push({
+        dayKey: todayKey,
+        coche: id,
+        driverKey: earlierDk,
+        choferNombre: earlier.lastChoferNombre || '',
+        choferLegajo: earlier.lastChoferLegajo || '',
+        esAdaptado: Boolean(earlier.esAdaptado),
+        lastBandera: earlier.lastBandera || '',
+        lastGps: earlier.lastGps || '',
+        lastStopId: earlier.lastStopId || '',
+        lastLat: earlier.lastLat ?? null,
+        lastLng: earlier.lastLng ?? null,
+        lastDesvioSec: Number(earlier.lastDesvioSec) || 0,
+        lastDesvioRaw: earlier.lastDesvioRaw || '',
+        lastTripKey: earlier.lastTripKey || '',
+        lastServiceNum: Number(earlier.lastServiceNum) || 0,
+        lastTurnoIdx: Number(earlier.lastTurnoIdx) || 0,
+        firstSeenAt: Number(earlier.firstSeenAt) || Number(earlier.lastSeenAt) || 0,
+        lastSeenAt: Number(earlier.lastSeenAt) || 0,
+        seenCount: Number(earlier.seenCount) || 1
+      });
+    }
+
+    const primaryIsNewer = pTs >= prevTs || (!prevTs && pVistoHoy);
+    const fresher = primaryIsNewer ? c : prev;
+    const older = primaryIsNewer ? prev : c;
+    const effLastDayKey = fresher.lastDayKey || older.lastDayKey || (pVistoHoy || prev.vistoHoy ? todayKey : '');
+    const effLastSeenAt = Math.max(pTs, prevTs);
+    const effFirstSeenAt =
+      Number(c.firstSeenAt) > 0 && Number(prev.firstSeenAt) > 0
+        ? Math.min(Number(c.firstSeenAt), Number(prev.firstSeenAt))
+        : Number(c.firstSeenAt) || Number(prev.firstSeenAt) || effLastSeenAt;
+    const effVistoHoy = Boolean(pVistoHoy || prev.vistoHoy || effLastDayKey === todayKey);
+    const effActive = Boolean(effVistoHoy && (pActive || (prev.enLineaAhora && prevTs >= activeCutoff)));
+
+    cochesMap.set(id, {
+      ...older,
+      ...fresher,
+      coche: id,
+      esAdaptado: Boolean(c.esAdaptado || prev.esAdaptado),
+      vistoHoy: effVistoHoy,
+      enLineaAhora: effActive,
+      lastChoferNombre: fresher.lastChoferNombre || older.lastChoferNombre || '',
+      lastChoferLegajo: fresher.lastChoferLegajo || older.lastChoferLegajo || '',
+      lastBandera: fresher.lastBandera || older.lastBandera || '',
+      lastGps: fresher.lastGps || older.lastGps || '',
+      lastStopId: fresher.lastStopId || older.lastStopId || '',
+      lastLat: fresher.lastLat ?? older.lastLat ?? null,
+      lastLng: fresher.lastLng ?? older.lastLng ?? null,
+      lastDesvioRaw: fresher.lastDesvioRaw || older.lastDesvioRaw || '',
+      lastDesvioSec: fresher.lastDesvioRaw ? Number(fresher.lastDesvioSec) || 0 : Number(older.lastDesvioSec) || 0,
+      lastTripKey: fresher.lastTripKey || older.lastTripKey || '',
+      lastServiceNum: Number(fresher.lastServiceNum) || Number(older.lastServiceNum) || 0,
+      lastTurnoIdx: Number(fresher.lastServiceNum)
+        ? Number(fresher.lastTurnoIdx) || 0
+        : Number(older.lastTurnoIdx) || 0,
+      dirBandera: fresher.dirBandera || older.dirBandera || '',
+      firstSeenAt: effFirstSeenAt,
+      lastSeenAt: effLastSeenAt,
+      lastDayKey: effLastDayKey,
+      seenCount: Math.max(Number(c.seenCount) || 1, Number(prev.seenCount) || 1),
+      _fromPrimary: true
+    });
+  }
+
+  const coches = Array.from(cochesMap.values())
+    .map(({ _fromPrimary, ...rest }) => rest)
+    .sort((a, b) => {
+      if (a.enLineaAhora !== b.enLineaAhora) return a.enLineaAhora ? -1 : 1;
+      if (a.vistoHoy !== b.vistoHoy) return a.vistoHoy ? -1 : 1;
+      if ((b.lastSeenAt || 0) !== (a.lastSeenAt || 0)) return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+      return String(a.coche || '').localeCompare(String(b.coche || ''), 'es', { numeric: true });
+    });
+
+  // 2. Merge choferes (preserve morning drivers like Dabrio even when absent from afternoon fallback!)
+  const choferesMap = new Map();
+  const nameToDrvKey = new Map();
+
+  const resolveDrvSlotKey = (d) => {
+    const dk = getDriverMergeKey(d);
+    const normName = normalizeOfflineSearchText(d?.choferNombre || '');
+    if (dk && choferesMap.has(dk)) return dk;
+    if (normName && nameToDrvKey.has(normName)) return nameToDrvKey.get(normName);
+    return dk || (normName ? `name:${normName}` : '');
+  };
+
+  for (const d of Array.isArray(secondary.choferes) ? secondary.choferes : []) {
+    const slotKey = resolveDrvSlotKey(d);
+    if (!slotKey) continue;
+    const lastSeenAt = Number(d.lastSeenAt) || 0;
+    const lastDayKey = d.lastDayKey || (d.vistoHoy ? secondary.dayKey || '' : '');
+    const vistoHoy = lastDayKey === todayKey;
+    const enLineaAhora = Boolean(vistoHoy && lastSeenAt >= activeCutoff && d.enLineaAhora !== false);
+    const normName = normalizeOfflineSearchText(d.choferNombre || '');
+    choferesMap.set(slotKey, {
+      ...d,
+      driverKey: d.driverKey || slotKey,
+      lastDayKey,
+      vistoHoy,
+      enLineaAhora
+    });
+    if (normName) nameToDrvKey.set(normName, slotKey);
+  }
+
+  for (const d of Array.isArray(primary.choferes) ? primary.choferes : []) {
+    const slotKey = resolveDrvSlotKey(d);
+    if (!slotKey) continue;
+    const prev = choferesMap.get(slotKey);
+    const pTs = Number(d.lastSeenAt) || 0;
+    const pDay = d.lastDayKey || (d.vistoHoy ? todayKey : '');
+    const pVistoHoy = pDay === todayKey;
+    const pActive = Boolean(pVistoHoy && (d.enLineaAhora === true || (d.enLineaAhora !== false && pTs >= activeCutoff)));
+    const normName = normalizeOfflineSearchText(d.choferNombre || '');
+
+    if (!prev) {
+      choferesMap.set(slotKey, {
+        ...d,
+        driverKey: d.driverKey || slotKey,
+        lastDayKey: pDay,
+        vistoHoy: pVistoHoy,
+        enLineaAhora: pActive
+      });
+      if (normName) nameToDrvKey.set(normName, slotKey);
+      continue;
+    }
+
+    const prevTs = Number(prev.lastSeenAt) || 0;
+    const primaryIsNewer = pTs >= prevTs || (!prevTs && pVistoHoy);
+    const fresher = primaryIsNewer ? d : prev;
+    const older = primaryIsNewer ? prev : d;
+    const effLastDayKey = fresher.lastDayKey || older.lastDayKey || (pVistoHoy || prev.vistoHoy ? todayKey : '');
+    const effLastSeenAt = Math.max(pTs, prevTs);
+    const effFirstSeenAt =
+      Number(d.firstSeenAt) > 0 && Number(prev.firstSeenAt) > 0
+        ? Math.min(Number(d.firstSeenAt), Number(prev.firstSeenAt))
+        : Number(d.firstSeenAt) || Number(prev.firstSeenAt) || effLastSeenAt;
+    const effVistoHoy = Boolean(pVistoHoy || prev.vistoHoy || effLastDayKey === todayKey);
+    const effActive = Boolean(effVistoHoy && (pActive || (prev.enLineaAhora && prevTs >= activeCutoff)));
+
+    choferesMap.set(slotKey, {
+      ...older,
+      ...fresher,
+      driverKey: fresher.driverKey || older.driverKey || slotKey,
+      choferNombre: fresher.choferNombre || older.choferNombre || '',
+      choferLegajo: fresher.choferLegajo || older.choferLegajo || '',
+      lastCoche: fresher.lastCoche || older.lastCoche || '',
+      lastEsAdaptado: Boolean(d.lastEsAdaptado || prev.lastEsAdaptado),
+      vistoHoy: effVistoHoy,
+      enLineaAhora: effActive,
+      lastBandera: fresher.lastBandera || older.lastBandera || '',
+      lastGps: fresher.lastGps || older.lastGps || '',
+      lastStopId: fresher.lastStopId || older.lastStopId || '',
+      lastLat: fresher.lastLat ?? older.lastLat ?? null,
+      lastLng: fresher.lastLng ?? older.lastLng ?? null,
+      lastDesvioRaw: fresher.lastDesvioRaw || older.lastDesvioRaw || '',
+      lastDesvioSec: fresher.lastDesvioRaw ? Number(fresher.lastDesvioSec) || 0 : Number(older.lastDesvioSec) || 0,
+      lastTripKey: fresher.lastTripKey || older.lastTripKey || '',
+      lastServiceNum: Number(fresher.lastServiceNum) || Number(older.lastServiceNum) || 0,
+      lastTurnoIdx: Number(fresher.lastServiceNum)
+        ? Number(fresher.lastTurnoIdx) || 0
+        : Number(older.lastTurnoIdx) || 0,
+      firstSeenAt: effFirstSeenAt,
+      lastSeenAt: effLastSeenAt,
+      lastDayKey: effLastDayKey,
+      seenCount: Math.max(Number(d.seenCount) || 1, Number(prev.seenCount) || 1)
+    });
+    if (normName) nameToDrvKey.set(normName, slotKey);
+  }
+
+  const choferes = Array.from(choferesMap.values()).sort((a, b) => {
+    if (a.enLineaAhora !== b.enLineaAhora) return a.enLineaAhora ? -1 : 1;
+    if (a.vistoHoy !== b.vistoHoy) return a.vistoHoy ? -1 : 1;
+    if ((b.lastSeenAt || 0) !== (a.lastSeenAt || 0)) return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+    return String(a.choferNombre || '').localeCompare(String(b.choferNombre || ''), 'es');
+  });
+
+  // 3. Merge dayObs strictly for selectedDayKey (never leak yesterday's observations into today!)
+  const secObsMatchesDay = !secondary.selectedDayKey || secondary.selectedDayKey === selectedDayKey;
+  const dayObsMap = new Map();
+  const upsertDayObs = (o) => {
+    if (!o || typeof o !== 'object') return;
+    const oDay = o.dayKey || selectedDayKey;
+    if (oDay !== selectedDayKey) return;
+    const coche = String(o.coche || '').trim();
+    if (!coche) return;
+    const dk = getDriverMergeKey(o) || String(o.driverKey || '').trim() || '_car';
+    const k = `${oDay}:${coche}:${dk}`;
+    const prev = dayObsMap.get(k);
+    if (!prev) {
+      dayObsMap.set(k, { ...o, dayKey: oDay, coche, driverKey: o.driverKey || dk });
+      return;
+    }
+    const oTs = Number(o.lastSeenAt) || 0;
+    const pTs = Number(prev.lastSeenAt) || 0;
+    const fresher = oTs >= pTs ? o : prev;
+    const older = oTs >= pTs ? prev : o;
+    const firstSeenAt =
+      Number(o.firstSeenAt) > 0 && Number(prev.firstSeenAt) > 0
+        ? Math.min(Number(o.firstSeenAt), Number(prev.firstSeenAt))
+        : Number(o.firstSeenAt) || Number(prev.firstSeenAt) || Math.max(oTs, pTs);
+    dayObsMap.set(k, {
+      ...older,
+      ...fresher,
+      dayKey: oDay,
+      coche,
+      driverKey: fresher.driverKey || older.driverKey || dk,
+      choferNombre: fresher.choferNombre || older.choferNombre || '',
+      choferLegajo: fresher.choferLegajo || older.choferLegajo || '',
+      esAdaptado: Boolean(o.esAdaptado || prev.esAdaptado),
+      lastBandera: fresher.lastBandera || older.lastBandera || '',
+      lastGps: fresher.lastGps || older.lastGps || '',
+      lastStopId: fresher.lastStopId || older.lastStopId || '',
+      lastLat: fresher.lastLat ?? older.lastLat ?? null,
+      lastLng: fresher.lastLng ?? older.lastLng ?? null,
+      lastDesvioRaw: fresher.lastDesvioRaw || older.lastDesvioRaw || '',
+      lastDesvioSec: fresher.lastDesvioRaw ? Number(fresher.lastDesvioSec) || 0 : Number(older.lastDesvioSec) || 0,
+      lastTripKey: fresher.lastTripKey || older.lastTripKey || '',
+      lastServiceNum: Number(fresher.lastServiceNum) || Number(older.lastServiceNum) || 0,
+      lastTurnoIdx: Number(fresher.lastServiceNum)
+        ? Number(fresher.lastTurnoIdx) || 0
+        : Number(older.lastTurnoIdx) || 0,
+      firstSeenAt,
+      lastSeenAt: Math.max(oTs, pTs),
+      seenCount: Math.max(Number(o.seenCount) || 1, Number(prev.seenCount) || 1)
+    });
+  };
+
+  if (secObsMatchesDay) {
+    for (const o of Array.isArray(secondary.dayObs) ? secondary.dayObs : []) upsertDayObs(o);
+  }
+  for (const o of synthesizedDayObs) upsertDayObs(o);
+  for (const o of Array.isArray(primary.dayObs) ? primary.dayObs : []) upsertDayObs(o);
+  const dayObs = Array.from(dayObsMap.values()).sort((a, b) => (Number(b.lastSeenAt) || 0) - (Number(a.lastSeenAt) || 0));
+
+  // 4. Merge todayTrips and dayTrips with strict day-key guard
+  const secSameToday = !secondary.dayKey || secondary.dayKey === todayKey;
+  const todayTrips = mergeTripArrays(
+    Array.isArray(primary.todayTrips) ? primary.todayTrips : [],
+    secSameToday && Array.isArray(secondary.todayTrips) ? secondary.todayTrips : [],
+    { allowSecondary: allowTripsFromSecondary }
+  );
+  const secDayTripsMatch =
+    selectedDayKey === todayKey
+      ? secSameToday
+      : (!secondary.selectedDayKey || secondary.selectedDayKey === selectedDayKey);
+  const dayTrips =
+    selectedDayKey === todayKey
+      ? todayTrips
+      : mergeTripArrays(
+          Array.isArray(primary.dayTrips) ? primary.dayTrips : [],
+          secDayTripsMatch && Array.isArray(secondary.dayTrips) ? secondary.dayTrips : [],
+          { allowSecondary: allowTripsFromSecondary }
+        );
+
+  // 5. Merge daysWithData, capacity, and meta
+  const daysSet = new Set([todayKey]);
+  for (const d of Array.isArray(secondary.daysWithData) ? secondary.daysWithData : []) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) daysSet.add(d);
+  }
+  for (const d of Array.isArray(primary.daysWithData) ? primary.daysWithData : []) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) daysSet.add(d);
+  }
+  const daysWithData = Array.from(daysSet).sort().reverse();
+
+  const pCap = primary.capacity || null;
+  const sCap = secondary.capacity || null;
+  const cochesHoyCount = coches.filter((c) => c.vistoHoy).length;
+  const activeNowCount = coches.filter((c) => c.enLineaAhora).length;
+  const capacity =
+    pCap || sCap
+      ? {
+          ...(sCap || {}),
+          ...(pCap || {}),
+          activeNow: primaryIsDegraded
+            ? Math.max(activeNowCount, Number(pCap?.activeNow) || 0)
+            : Number(pCap?.activeNow) || activeNowCount,
+          peakSimultaneousToday: Math.max(
+            Number(pCap?.peakSimultaneousToday) || 0,
+            secSameToday ? Number(sCap?.peakSimultaneousToday) || 0 : 0,
+            activeNowCount
+          ),
+          cochesHoy: Math.max(Number(pCap?.cochesHoy) || 0, cochesHoyCount)
+        }
+      : null;
+
+  const pMeta = primary.meta || {};
+  const sMeta = secondary.meta || {};
+  const meta = {
+    ...sMeta,
+    ...pMeta,
+    lastLiveAt: Math.max(Number(pMeta.lastLiveAt) || 0, Number(sMeta.lastLiveAt) || 0),
+    lastCronAt: Math.max(Number(pMeta.lastCronAt) || 0, Number(sMeta.lastCronAt) || 0)
+  };
+
+  return {
+    ...secondary,
+    ...primary,
+    codigoLinea: Number(primary.codigoLinea || secondary.codigoLinea || 0),
+    descripcionLinea: primary.descripcionLinea || secondary.descripcionLinea || '',
+    dayKey: todayKey,
+    selectedDayKey,
+    isHistoricalDay,
+    retentionDays: Number(primary.retentionDays || secondary.retentionDays) || 3,
+    daysWithData,
+    meta,
+    capacity,
+    learnedTransitions: Array.isArray(primary.learnedTransitions)
+      ? primary.learnedTransitions
+      : Array.isArray(secondary.learnedTransitions)
+        ? secondary.learnedTransitions
+        : [],
+    todayTrips,
+    dayTrips,
+    dayObs,
+    coches,
+    choferes
+  };
+}
+
+export function mergeOfflineBundleData(
+  primaryBundle,
+  secondaryBundle,
+  { allowTripsFromSecondary = true, nowMs = Date.now() } = {}
+) {
+  if (!primaryBundle && !secondaryBundle) return null;
+  if (!primaryBundle) return secondaryBundle;
+  if (!secondaryBundle) return primaryBundle;
+
+  const todayKey = primaryBundle.dayKey || secondaryBundle.dayKey || getArgentinaDayKeyLocal(nowMs);
+  const pLines = primaryBundle.lines && typeof primaryBundle.lines === 'object' ? primaryBundle.lines : {};
+  const sLines = secondaryBundle.lines && typeof secondaryBundle.lines === 'object' ? secondaryBundle.lines : {};
+  const allCodes = new Set([...Object.keys(sLines), ...Object.keys(pLines)]);
+  const mergedLines = {};
+
+  for (const codKey of allCodes) {
+    const pLine = pLines[codKey] || null;
+    const sLine = sLines[codKey] || null;
+    if (!pLine) {
+      mergedLines[codKey] = sLine;
+      continue;
+    }
+    if (!sLine) {
+      mergedLines[codKey] = pLine;
+      continue;
+    }
+
+    const pTodayView = {
+      codigoLinea: Number(pLine.codigoLinea || codKey),
+      descripcionLinea: pLine.descripcionLinea || sLine.descripcionLinea || '',
+      dayKey: todayKey,
+      selectedDayKey: todayKey,
+      daysWithData: pLine.daysWithData || [todayKey],
+      capacity: pLine.capacity || null,
+      coches: Array.isArray(pLine.coches) ? pLine.coches : [],
+      choferes: Array.isArray(pLine.choferes) ? pLine.choferes : [],
+      todayTrips: Array.isArray(pLine.dayTripsByDay?.[todayKey]) ? pLine.dayTripsByDay[todayKey] : [],
+      dayTrips: Array.isArray(pLine.dayTripsByDay?.[todayKey]) ? pLine.dayTripsByDay[todayKey] : [],
+      dayObs: Array.isArray(pLine.dayObsByDay?.[todayKey]) ? pLine.dayObsByDay[todayKey] : []
+    };
+    const sTodayView = {
+      codigoLinea: Number(sLine.codigoLinea || codKey),
+      descripcionLinea: sLine.descripcionLinea || pLine.descripcionLinea || '',
+      dayKey: secondaryBundle.dayKey || todayKey,
+      selectedDayKey: secondaryBundle.dayKey || todayKey,
+      daysWithData: sLine.daysWithData || [todayKey],
+      capacity: sLine.capacity || null,
+      coches: Array.isArray(sLine.coches) ? sLine.coches : [],
+      choferes: Array.isArray(sLine.choferes) ? sLine.choferes : [],
+      todayTrips: Array.isArray(sLine.dayTripsByDay?.[todayKey]) ? sLine.dayTripsByDay[todayKey] : [],
+      dayTrips: Array.isArray(sLine.dayTripsByDay?.[todayKey]) ? sLine.dayTripsByDay[todayKey] : [],
+      dayObs: Array.isArray(sLine.dayObsByDay?.[todayKey]) ? sLine.dayObsByDay[todayKey] : []
+    };
+
+    const mergedToday = mergeFlotaLineData(pTodayView, sTodayView, todayKey, {
+      allowTripsFromSecondary,
+      primaryIsDegraded: allowTripsFromSecondary,
+      nowMs
+    });
+
+    const dayTripsByDay = { ...(sLine.dayTripsByDay || {}), ...(pLine.dayTripsByDay || {}) };
+    dayTripsByDay[todayKey] = mergedToday.todayTrips;
+    const dayObsByDay = { ...(sLine.dayObsByDay || {}), ...(pLine.dayObsByDay || {}) };
+    dayObsByDay[todayKey] = mergedToday.dayObs;
+
+    mergedLines[codKey] = {
+      ...sLine,
+      ...pLine,
+      codigoLinea: Number(pLine.codigoLinea || sLine.codigoLinea || codKey),
+      descripcionLinea: mergedToday.descripcionLinea,
+      capacity: mergedToday.capacity,
+      daysWithData: mergedToday.daysWithData,
+      coches: mergedToday.coches,
+      choferes: mergedToday.choferes,
+      dayTripsByDay,
+      dayObsByDay
+    };
+  }
+
+  return {
+    ...secondaryBundle,
+    ...primaryBundle,
+    dayKey: todayKey,
+    lines: mergedLines,
+    activeUnits:
+      Array.isArray(primaryBundle.activeUnits) && primaryBundle.activeUnits.length > 0
+        ? primaryBundle.activeUnits
+        : Array.isArray(secondaryBundle.activeUnits)
+          ? secondaryBundle.activeUnits
+          : [],
+    liveHorarios: primaryBundle.liveHorarios || secondaryBundle.liveHorarios || null
+  };
+}
+
+function syncMergedLineIntoBundleMem(codLinea, mergedLineData, targetDayKey = '') {
+  if (!codLinea || !mergedLineData || !hasOfflineBundleContent(lastBundleMemSnap?.data)) return;
+  const b = lastBundleMemSnap.data;
+  if (!b.lines || typeof b.lines !== 'object') b.lines = {};
+  const key = String(codLinea);
+  const existing = b.lines[key] || {
+    codigoLinea: Number(codLinea),
+    descripcionLinea: mergedLineData.descripcionLinea || `L${codLinea}`,
+    capacity: null,
+    daysWithData: [],
+    coches: [],
+    choferes: [],
+    dayTripsByDay: {},
+    dayObsByDay: {}
+  };
+  const bundleToday = b.dayKey || mergedLineData.dayKey || getArgentinaDayKeyLocal();
+  const selDay = targetDayKey || mergedLineData.selectedDayKey || bundleToday;
+
+  const dayTripsByDay = { ...(existing.dayTripsByDay || {}) };
+  const dayObsByDay = { ...(existing.dayObsByDay || {}) };
+  if (selDay === bundleToday) {
+    dayTripsByDay[bundleToday] = Array.isArray(mergedLineData.todayTrips) ? mergedLineData.todayTrips : [];
+    dayObsByDay[bundleToday] = Array.isArray(mergedLineData.dayObs) ? mergedLineData.dayObs : [];
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(selDay)) {
+    dayTripsByDay[selDay] = Array.isArray(mergedLineData.dayTrips) ? mergedLineData.dayTrips : [];
+    dayObsByDay[selDay] = Array.isArray(mergedLineData.dayObs) ? mergedLineData.dayObs : [];
+  }
+
+  b.lines[key] = {
+    ...existing,
+    codigoLinea: Number(codLinea),
+    descripcionLinea: mergedLineData.descripcionLinea || existing.descripcionLinea,
+    capacity: mergedLineData.capacity || existing.capacity,
+    daysWithData: Array.isArray(mergedLineData.daysWithData) ? mergedLineData.daysWithData : existing.daysWithData,
+    coches: Array.isArray(mergedLineData.coches) ? mergedLineData.coches : existing.coches,
+    choferes: Array.isArray(mergedLineData.choferes) ? mergedLineData.choferes : existing.choferes,
+    dayTripsByDay,
+    dayObsByDay
+  };
+}
+
+function buildLinePayloadFromBundle(b, bunTs, codLinea, cleanDay, cat) {
+  if (!b || typeof b !== 'object') return null;
+  const bundleToday = b.dayKey || getArgentinaDayKeyLocal(bunTs);
+  const selectedDayKey = /^\d{4}-\d{2}-\d{2}$/.test(cleanDay) ? cleanDay : bundleToday;
+  const lineObj = b.lines?.[String(codLinea)] || null;
+  if (!lineObj) return null;
+  const catLine = cat?.lineByCode?.get(Number(codLinea)) || null;
+  const descripcionLinea = normalizePublicLineName(
+    codLinea,
+    lineObj?.descripcionLinea || catLine?.descripcion || `L${codLinea}`
+  );
+  const todayTrips = Array.isArray(lineObj?.dayTripsByDay?.[bundleToday])
+    ? lineObj.dayTripsByDay[bundleToday]
+    : [];
+  const dayTrips =
+    selectedDayKey === bundleToday
+      ? todayTrips
+      : Array.isArray(lineObj?.dayTripsByDay?.[selectedDayKey])
+        ? lineObj.dayTripsByDay[selectedDayKey]
+        : [];
+  const dayObs = Array.isArray(lineObj?.dayObsByDay?.[selectedDayKey])
+    ? lineObj.dayObsByDay[selectedDayKey]
+    : [];
+
+  return {
+    codigoLinea: Number(codLinea),
+    descripcionLinea,
+    dayKey: bundleToday,
+    selectedDayKey,
+    isHistoricalDay: selectedDayKey !== bundleToday,
+    retentionDays: b.retentionDays || 3,
+    daysWithData: Array.isArray(lineObj?.daysWithData) ? lineObj.daysWithData : [bundleToday],
+    meta: b.meta || {},
+    capacity: lineObj?.capacity || null,
+    learnedTransitions: [],
+    todayTrips,
+    dayTrips,
+    dayObs,
+    coches: Array.isArray(lineObj?.coches) ? lineObj.coches : [],
+    choferes: Array.isArray(lineObj?.choferes) ? lineObj.choferes : []
+  };
+}
+
 async function readOfflineFlotaLinea(codLinea, dayKey = '') {
   if (!codLinea) return null;
   const cleanDay = String(dayKey || '').trim();
-  const [lineSnap, bundleSnap, cat] = await Promise.all([
+  const [lineSnap, idbBundleSnap, cat] = await Promise.all([
     readIdbValue(`flota_line:${codLinea}:${cleanDay || 'today'}`),
-    readIdbValue('offline_bundle'),
+    hasOfflineBundleContent(lastBundleMemSnap?.data) ? Promise.resolve(lastBundleMemSnap) : readIdbValue('offline_bundle'),
     loadCatalogo().catch(() => null)
   ]);
 
   const lineTs = Number(lineSnap?.savedAt) || 0;
-  const bunTs = Number(bundleSnap?.savedAt) || 0;
+  const bunTs = Number(idbBundleSnap?.savedAt) || 0;
+  const bundleLineData = idbBundleSnap?.data
+    ? buildLinePayloadFromBundle(idbBundleSnap.data, bunTs, codLinea, cleanDay, cat)
+    : null;
+  const lineData = lineSnap?.data || null;
 
-  if (lineSnap?.data && lineTs >= bunTs) {
+  // ALWAYS merge flota_line + offline_bundle when both exist so a previously degraded/poisoned
+  // flota_line snapshot immediately self-heals from the intact offline_bundle (and vice versa)!
+  if (lineData && bundleLineData) {
+    const primary = lineTs >= bunTs ? lineData : bundleLineData;
+    const secondary = lineTs >= bunTs ? bundleLineData : lineData;
+    const targetDayKey =
+      (/^\d{4}-\d{2}-\d{2}$/.test(cleanDay) ? cleanDay : '') ||
+      primary.selectedDayKey ||
+      primary.dayKey ||
+      bundleLineData.selectedDayKey ||
+      bundleLineData.dayKey;
+    const merged = mergeFlotaLineData(primary, secondary, targetDayKey, {
+      allowTripsFromSecondary: true,
+      primaryIsDegraded: false
+    });
     return sanitizeApiPayload({
-      data: lineSnap.data,
+      data: merged,
       source: 'offline-cache',
       isOfflineCache: true,
-      savedAt: lineTs
+      savedAt: Math.max(lineTs, bunTs) || Date.now()
     });
   }
 
-  if (bundleSnap?.data) {
-    const b = bundleSnap.data;
-    const bundleToday = b.dayKey || getArgentinaDayKeyLocal(bunTs);
-    const selectedDayKey = /^\d{4}-\d{2}-\d{2}$/.test(cleanDay) ? cleanDay : bundleToday;
-    const lineObj = b.lines?.[String(codLinea)] || null;
-    const catLine = cat?.lineByCode?.get(Number(codLinea)) || null;
-    const descripcionLinea = normalizePublicLineName(
-      codLinea,
-      lineObj?.descripcionLinea || catLine?.descripcion || `L${codLinea}`
-    );
-    const todayTrips = Array.isArray(lineObj?.dayTripsByDay?.[bundleToday])
-      ? lineObj.dayTripsByDay[bundleToday]
-      : [];
-    const dayTrips =
-      selectedDayKey === bundleToday
-        ? todayTrips
-        : Array.isArray(lineObj?.dayTripsByDay?.[selectedDayKey])
-          ? lineObj.dayTripsByDay[selectedDayKey]
-          : [];
-    const dayObs = Array.isArray(lineObj?.dayObsByDay?.[selectedDayKey])
-      ? lineObj.dayObsByDay[selectedDayKey]
-      : [];
-
+  if (bundleLineData) {
     return sanitizeApiPayload({
-      data: {
-        codigoLinea: Number(codLinea),
-        descripcionLinea,
-        dayKey: bundleToday,
-        selectedDayKey,
-        isHistoricalDay: selectedDayKey !== bundleToday,
-        retentionDays: b.retentionDays || 3,
-        daysWithData: Array.isArray(lineObj?.daysWithData) ? lineObj.daysWithData : [bundleToday],
-        meta: b.meta || {},
-        capacity: lineObj?.capacity || null,
-        learnedTransitions: [],
-        todayTrips,
-        dayTrips,
-        dayObs,
-        coches: Array.isArray(lineObj?.coches) ? lineObj.coches : [],
-        choferes: Array.isArray(lineObj?.choferes) ? lineObj.choferes : []
-      },
+      data: bundleLineData,
       source: 'offline-cache',
       isOfflineCache: true,
       savedAt: bunTs || Date.now()
     });
   }
 
-  if (lineSnap?.data) {
+  if (lineData) {
     return sanitizeApiPayload({
-      data: lineSnap.data,
+      data: lineData,
       source: 'offline-cache',
       isOfflineCache: true,
       savedAt: lineTs || Date.now()
+    });
+  }
+
+  // Fallback empty structure from bundle if line was never observed yet
+  if (idbBundleSnap?.data) {
+    const b = idbBundleSnap.data;
+    const bundleToday = b.dayKey || getArgentinaDayKeyLocal(bunTs);
+    const selectedDayKey = /^\d{4}-\d{2}-\d{2}$/.test(cleanDay) ? cleanDay : bundleToday;
+    const catLine = cat?.lineByCode?.get(Number(codLinea)) || null;
+    return sanitizeApiPayload({
+      data: {
+        codigoLinea: Number(codLinea),
+        descripcionLinea: normalizePublicLineName(codLinea, catLine?.descripcion || `L${codLinea}`),
+        dayKey: bundleToday,
+        selectedDayKey,
+        isHistoricalDay: selectedDayKey !== bundleToday,
+        retentionDays: b.retentionDays || 3,
+        daysWithData: [bundleToday],
+        meta: b.meta || {},
+        capacity: null,
+        learnedTransitions: [],
+        todayTrips: [],
+        dayTrips: [],
+        dayObs: [],
+        coches: [],
+        choferes: []
+      },
+      source: 'offline-cache',
+      isOfflineCache: true,
+      savedAt: bunTs || Date.now()
     });
   }
   return null;

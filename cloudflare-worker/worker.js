@@ -4195,10 +4195,19 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
   const effectiveDayKey = explicitDayKey && obsMs === nowMs ? explicitDayKey : obsDayKey;
   if (obsMs < nowMs - ROSTER_RETENTION_MS) return;
 
-  const descLinea = String(u.descripcionLinea || LINE_NAMES_BY_CODE[cod] || '').trim();
+  const descLinea = resolvePublicLineName(cod, u.descripcionLinea);
   const bandera = String(u.bandera || u.descripcionBandera || '').trim();
   const stopId = String(u.stopId || '').trim().toUpperCase();
   const esAdaptado = Boolean(u.esAdaptado);
+  const rawLat = Number(u.lat ?? u.latitud);
+  const rawLng = Number(u.lng ?? u.longitud);
+  const lat = Number.isFinite(rawLat) && rawLat !== 0 ? rawLat : null;
+  const lng = Number.isFinite(rawLng) && rawLng !== 0 ? rawLng : null;
+  const desvioSec = Number.isFinite(Number(u.desvioSec)) ? Math.round(Number(u.desvioSec)) : 0;
+  const desvioRaw = String(u.desvioRaw || u.desvioHorario || '').trim();
+  const tripKey = String(u.tripKey || '').trim();
+  const serviceNum = Number(u.serviceNumber) > 0 ? Math.round(Number(u.serviceNumber)) : 0;
+  const turnoIdx = Number(u.turnoIndex) > 0 ? Math.round(Number(u.turnoIndex)) : 0;
   const driver = normalizeDriverRecord(
     u.choferNombre || '',
     u.choferLegajo || '',
@@ -4218,6 +4227,13 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
     lastBandera: (isNewerCar && bandera) || prevCar?.lastBandera || '',
     lastGps: (isNewerCar && ultimaGps) || prevCar?.lastGps || '',
     lastStopId: (isNewerCar && stopId) || prevCar?.lastStopId || '',
+    lastLat: (isNewerCar && lat !== null) ? lat : prevCar?.lastLat ?? lat,
+    lastLng: (isNewerCar && lng !== null) ? lng : prevCar?.lastLng ?? lng,
+    lastDesvioSec: (isNewerCar && desvioRaw) ? desvioSec : prevCar?.lastDesvioSec || 0,
+    lastDesvioRaw: (isNewerCar && desvioRaw) || prevCar?.lastDesvioRaw || '',
+    lastTripKey: tripKey || prevCar?.lastTripKey || '',
+    lastServiceNum: serviceNum > 0 ? serviceNum : prevCar?.lastServiceNum || 0,
+    lastTurnoIdx: serviceNum > 0 ? turnoIdx : prevCar?.lastTurnoIdx || 0,
     firstSeenAt: prevCar ? Math.min(prevCar.firstSeenAt, obsMs) : obsMs,
     lastSeenAt: prevCar ? Math.max(prevCar.lastSeenAt, obsMs) : obsMs,
     lastDayKey: isNewerCar ? effectiveDayKey : prevCar.lastDayKey,
@@ -4243,6 +4259,13 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
       lastBandera: (isNewerDrv && bandera) || prevDrv?.lastBandera || '',
       lastGps: (isNewerDrv && ultimaGps) || prevDrv?.lastGps || '',
       lastStopId: (isNewerDrv && stopId) || prevDrv?.lastStopId || '',
+      lastLat: (isNewerDrv && lat !== null) ? lat : prevDrv?.lastLat ?? lat,
+      lastLng: (isNewerDrv && lng !== null) ? lng : prevDrv?.lastLng ?? lng,
+      lastDesvioSec: (isNewerDrv && desvioRaw) ? desvioSec : prevDrv?.lastDesvioSec || 0,
+      lastDesvioRaw: (isNewerDrv && desvioRaw) || prevDrv?.lastDesvioRaw || '',
+      lastTripKey: tripKey || prevDrv?.lastTripKey || '',
+      lastServiceNum: serviceNum > 0 ? serviceNum : prevDrv?.lastServiceNum || 0,
+      lastTurnoIdx: serviceNum > 0 ? turnoIdx : prevDrv?.lastTurnoIdx || 0,
       firstSeenAt: prevDrv ? Math.min(prevDrv.firstSeenAt, obsMs) : obsMs,
       lastSeenAt: prevDrv ? Math.max(prevDrv.lastSeenAt, obsMs) : obsMs,
       lastDayKey: isNewerDrv ? effectiveDayKey : prevDrv.lastDayKey,
@@ -4974,7 +4997,7 @@ export default {
         }
         return jsonResponse({
           ok: true,
-          version: '3.3.3',
+          version: '3.3.4',
           service: 'DIRECT GPS · Cloudflare SOAP Proxy',
           fleetMemory: env?.FLEET_MEMORY ? 'durable-object-sqlite' : 'memory',
           autoFleetScan: {
@@ -5023,8 +5046,16 @@ export default {
               });
             }
           } catch {
-            // Fall through to empty payload
+            // Fall through to stale/empty payload
           }
+        }
+        if (hit?.data) {
+          return jsonResponse({
+            data: hit.data,
+            source: 'live-horarios-stale',
+            degraded: true,
+            savedAt: hit.ts
+          });
         }
         return jsonResponse({
           data: {
@@ -5040,6 +5071,7 @@ export default {
             }
           },
           source: 'live-horarios-empty',
+          degraded: true,
           savedAt: nowMs
         });
       }
@@ -5063,12 +5095,22 @@ export default {
         if (stub) {
           try {
             const doRes = await stub.fetch('https://fleet-memory/flota-resumen');
+            if (!doRes.ok) throw new Error(`DO HTTP ${doRes.status}`);
             const data = await doRes.json();
+            if (!Array.isArray(data?.lineas)) throw new Error('Invalid DO resumen payload');
             flotaResumenCache = { ts: Date.now(), data };
             return jsonResponse({ data, source: 'fleet-memory-do', savedAt: flotaResumenCache.ts });
           } catch {
-            // Fall through to in-memory fallback
+            // Fall through to stale edge cache or in-memory fallback
           }
+        }
+        if (flotaResumenCache.data) {
+          return jsonResponse({
+            data: flotaResumenCache.data,
+            source: 'fleet-memory-stale',
+            degraded: true,
+            savedAt: flotaResumenCache.ts
+          });
         }
         const todayKey = getArgentinaDayKey(nowMs);
         const minTs = nowMs - ROSTER_RETENTION_MS;
@@ -5117,6 +5159,7 @@ export default {
             lineas
           },
           source: 'fleet-memory-mem',
+          degraded: true,
           savedAt: nowMs
         });
       }
@@ -5127,7 +5170,8 @@ export default {
         const nowMs = Date.now();
         const todayKey = getArgentinaDayKey(nowMs);
         const dayKeyParam = String(searchParams.get('dayKey') || '').trim();
-        const isTodayQuery = !dayKeyParam || dayKeyParam === todayKey;
+        const selectedDayKey = /^\d{4}-\d{2}-\d{2}$/.test(dayKeyParam) ? dayKeyParam : todayKey;
+        const isTodayQuery = selectedDayKey === todayKey;
         const wantLive = searchParams.get('live') !== '0' && isTodayQuery;
 
         let liveLineUnits = [];
@@ -5146,7 +5190,9 @@ export default {
               /^\d{4}-\d{2}-\d{2}$/.test(dayKeyParam) ? `&dayKey=${encodeURIComponent(dayKeyParam)}` : ''
             }`;
             const doRes = await stub.fetch(`https://fleet-memory/flota?${qs}`);
+            if (!doRes.ok) throw new Error(`DO HTTP ${doRes.status}`);
             const data = await doRes.json();
+            if (!Array.isArray(data?.coches)) throw new Error('Invalid DO flota payload');
             // Overlay fresh 8.5s live SOAP positions in RAM so throttled SQLite writes never lag live UI
             if (isTodayQuery && liveLineUnits.length > 0 && Array.isArray(data?.coches)) {
               const liveByCoche = new Map();
@@ -5175,42 +5221,68 @@ export default {
             }
             return jsonResponse({ data, source: 'fleet-memory-do', savedAt: Date.now() });
           } catch {
-            // Fall through to in-memory fallback
+            // Fall through to in-memory fallback (marked degraded so client merges with IndexedDB!)
           }
         }
         const minTs = nowMs - ROSTER_RETENTION_MS;
+        const activeCutoff = nowMs - SIMULTANEOUS_ACTIVE_WINDOW_MS;
         const coches = Array.from(fallbackRosterCars.values())
           .filter((c) => c.codigoLinea === codLinea && c.lastSeenAt >= minTs)
-          .map((c) => ({ ...c, vistoHoy: c.lastDayKey === todayKey }))
+          .map((c) => ({
+            ...c,
+            vistoHoy: c.lastDayKey === todayKey,
+            enLineaAhora: c.lastDayKey === todayKey && Number(c.lastSeenAt) >= activeCutoff
+          }))
           .sort((a, b) => {
+            if (a.enLineaAhora !== b.enLineaAhora) return a.enLineaAhora ? -1 : 1;
             if (a.vistoHoy !== b.vistoHoy) return a.vistoHoy ? -1 : 1;
             if (b.lastSeenAt !== a.lastSeenAt) return b.lastSeenAt - a.lastSeenAt;
             return compareCocheIds(a.coche, b.coche);
           });
         const choferes = Array.from(fallbackRosterDrivers.values())
           .filter((d) => d.codigoLinea === codLinea && d.lastSeenAt >= minTs)
-          .map((d) => ({ ...d, vistoHoy: d.lastDayKey === todayKey }))
+          .map((d) => ({
+            ...d,
+            vistoHoy: d.lastDayKey === todayKey,
+            enLineaAhora: d.lastDayKey === todayKey && Number(d.lastSeenAt) >= activeCutoff
+          }))
           .sort((a, b) => {
+            if (a.enLineaAhora !== b.enLineaAhora) return a.enLineaAhora ? -1 : 1;
             if (a.vistoHoy !== b.vistoHoy) return a.vistoHoy ? -1 : 1;
             if (b.lastSeenAt !== a.lastSeenAt) return b.lastSeenAt - a.lastSeenAt;
             return a.choferNombre.localeCompare(b.choferNombre, 'es');
           });
+        const todayTrips = Array.from(fallbackTrips.values())
+          .filter((t) => Number(t.codigoLinea) === codLinea && t.dayKey === todayKey)
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        const dayTrips = isTodayQuery
+          ? todayTrips
+          : Array.from(fallbackTrips.values())
+              .filter((t) => Number(t.codigoLinea) === codLinea && t.dayKey === selectedDayKey)
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         return jsonResponse({
           data: {
             codigoLinea: codLinea,
             descripcionLinea: LINE_NAMES_BY_CODE[codLinea] || `L${codLinea}`,
             dayKey: todayKey,
+            selectedDayKey,
+            isHistoricalDay: !isTodayQuery,
             retentionDays: ROSTER_RETENTION_DAYS,
+            daysWithData: [todayKey],
             meta: {
               ...fallbackRosterMeta,
               scanIntervalMin: CRON_SCAN_INTERVAL_MIN,
               fullCycleMin: CRON_FULL_CYCLE_MIN,
               retentionDays: ROSTER_RETENTION_DAYS
             },
+            todayTrips,
+            dayTrips,
+            dayObs: [],
             coches,
             choferes
           },
           source: 'fleet-memory-mem',
+          degraded: true,
           savedAt: nowMs
         });
       }
@@ -5230,7 +5302,9 @@ export default {
         if (stub) {
           try {
             const doRes = await stub.fetch(`https://fleet-memory/flota-buscar?q=${encodeURIComponent(q)}`);
+            if (!doRes.ok) throw new Error(`DO HTTP ${doRes.status}`);
             const data = await doRes.json();
+            if (!Array.isArray(data?.results)) throw new Error('Invalid DO buscar payload');
             if (flotaBuscarCache.size >= 80 && !flotaBuscarCache.has(normQ)) {
               const firstKey = flotaBuscarCache.keys().next().value;
               if (firstKey) flotaBuscarCache.delete(firstKey);
@@ -5238,8 +5312,11 @@ export default {
             flotaBuscarCache.set(normQ, { ts: nowMs, data });
             return jsonResponse({ data, source: 'fleet-memory-do', savedAt: nowMs });
           } catch {
-            // Fall through to in-memory fallback
+            // Fall through to stale cache or in-memory fallback
           }
+        }
+        if (hit?.data) {
+          return jsonResponse({ data: hit.data, source: 'fleet-memory-stale', degraded: true, savedAt: hit.ts });
         }
         const todayKey = getArgentinaDayKey(nowMs);
         const results = [];
@@ -5253,7 +5330,7 @@ export default {
             results.push({ type: 'chofer', ...d, coche: d.lastCoche, vistoHoy: d.lastDayKey === todayKey, enLineaAhora: d.lastDayKey === todayKey && nowMs - d.lastSeenAt < SIMULTANEOUS_ACTIVE_WINDOW_MS });
           }
         }
-        return jsonResponse({ data: { dayKey: todayKey, results: results.slice(0, 12) }, source: 'fleet-memory-mem', savedAt: nowMs });
+        return jsonResponse({ data: { dayKey: todayKey, results: results.slice(0, 12) }, source: 'fleet-memory-mem', degraded: true, savedAt: nowMs });
       }
 
       if (pathname === '/api/flota-activa' && request.method === 'GET') {
@@ -5272,11 +5349,14 @@ export default {
                   .fetch('https://fleet-memory/flota-activa')
                   .then((r) => (r.ok ? r.json() : null))
                   .then((d) => {
-                    if (d) flotaActivaDoCache = { ts: Date.now(), data: d };
-                    return d;
+                    if (d && Array.isArray(d.units)) {
+                      flotaActivaDoCache = { ts: Date.now(), data: d };
+                      return d;
+                    }
+                    return flotaActivaDoCache.data || null;
                   })
-                  .catch(() => null)
-              : Promise.resolve(null)
+                  .catch(() => flotaActivaDoCache.data || null)
+              : Promise.resolve(flotaActivaDoCache.data || null)
         ]);
 
         const mergedByKey = new Map();
@@ -5387,7 +5467,7 @@ export default {
                 });
             }
             const bundle = await offlineBundleInFlight;
-            if (bundle) {
+            if (bundle && bundle.lines && Object.keys(bundle.lines).length > 0) {
               offlineBundleCache = { ts: Date.now(), data: bundle };
               return jsonResponse({
                 data: bundle,
@@ -5396,8 +5476,16 @@ export default {
               });
             }
           } catch {
-            // Fall through to empty fallback
+            // Fall through to stale edge cache or empty fallback
           }
+        }
+        if (offlineBundleCache.data) {
+          return jsonResponse({
+            data: offlineBundleCache.data,
+            source: 'offline-bundle-stale',
+            degraded: true,
+            savedAt: offlineBundleCache.ts
+          });
         }
         const todayKey = getArgentinaDayKey(nowMs);
         return jsonResponse({
@@ -5411,6 +5499,7 @@ export default {
             lines: {}
           },
           source: 'offline-bundle-empty',
+          degraded: true,
           savedAt: nowMs
         });
       }
@@ -5426,7 +5515,9 @@ export default {
         if (stub) {
           try {
             const doRes = await stub.fetch(`https://fleet-memory/query${url.search}`);
+            if (!doRes.ok) throw new Error(`DO HTTP ${doRes.status}`);
             const data = await doRes.json();
+            if (!Array.isArray(data?.trips) || !Array.isArray(data?.units)) throw new Error('Invalid DO query payload');
             if (fleetMemoryCache.size >= 60 && !fleetMemoryCache.has(memKey)) {
               const firstKey = fleetMemoryCache.keys().next().value;
               if (firstKey) fleetMemoryCache.delete(firstKey);
@@ -5434,8 +5525,11 @@ export default {
             fleetMemoryCache.set(memKey, { ts: nowMs, data });
             return jsonResponse({ data, source: 'fleet-memory-do', savedAt: nowMs });
           } catch {
-            // Fall through to in-memory fallback
+            // Fall through to stale cache or in-memory fallback
           }
+        }
+        if (hit?.data) {
+          return jsonResponse({ data: hit.data, source: 'fleet-memory-stale', degraded: true, savedAt: hit.ts });
         }
         const dayKey = getArgentinaDayKey();
         const rawLineas = searchParams.get('lineas') || searchParams.get('codLinea') || '';
@@ -5456,6 +5550,7 @@ export default {
         return jsonResponse({
           data: { dayKey, stopSnapshot, trips, units },
           source: 'fleet-memory-mem',
+          degraded: true,
           savedAt: Date.now()
         });
       }

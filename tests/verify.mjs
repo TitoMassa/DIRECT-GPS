@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v128') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v128, direct-gps-data-v8 & text-format.js');
+    assert.ok(sw.includes('direct-gps-v129') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v129, direct-gps-data-v8 & text-format.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -552,7 +552,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
   assert.ok(cssSrc.includes('.fleet-roster-right:empty'), '.fleet-roster-right:empty must collapse when unused');
   assert.ok(cssSrc.includes('overflow-wrap: anywhere;'), '.fleet-roster-* text must wrap cleanly without horizontal overflow');
 
-  assert.ok(workerSrc.includes("version: '3.3.3'"), 'worker /api/health version must be 3.3.3');
+  assert.ok(workerSrc.includes("version: '3.3.4'"), 'worker /api/health version must be 3.3.4');
   assert.ok(workerSrc.includes('_saveCronMeta('), 'worker must bundle cron metadata into single row');
   assert.ok(workerSrc.includes('outside-scan-windows'), 'worker must skip horarios outside 03:00-04:30 & 15:00-16:00 ART');
   assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 90000'), 'worker must cache /api/flota-resumen DO reads for 90s');
@@ -617,7 +617,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
 
   const healthRes = await workerMod.default.fetch(new Request('https://worker.test/api/health'), {}, {});
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.version, '3.3.3');
+  assert.equal(healthJson.version, '3.3.4');
   assert.equal(healthJson.autoFleetScan.retentionDays, 3);
   assert.deepEqual(healthJson.autoHorariosScan.scheduleWindows, ['03:00-04:30 ART', '15:00-16:00 ART']);
 
@@ -2272,7 +2272,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v3.3.3'
+      'v3.3.4'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.3.3'",
+      "version: 'v3.3.4'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -3037,7 +3037,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   };
   const healthStatsRes = await workerMod333.default.fetch(new Request('https://worker.test/api/health?stats=1'), statsEnv, {});
   const healthStatsJson = await healthStatsRes.json();
-  assert.strictEqual(healthStatsJson.version, '3.3.3');
+  assert.strictEqual(healthStatsJson.version, '3.3.4');
   assert.ok(healthStatsJson.doStats?.ok && healthStatsJson.doStats?.stats?.doRequests >= 20, '/api/health?stats=1 must expose live DO stats');
 
   // 5) runLiveCityHubSweep DO ingest throttle: 1st sweep sends to DO, 2nd sweep (10s later, same driver) skips DO, 3rd sweep (relevo) sends immediately!
@@ -3103,6 +3103,312 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.strictEqual(lastIngestCount, 1, 'Driver relevo pass-through must send ONLY the changed bus');
 
   console.log('  ✓ Verified v3.3.3 (zero redundant DO indexes, 0 ping-pong SQLite writes across 20 polls, instant relevo persistence, edge DO ingest throttle & /api/health?stats=1)');
+
+  // ── v3.3.4 Unified Eventos/Servicios Cache Merge, Poisoned-Cache Self-Healing & Degraded Fallback Suite ──
+  const apiMod334 = await importLocal('docs/js/api.js');
+  assert.strictEqual(typeof apiMod334.mergeFlotaLineData, 'function', 'api.js must export mergeFlotaLineData');
+  assert.strictEqual(typeof apiMod334.mergeOfflineBundleData, 'function', 'api.js must export mergeOfflineBundleData');
+
+  const today334 = '2026-12-01';
+  const yest334 = '2026-11-30';
+  const morningTs = Date.UTC(2026, 11, 1, 13, 2, 51); // 10:02:51 ART
+  const afternoonTs = Date.UTC(2026, 11, 1, 16, 13, 0); // 13:13:00 ART
+
+  // Scenario A: Exact reproduction of 106B Dabrio missing in Servicios during afternoon DO fallback
+  const morningBundleLine106B = {
+    codigoLinea: 351,
+    descripcionLinea: '106B',
+    dayKey: today334,
+    selectedDayKey: today334,
+    daysWithData: [today334, yest334],
+    coches: [
+      {
+        coche: '2976',
+        vistoHoy: true,
+        enLineaAhora: true,
+        lastChoferNombre: 'DABRIO JUAN',
+        lastChoferLegajo: '4001',
+        lastTripKey: '106b:s1:t1:0500',
+        lastServiceNum: 1,
+        lastTurnoIdx: 1,
+        firstSeenAt: morningTs - 4 * 3600_000,
+        lastSeenAt: morningTs,
+        lastDayKey: today334
+      }
+    ],
+    choferes: [
+      {
+        driverKey: 'leg:4001',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        lastCoche: '2976',
+        vistoHoy: true,
+        enLineaAhora: true,
+        lastTripKey: '106b:s1:t1:0500',
+        lastServiceNum: 1,
+        lastTurnoIdx: 1,
+        firstSeenAt: morningTs - 4 * 3600_000,
+        lastSeenAt: morningTs,
+        lastDayKey: today334
+      }
+    ],
+    todayTrips: [
+      {
+        tripKey: '106b:s1:t1:0500',
+        turnoHora: '05:00',
+        coche: '2976',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        updatedAt: morningTs
+      }
+    ],
+    dayTrips: [
+      {
+        tripKey: '106b:s1:t1:0500',
+        turnoHora: '05:00',
+        coche: '2976',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        updatedAt: morningTs
+      }
+    ],
+    dayObs: [
+      {
+        dayKey: today334,
+        coche: '2976',
+        driverKey: 'leg:4001',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        lastTripKey: '106b:s1:t1:0500',
+        lastServiceNum: 1,
+        lastTurnoIdx: 1,
+        firstSeenAt: morningTs - 4 * 3600_000,
+        lastSeenAt: morningTs
+      }
+    ]
+  };
+
+  const afternoonDegradedLine106B = {
+    codigoLinea: 351,
+    descripcionLinea: '106B',
+    dayKey: today334,
+    selectedDayKey: today334,
+    daysWithData: [today334],
+    coches: [
+      {
+        coche: '2976',
+        vistoHoy: true,
+        enLineaAhora: true,
+        lastChoferNombre: 'PEREZ CARLOS',
+        lastChoferLegajo: '4002',
+        lastTripKey: '106b:s1:t2:1241',
+        lastServiceNum: 1,
+        lastTurnoIdx: 2,
+        firstSeenAt: afternoonTs - 1800_000,
+        lastSeenAt: afternoonTs,
+        lastDayKey: today334
+      }
+    ],
+    choferes: [
+      {
+        driverKey: 'leg:4002',
+        choferNombre: 'PEREZ CARLOS',
+        choferLegajo: '4002',
+        lastCoche: '2976',
+        vistoHoy: true,
+        enLineaAhora: true,
+        lastTripKey: '106b:s1:t2:1241',
+        lastServiceNum: 1,
+        lastTurnoIdx: 2,
+        firstSeenAt: afternoonTs - 1800_000,
+        lastSeenAt: afternoonTs,
+        lastDayKey: today334
+      }
+    ],
+    todayTrips: [],
+    dayTrips: [],
+    dayObs: []
+  };
+
+  const mergedA = apiMod334.mergeFlotaLineData(afternoonDegradedLine106B, morningBundleLine106B, today334, {
+    allowTripsFromSecondary: true,
+    primaryIsDegraded: true,
+    nowMs: afternoonTs
+  });
+  const dabrioDrv = mergedA.choferes.find((d) => d.choferNombre === 'DABRIO JUAN');
+  const perezDrv = mergedA.choferes.find((d) => d.choferNombre === 'PEREZ CARLOS');
+  assert.ok(dabrioDrv && dabrioDrv.vistoHoy === true && dabrioDrv.enLineaAhora === false, 'DABRIO JUAN must be preserved as vistoHoy (and not falsely enLineaAhora 3h later)');
+  assert.ok(perezDrv && perezDrv.vistoHoy === true && perezDrv.enLineaAhora === true, 'Live afternoon T2 driver PEREZ CARLOS must be preserved as enLineaAhora');
+  assert.ok(mergedA.todayTrips.some((t) => t.tripKey === '106b:s1:t1:0500' && t.choferNombre === 'DABRIO JUAN'), 'Dabrio morning trip must be preserved in todayTrips');
+  assert.ok(mergedA.dayObs.some((o) => o.coche === '2976' && o.choferNombre === 'DABRIO JUAN'), 'Dabrio dayObs must be preserved');
+  assert.strictEqual(mergedA.coches.find((c) => c.coche === '2976')?.lastChoferNombre, 'PEREZ CARLOS', 'Car #2976 live slot must show current afternoon driver');
+
+  // Scenario B: Even if morning secondary had NO dayObs, changing driver on same car #2976 synthesizes Dabrio into dayObs!
+  const mergedB = apiMod334.mergeFlotaLineData(
+    afternoonDegradedLine106B,
+    { ...morningBundleLine106B, dayObs: [], todayTrips: [], dayTrips: [] },
+    today334,
+    { allowTripsFromSecondary: true, primaryIsDegraded: true, nowMs: afternoonTs }
+  );
+  assert.ok(
+    mergedB.dayObs.some((o) => o.coche === '2976' && o.choferNombre === 'DABRIO JUAN'),
+    'Switching driver on #2976 without secondary dayObs must still synthesize DABRIO JUAN into dayObs'
+  );
+
+  // Scenario C: Healthy DO response with supersededTripKey (allowTripsFromSecondary: false) must NOT resurrect superseded trip,
+  // yet MUST still rescue a driver completely missing from DO!
+  const healthyDoWithCorrection = {
+    ...afternoonDegradedLine106B,
+    todayTrips: [
+      {
+        tripKey: '106b:s1:t1:corrected',
+        turnoHora: '05:00',
+        coche: '2976',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        updatedAt: morningTs + 60_000
+      }
+    ]
+  };
+  const localWithOldAndMissing = {
+    ...morningBundleLine106B,
+    todayTrips: [
+      {
+        tripKey: '106b:s2:t1:old_superseded',
+        turnoHora: '05:15',
+        coche: '2976',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        updatedAt: morningTs
+      },
+      {
+        tripKey: '106b:s2:t1:estigarribia',
+        turnoHora: '05:20',
+        coche: '2905',
+        choferNombre: 'ESTIGARRIBIA',
+        choferLegajo: '4010',
+        updatedAt: morningTs
+      }
+    ]
+  };
+  const mergedC = apiMod334.mergeFlotaLineData(healthyDoWithCorrection, localWithOldAndMissing, today334, {
+    allowTripsFromSecondary: false,
+    primaryIsDegraded: false,
+    nowMs: afternoonTs
+  });
+  assert.ok(mergedC.todayTrips.some((t) => t.tripKey === '106b:s1:t1:corrected'), 'Corrected DO trip must stay');
+  assert.ok(!mergedC.todayTrips.some((t) => t.tripKey === '106b:s2:t1:old_superseded'), 'Superseded old trip for same driver must NOT be resurrected');
+  assert.ok(mergedC.todayTrips.some((t) => t.tripKey === '106b:s2:t1:estigarribia'), 'Missing driver Estigarribia with 0 DO trips must still be rescued');
+
+  // Scenario D: Day rollover must NEVER leak yesterday's trips/obs into today or mark yesterday's drivers as vistoHoy
+  const yesterdaySecondary = {
+    ...morningBundleLine106B,
+    dayKey: yest334,
+    selectedDayKey: yest334,
+    coches: [{ ...morningBundleLine106B.coches[0], lastDayKey: yest334, vistoHoy: true }],
+    choferes: [{ ...morningBundleLine106B.choferes[0], lastDayKey: yest334, vistoHoy: true }],
+    dayObs: [{ ...morningBundleLine106B.dayObs[0], dayKey: yest334 }]
+  };
+  const mergedRollover = apiMod334.mergeFlotaLineData(afternoonDegradedLine106B, yesterdaySecondary, today334, {
+    allowTripsFromSecondary: true,
+    primaryIsDegraded: true,
+    nowMs: afternoonTs
+  });
+  assert.strictEqual(mergedRollover.todayTrips.length, 0, 'Yesterday trips must NEVER leak into todayTrips');
+  assert.strictEqual(mergedRollover.dayObs.length, 0, 'Yesterday dayObs must NEVER leak into today dayObs');
+  assert.strictEqual(mergedRollover.choferes.find((d) => d.choferNombre === 'DABRIO JUAN')?.vistoHoy, false, 'Yesterday driver must have vistoHoy=false today');
+
+  // Scenario E: mergeOfflineBundleData preserves Dabrio in lines['351'] when degraded bundle omits him
+  const mergedBundle334 = apiMod334.mergeOfflineBundleData(
+    { dayKey: today334, lines: { '351': { ...afternoonDegradedLine106B, dayTripsByDay: { [today334]: [] }, dayObsByDay: { [today334]: [] } } } },
+    {
+      dayKey: today334,
+      lines: {
+        '351': {
+          ...morningBundleLine106B,
+          dayTripsByDay: { [today334]: morningBundleLine106B.todayTrips },
+          dayObsByDay: { [today334]: morningBundleLine106B.dayObs }
+        }
+      }
+    },
+    { allowTripsFromSecondary: true, nowMs: afternoonTs }
+  );
+  assert.ok(
+    mergedBundle334.lines['351'].dayTripsByDay[today334].some((t) => t.choferNombre === 'DABRIO JUAN'),
+    'mergeOfflineBundleData must preserve DABRIO JUAN in dayTripsByDay'
+  );
+
+  // Scenario F: Worker /api/flota & /api/offline-bundle degraded DO error hardening (HTTP 500 DO must NOT leak as fleet-memory-do!)
+  const failingDoEnv = {
+    FLEET_MEMORY: {
+      idFromName: () => 'id',
+      get: () => ({
+        fetch: async () => new Response('Exceeded daily SQLite quota', { status: 500 })
+      })
+    }
+  };
+  const degradedFlotaRes = await workerMod333.default.fetch(
+    new Request('https://worker.test/api/flota?codLinea=351&live=0'),
+    failingDoEnv,
+    {}
+  );
+  assert.strictEqual(degradedFlotaRes.status, 200);
+  const degradedFlotaJson = await degradedFlotaRes.json();
+  assert.strictEqual(degradedFlotaJson.degraded, true, 'Worker /api/flota must flag degraded=true when DO returns HTTP 500');
+  assert.notStrictEqual(degradedFlotaJson.source, 'fleet-memory-do', 'Worker must NEVER mask HTTP 500 DO error as fleet-memory-do');
+  assert.ok(Array.isArray(degradedFlotaJson.data?.todayTrips), 'Degraded /api/flota must include todayTrips array');
+  assert.ok(Array.isArray(degradedFlotaJson.data?.dayObs), 'Degraded /api/flota must include dayObs array');
+
+  // Warm /api/offline-bundle cache with healthy DO, then simulate DO HTTP 500 -> must serve offline-bundle-stale (degraded: true)!
+  const healthyBundleEnv = {
+    FLEET_MEMORY: {
+      idFromName: () => 'id',
+      get: () => ({
+        fetch: async () =>
+          Response.json({
+            dayKey: today334,
+            retentionDays: 3,
+            lines: { '351': { codigoLinea: 351, descripcionLinea: '106B', coches: morningBundleLine106B.coches, choferes: morningBundleLine106B.choferes, dayTripsByDay: { [today334]: morningBundleLine106B.todayTrips }, dayObsByDay: { [today334]: morningBundleLine106B.dayObs } } },
+            resumen: { lineas: [] },
+            activeUnits: []
+          })
+      })
+    }
+  };
+  const warmBunRes = await workerMod333.default.fetch(new Request('https://worker.test/api/offline-bundle'), healthyBundleEnv, {});
+  assert.strictEqual((await warmBunRes.json()).source, 'offline-bundle-do');
+  const origDateNow = Date.now;
+  let staleBunJson;
+  try {
+    Date.now = () => origDateNow() + 180_000;
+    const staleBunRes = await workerMod333.default.fetch(new Request('https://worker.test/api/offline-bundle'), failingDoEnv, {});
+    staleBunJson = await staleBunRes.json();
+  } finally {
+    Date.now = origDateNow;
+  }
+  assert.strictEqual(staleBunJson.source, 'offline-bundle-stale', 'After DO HTTP 500, /api/offline-bundle must serve stale cache before empty fallback');
+  assert.strictEqual(staleBunJson.degraded, true, 'Stale /api/offline-bundle must flag degraded=true');
+  assert.ok(staleBunJson.data?.lines?.['351'], 'Stale /api/offline-bundle must preserve warmed line 351 data');
+
+  // Scenario G: Verify api.js and app.js wiring for self-healing & non-misleading online fallback label
+  const apiSrc334 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'api.js'), 'utf8');
+  const appSrc334 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
+  assert.ok(
+    apiSrc334.includes('isDegradedServerResponse') &&
+      apiSrc334.includes('syncMergedLineIntoBundleMem') &&
+      apiSrc334.includes('if (lineData && bundleLineData)') &&
+      apiSrc334.includes('isServerFallback: true'),
+    'api.js must detect degraded server responses, self-heal flota_line + offline_bundle, and report isServerFallback'
+  );
+  assert.ok(
+    appSrc334.includes('En vivo + respaldo local') &&
+      appSrc334.includes('eventsIsServerFallback') &&
+      appSrc334.includes('servingServerFallback'),
+    'app.js must show "En vivo + respaldo local" instead of misleading "Sin conexión" when online during server fallback'
+  );
+
+  console.log('  ✓ Verified v3.3.4 (unified Eventos/Servicios merge, Dabrio morning shift preservation, poisoned-cache self-healing, Worker degraded=true & stale fallback, online backup banner)');
 }
+
 
 

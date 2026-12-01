@@ -1,11 +1,11 @@
 {
-  "version": "3.3.3",
-  "versionCode": 333,
+  "version": "3.3.4",
+  "versionCode": 334,
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.3/DIRECT-GPS-v3.3.3-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.3",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.4/DIRECT-GPS-v3.3.4-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.4",
   "notes": [
-    "Solución definitiva al límite diario de Cloudflare Durable Objects (~90% menos escrituras y lecturas SQLite): eliminados 9 índices redundantes que triplicaban cada escritura, resuelto el ping-pong de escrituras y activada telemetría RAM-first manteniendo frescura cada 10s",
-    "Registro garantizado e inmediato de cada servicio y turno por chofer sin reescrituras innecesarias, más optimización del polling en segundo plano de Favoritos en Android (búsqueda offline cada 3 min y ahorro nocturno)"
+    "Unificación total de Eventos y Servicios: ante respaldo temporal del servidor nunca más se borran los turnos y choferes ya registrados (se fusionan automáticamente los coches en vivo con el historial local guardado en el teléfono)",
+    "Corregido el falso cartel 'Sin conexión · Caché local' cuando el teléfono tiene Wi-Fi/5G: ahora muestra 'En vivo + respaldo local' y autorrepara cualquier caché previa incompleta"
   ]
 }

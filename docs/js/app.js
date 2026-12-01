@@ -170,6 +170,7 @@ const state = {
   eventsBundle: null,
   eventsBundleSavedAt: 0,
   eventsIsOfflineCache: false,
+  eventsIsServerFallback: false,
   eventsTimerId: null,
   eventsClickTargets: [],
 
@@ -245,6 +246,8 @@ const state = {
     serviceDayOffset: 0, // 0 = hoy, 1 = ayer, ..., 6 = 6 días atrás
     serviceDayCache: new Map(), // dayKey -> { dayTrips, dayObs, schedSummary, model, loading, error }
     lastSyncAt: null,
+    isOfflineCache: false,
+    isServerFallback: false,
     loading: false,
     error: null
   },
@@ -453,6 +456,15 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v3.3.4',
+    date: '01/12/2026 · 13:30 hs',
+    items: [
+      '<strong>Unificación de Eventos y Servicios (nunca más desaparecen turnos ya registrados):</strong> si el servidor entra en modo respaldo por cuota o reinicio, <strong>Servicios</strong> y <strong>Flota</strong> ahora fusionan automáticamente los coches en vivo con el historial local guardado en el teléfono (y autorreparan cualquier caché previa incompleta), asegurando que todos los choferes de la mañana y la tarde figuren igual tanto en <strong>Eventos</strong> como en <strong>Servicios</strong>.',
+      '<strong>Adiós al falso cartel "Sin conexión · Caché local" teniendo internet:</strong> cuando tenés Wi-Fi o datos móviles pero el servidor está usando respaldo temporal, tanto <strong>Eventos</strong> como <strong>Servicios</strong> muestran <code>En vivo + respaldo local</code> (reservando <code>Sin conexión</code> únicamente para cuando realmente no hay internet).',
+      '<strong>Servidor endurecido ante caídas de base de datos:</strong> las rutas del Worker ahora detectan respuestas con error del Durable Object antes de cachearlas y sirven primero la caché de respaldo del borde en lugar de respuestas vacías.'
+    ]
+  },
   {
     version: 'v3.3.3',
     date: '01/12/2026 · 12:30 hs',
@@ -7860,13 +7872,17 @@ function renderEventsTimeline({ scrollToNow = false, preserveScroll = false } = 
     return hay.includes(normQ);
   });
 
+  const isRealOffline = Boolean(state.isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false) || state.eventsIsOfflineCache);
+  const isServerFallback = Boolean(!isRealOffline && state.eventsIsServerFallback);
   const modeTag = built.isPastDay
     ? 'Historial'
     : built.isFutureDay
       ? 'Programado'
-      : state.isOffline || state.eventsIsOfflineCache
+      : isRealOffline
         ? 'Caché local'
-        : 'En vivo';
+        : isServerFallback
+          ? 'En vivo + respaldo'
+          : 'En vivo';
 
   if (el.eventsDaySub) {
     el.eventsDaySub.textContent = `${navInfo.tipoLabel} · ${filtered.length} ${filtered.length === 1 ? 'evento' : 'eventos'} · ${modeTag}${offset !== 0 ? ' · Volver a hoy' : ''}`;
@@ -7874,9 +7890,10 @@ function renderEventsTimeline({ scrollToNow = false, preserveScroll = false } = 
   if (el.eventsModalSub) {
     if (built.isToday) {
       const clock = formatRosterClockArtWithSec(state.eventsBundleSavedAt || Date.now());
-      el.eventsModalSub.textContent =
-        state.isOffline || state.eventsIsOfflineCache
-          ? `Sin conexión · Caché local${clock ? ` (${clock})` : ''} · Tocá un evento para ver el chip`
+      el.eventsModalSub.textContent = isRealOffline
+        ? `Sin conexión · Caché local${clock ? ` (${clock})` : ''} · Tocá un evento para ver el chip`
+        : isServerFallback
+          ? `En vivo + respaldo local${clock ? ` (${clock})` : ''} · Tocá un evento para ver el chip`
           : `Actualización automática cada ${REFRESH_INTERVAL_SEC} s · Tocá un evento para ir al chip`;
     } else if (built.isPastDay) {
       el.eventsModalSub.textContent = 'Registro histórico (últimos 3 días) · Tocá un coche registrado para verlo en mapa';
@@ -8051,6 +8068,7 @@ async function loadEventsTimelineData({ forceBundle = false, scrollToNow = false
     state.eventsBundle = bundleRes?.data || state.eventsBundle;
     state.eventsBundleSavedAt = Number(bundleRes?.savedAt) || Date.now();
     state.eventsIsOfflineCache = Boolean(bundleRes?.isOfflineCache);
+    state.eventsIsServerFallback = Boolean(bundleRes?.isServerFallback && !bundleRes?.isOfflineCache);
     state.eventsLoading = false;
     renderEventsTimeline({ scrollToNow: false, preserveScroll: silent });
   } catch {
@@ -11281,10 +11299,72 @@ function renderLineFlotaView() {
   const meta = data.meta || {};
   const model = fv.model || null;
   const nowSec = getArgentinaSecOfDay();
-  const rawAllCoches = Array.isArray(data.coches) ? data.coches : [];
-  const rawAllChoferes = Array.isArray(data.choferes) ? data.choferes : [];
+  const rawAllCoches = Array.isArray(data.coches) ? [...data.coches] : [];
+  const rawAllChoferes = Array.isArray(data.choferes) ? [...data.choferes] : [];
   const todayTrips = Array.isArray(data.todayTrips) ? data.todayTrips : [];
-  const todayDayObs = Array.isArray(data.dayObs) && (!data.selectedDayKey || data.selectedDayKey === todayKey) ? data.dayObs : [];
+  const todayDayObs =
+    Array.isArray(data.dayObs) && (!data.selectedDayKey || data.selectedDayKey === todayKey) ? [...data.dayObs] : [];
+
+  // Overlay live city-fleet units for Hoy so Servicios/Flota stay 100% synced with Mapa & Eventos
+  if (Array.isArray(state.allFleetBuses) && state.allFleetBuses.length > 0) {
+    const codNum = Number(linea.codigo);
+    const byNum = new Map(rawAllCoches.map((c) => [String(c.coche), c]));
+    for (const b of state.allFleetBuses) {
+      if (Number(b.codigoLinea) !== codNum) continue;
+      const num = String(b.identificadorCoche || b.coche || '').trim();
+      if (!num) continue;
+      const prev = byNum.get(num);
+      const prevDrv = String(prev?.lastChoferNombre || '').trim().toUpperCase();
+      const liveDrv = String(b.choferNombre || '').trim().toUpperCase();
+      if (prev?.vistoHoy && prevDrv && liveDrv && prevDrv !== liveDrv) {
+        const hasObs = todayDayObs.some(
+          (o) => String(o.coche) === num && String(o.choferNombre || '').trim().toUpperCase() === prevDrv
+        );
+        if (!hasObs) {
+          todayDayObs.push({
+            dayKey: todayKey,
+            coche: num,
+            driverKey: prev.lastChoferLegajo ? `leg:${String(prev.lastChoferLegajo).toUpperCase()}` : `name:${prevDrv}`,
+            choferNombre: prev.lastChoferNombre || '',
+            choferLegajo: prev.lastChoferLegajo || '',
+            esAdaptado: Boolean(prev.esAdaptado),
+            lastBandera: prev.lastBandera || '',
+            lastGps: prev.lastGps || '',
+            lastStopId: prev.lastStopId || '',
+            lastLat: prev.lastLat ?? null,
+            lastLng: prev.lastLng ?? null,
+            lastDesvioSec: Number(prev.lastDesvioSec) || 0,
+            lastDesvioRaw: prev.lastDesvioRaw || '',
+            lastTripKey: prev.lastTripKey || '',
+            lastServiceNum: Number(prev.lastServiceNum) || 0,
+            lastTurnoIdx: Number(prev.lastTurnoIdx) || 0,
+            firstSeenAt: Number(prev.firstSeenAt) || Number(prev.lastSeenAt) || 0,
+            lastSeenAt: Number(prev.lastSeenAt) || 0,
+            seenCount: Number(prev.seenCount) || 1
+          });
+        }
+      }
+      byNum.set(num, {
+        ...(prev || {}),
+        coche: num,
+        esAdaptado: Boolean(b.esAdaptado || prev?.esAdaptado),
+        vistoHoy: true,
+        enLineaAhora: true,
+        lastChoferNombre: b.choferNombre || prev?.lastChoferNombre || '',
+        lastChoferLegajo: b.choferLegajo || prev?.lastChoferLegajo || '',
+        lastBandera: b.realBandera || b.descripcionBandera || prev?.lastBandera || '',
+        lastGps: b.ultimaFechaHoraGPS || prev?.lastGps || '',
+        lastLat: typeof b.rawLat === 'number' ? b.rawLat : prev?.lastLat ?? null,
+        lastLng: typeof b.rawLng === 'number' ? b.rawLng : prev?.lastLng ?? null,
+        lastDesvioRaw: b.desvio?.raw || prev?.lastDesvioRaw || '',
+        lastDesvioSec: b.desvio?.seconds || prev?.lastDesvioSec || 0,
+        lastSeenAt: Math.max(Number(b.lastSeenAt) || 0, Number(prev?.lastSeenAt) || 0, Date.now()),
+        lastDayKey: todayKey
+      });
+    }
+    rawAllCoches.length = 0;
+    rawAllCoches.push(...byNum.values());
+  }
 
   // Reconcile stale Worker "enLineaAhora" flags against real schedule + GPS + terminal coherence
   // and globally match genuinely active cars to unique services so live cards never collide
@@ -11956,7 +12036,13 @@ function renderLineFlotaView() {
   );
   const lastLiveClock = formatRosterClockArtWithSec(freshLiveTs);
   const servingOfflineCache = Boolean(
-    state.isOffline || fv.isOfflineCache || (isHistoricalSrvDay && serviceDayEntry?.isOfflineCache)
+    state.isOffline ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      fv.isOfflineCache ||
+      (isHistoricalSrvDay && serviceDayEntry?.isOfflineCache)
+  );
+  const servingServerFallback = Boolean(
+    !servingOfflineCache && (fv.isServerFallback || (isHistoricalSrvDay && serviceDayEntry?.isServerFallback))
   );
   let autoMetaText = '';
   if (isFutureSrvDay) {
@@ -11972,14 +12058,21 @@ function renderLineFlotaView() {
       if (histCarsSet.size > 0) parts.push(`${histCarsSet.size} ${histCarsSet.size === 1 ? 'coche' : 'coches'}`);
       if (histDriversSet.size > 0) parts.push(`${histDriversSet.size} chof.`);
       if (servingOfflineCache) parts.push('Caché local');
+      else if (servingServerFallback) parts.push('Respaldo local');
       autoMetaText = parts.join(' · ');
     } else {
-      autoMetaText = `Historial · ${dayNavInfo.main} · ${allServices.length} ${allServices.length === 1 ? 'servicio' : 'servicios'} (${dayNavInfo.tipoLabel})${servingOfflineCache ? ' · Caché local' : ''}`;
+      autoMetaText = `Historial · ${dayNavInfo.main} · ${allServices.length} ${allServices.length === 1 ? 'servicio' : 'servicios'} (${dayNavInfo.tipoLabel})${
+        servingOfflineCache ? ' · Caché local' : servingServerFallback ? ' · Respaldo local' : ''
+      }`;
     }
   } else if (servingOfflineCache) {
     autoMetaText = lastLiveClock
       ? `Sin conexión · Caché local (Act. ${lastLiveClock}) · Historial ${retentionDays}d`
       : `Sin conexión · Caché local · Historial ${retentionDays}d`;
+  } else if (servingServerFallback) {
+    autoMetaText = lastLiveClock
+      ? `En vivo + respaldo local (Act. ${lastLiveClock}) · Historial ${retentionDays}d`
+      : `En vivo + respaldo local · Historial ${retentionDays}d`;
   } else {
     autoMetaText = lastLiveClock
       ? `En vivo (cada ${REFRESH_INTERVAL_SEC}s) · Act. ${lastLiveClock} · Historial ${retentionDays}d`
@@ -13075,6 +13168,7 @@ async function loadServiceHistoryDay(linea, dayOffset, { force = false } = {}) {
       schedSummary,
       model: schedSummary?._model || null,
       isOfflineCache: Boolean(res?.isOfflineCache),
+      isServerFallback: Boolean(res?.isServerFallback && !res?.isOfflineCache),
       loading: false,
       error: null
     });
@@ -13091,6 +13185,7 @@ async function loadServiceHistoryDay(linea, dayOffset, { force = false } = {}) {
       schedSummary: null,
       model: null,
       isOfflineCache: false,
+      isServerFallback: false,
       loading: false,
       error: err?.isOffline
         ? 'Sin conexión y sin copia guardada para este día aún. Abrí la app una vez con internet para sincronizar todo automáticamente.'
@@ -13116,6 +13211,7 @@ async function openLineFlota(linea, { force = true, announceLoad = true, initial
       serviceDayCache: new Map(),
       lastSyncAt: null,
       isOfflineCache: false,
+      isServerFallback: false,
       loading: true,
       error: null
     };
@@ -13143,6 +13239,7 @@ async function openLineFlota(linea, { force = true, announceLoad = true, initial
     state.flotaView.model = schedSummary?._model || null;
     state.flotaView.lastSyncAt = Number(res?.savedAt) || Date.now();
     state.flotaView.isOfflineCache = Boolean(!res || res?.isOfflineCache);
+    state.flotaView.isServerFallback = Boolean(res?.isServerFallback && !res?.isOfflineCache);
     state.flotaView.loading = false;
     state.flotaView.error = null;
     if (!data && !initialTab && state.flotaView.tab === 'coches' && schedSummary?.services?.length > 0) {
@@ -13221,6 +13318,7 @@ async function refreshActiveLineFlotaSilent() {
     state.flotaView.data = data;
     state.flotaView.lastSyncAt = Number(res?.savedAt) || Date.now();
     state.flotaView.isOfflineCache = Boolean(res?.isOfflineCache);
+    state.flotaView.isServerFallback = Boolean(res?.isServerFallback && !res?.isOfflineCache);
     state.flotaView.error = null;
 
     const cHoy = (data.coches || []).filter((c) => c.vistoHoy).length;
