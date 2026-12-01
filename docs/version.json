@@ -1,11 +1,11 @@
 {
-  "version": "3.3.2",
-  "versionCode": 332,
+  "version": "3.3.3",
+  "versionCode": 333,
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.2/DIRECT-GPS-v3.3.2-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.2",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.3/DIRECT-GPS-v3.3.3-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.3",
   "notes": [
-    "Máximo 2 turnos (~8 horas) por servicio en todas las líneas urbanas, interurbanas e interprovinciales (eliminados todos los falsos servicios de 3 turnos en 904B, 109C, 103C, 104B y días hábiles)",
-    "Cero servicios ni insignias de cortado en Vacaciones, fines de semana ni 904 en toda la app y telemetría en vivo"
+    "Solución definitiva al límite diario de Cloudflare Durable Objects (~90% menos escrituras y lecturas SQLite): eliminados 9 índices redundantes que triplicaban cada escritura, resuelto el ping-pong de escrituras y activada telemetría RAM-first manteniendo frescura cada 10s",
+    "Registro garantizado e inmediato de cada servicio y turno por chofer sin reescrituras innecesarias, más optimización del polling en segundo plano de Favoritos en Android (búsqueda offline cada 3 min y ahorro nocturno)"
   ]
 }

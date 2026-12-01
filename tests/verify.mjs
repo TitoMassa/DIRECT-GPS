@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v127') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v127, direct-gps-data-v8 & text-format.js');
+    assert.ok(sw.includes('direct-gps-v128') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v128, direct-gps-data-v8 & text-format.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -552,11 +552,11 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
   assert.ok(cssSrc.includes('.fleet-roster-right:empty'), '.fleet-roster-right:empty must collapse when unused');
   assert.ok(cssSrc.includes('overflow-wrap: anywhere;'), '.fleet-roster-* text must wrap cleanly without horizontal overflow');
 
-  assert.ok(workerSrc.includes("version: '2.5.2'"), 'worker /api/health version must be 2.5.2');
+  assert.ok(workerSrc.includes("version: '3.3.3'"), 'worker /api/health version must be 3.3.3');
   assert.ok(workerSrc.includes('_saveCronMeta('), 'worker must bundle cron metadata into single row');
   assert.ok(workerSrc.includes('outside-scan-windows'), 'worker must skip horarios outside 03:00-04:30 & 15:00-16:00 ART');
-  assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 20000'), 'worker must cache /api/flota-resumen DO reads');
-  assert.ok(workerSrc.includes('FLOTA_ACTIVA_DO_TTL_MS = 15000'), 'worker must cache /api/flota-activa DO reads');
+  assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 90000'), 'worker must cache /api/flota-resumen DO reads for 90s');
+  assert.ok(workerSrc.includes('FLOTA_ACTIVA_DO_TTL_MS = 120000'), 'worker must cache /api/flota-activa DO reads for 120s');
 
   const workerMod = await importLocal('cloudflare-worker/worker.js');
   let doFetchCount = 0;
@@ -617,7 +617,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
 
   const healthRes = await workerMod.default.fetch(new Request('https://worker.test/api/health'), {}, {});
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.version, '2.5.2');
+  assert.equal(healthJson.version, '3.3.3');
   assert.equal(healthJson.autoFleetScan.retentionDays, 3);
   assert.deepEqual(healthJson.autoHorariosScan.scheduleWindows, ['03:00-04:30 ART', '15:00-16:00 ART']);
 
@@ -2272,7 +2272,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v3.3.2'
+      'v3.3.3'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.3.2'",
+      "version: 'v3.3.3'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2841,6 +2841,268 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.notStrictEqual(compVac.label, 'En corte', '106B vacaciones S4 T1 must NEVER say En corte');
 
   console.log(`  ✓ Verified v3.3.2 (<=2 turnos across ALL ${checkedModels} line-day models / ${checkedServices} services, 904B/109C/103C/104B ~8h shifts & zero Vacaciones cortado labels)`);
+
+  // v3.3.3 Cloudflare Durable Objects Write-Budget, Zero-Index-Amplification & Ping-Pong Prevention Suite
+  const workerSrc333 = await fs.readFile(path.join(ROOT, 'cloudflare-worker', 'worker.js'), 'utf8');
+  const apiSrc333 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'api.js'), 'utf8');
+  const javaSvc333 = await fs.readFile(
+    path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'),
+    'utf8'
+  );
+
+  assert.ok(!/CREATE INDEX IF NOT EXISTS/i.test(workerSrc333), 'worker.js schema must have ZERO redundant CREATE INDEX statements');
+  for (const dropIdx of [
+    'DROP INDEX IF EXISTS idx_trip_day_line',
+    'DROP INDEX IF EXISTS idx_unit_line',
+    'DROP INDEX IF EXISTS idx_fleet_cars_line',
+    'DROP INDEX IF EXISTS idx_fleet_drivers_line',
+    'DROP INDEX IF EXISTS idx_cap_line_tipo',
+    'DROP INDEX IF EXISTS idx_learned_shift_line',
+    'DROP INDEX IF EXISTS idx_daily_obs_day_line',
+    'DROP INDEX IF EXISTS idx_live_hor_day_line',
+    'DROP INDEX IF EXISTS idx_live_hor_win_day'
+  ]) {
+    assert.ok(workerSrc333.includes(dropIdx), `worker.js must drop redundant index: ${dropIdx}`);
+  }
+  assert.ok(!apiSrc333.includes('desvioBucket'), 'api.js reportFleetSeen must NOT key on noisy desvioBucket');
+  assert.ok(apiSrc333.includes('nowMs - prev.ts < 600000'), 'api.js reportFleetSeen passive dedup must be 600000ms (10m)');
+  assert.ok(
+    javaSvc333.includes('fw.lastFallbackSearchMs == 0L || nowMs - fw.lastFallbackSearchMs >= 180_000L'),
+    'DirectGpsTripService.java must throttle offline flota-buscar to 180_000L without lat==0 bypass'
+  );
+  assert.ok(
+    javaSvc333.includes('isDeadNight') && javaSvc333.includes('favNowMs - lastFavPollMs >= 60_000L'),
+    'DirectGpsTripService.java must throttle dead-night FavWatch polling to 60s'
+  );
+
+  // Live FleetMemory Durable Object write-amplification & ping-pong simulation
+  const workerMod333 = await importLocal('cloudflare-worker/worker.js');
+  const metaStore = new Map();
+  const sqlWriteLog = [];
+  const dropIndexSeen = [];
+  const mockSql = {
+    exec(query, ...params) {
+      const q = String(query || '').trim();
+      if (/^DROP INDEX IF EXISTS\s+/i.test(q)) {
+        dropIndexSeen.push(q);
+        return { toArray: () => [], rowsWritten: 0, rowsRead: 0 };
+      }
+      if (/^SELECT value FROM roster_meta WHERE key = \?/i.test(q)) {
+        const val = metaStore.get(params[0]);
+        return { toArray: () => (val !== undefined ? [{ value: val }] : []), rowsWritten: 0, rowsRead: 1 };
+      }
+      if (/^INSERT INTO roster_meta/i.test(q)) {
+        metaStore.set(params[0], params[1]);
+        sqlWriteLog.push('roster_meta');
+        return { toArray: () => [], rowsWritten: 1, rowsRead: 0 };
+      }
+      if (/^SELECT 1 AS ok FROM fleet_cars LIMIT 1/i.test(q)) {
+        return { toArray: () => [{ ok: 1 }], rowsWritten: 0, rowsRead: 1 };
+      }
+      const mIns = q.match(/^INSERT(?:\s+OR\s+IGNORE)?\s+INTO\s+(\w+)/i);
+      if (mIns) {
+        sqlWriteLog.push(mIns[1]);
+        return { toArray: () => [], rowsWritten: 1, rowsRead: 0 };
+      }
+      const mDel = q.match(/^DELETE\s+FROM\s+(\w+)/i);
+      if (mDel) {
+        sqlWriteLog.push(`DEL:${mDel[1]}`);
+        return { toArray: () => [], rowsWritten: 1, rowsRead: 0 };
+      }
+      return { toArray: () => [], rowsWritten: 0, rowsRead: 1 };
+    }
+  };
+  const doInst = new workerMod333.FleetMemory({ storage: { sql: mockSql } }, {});
+  const postDo = (pathname, payload) =>
+    doInst.fetch(
+      new Request(`https://fleet-memory${pathname}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+    );
+
+  // 1) Initial trip assignment for car 2410 (PEREZ JUAN, S3 T1)
+  await postDo('/record-trips', {
+    dayKey: '2026-12-01',
+    entries: [
+      {
+        codigoLinea: 351,
+        tripKey: '351:I-PUERTO@06:10',
+        turnoHora: '06:10',
+        coche: '2410',
+        choferNombre: 'PEREZ JUAN',
+        choferLegajo: '1234',
+        bandera: 'B NUEVO - PUERTO',
+        dirBandera: 'B NUEVO - PUERTO',
+        serviceNumber: 3,
+        turnoIndex: 1,
+        desvioSec: -30,
+        desvioRaw: '-00:30',
+        lat: -27.47,
+        lng: -58.83,
+        ultimaGps: '01/12/2026 06:20:00'
+      }
+    ]
+  });
+  assert.strictEqual(dropIndexSeen.length, 9, 'FleetMemory cold boot must drop all 9 redundant indexes once');
+  const initialWrites = sqlWriteLog.slice();
+  assert.ok(initialWrites.includes('trip_assignments'), 'Initial /record-trips must write trip_assignments immediately');
+  assert.ok(initialWrites.includes('fleet_cars'), 'Initial /record-trips must write fleet_cars immediately');
+  assert.ok(initialWrites.includes('fleet_drivers'), 'Initial /record-trips must write fleet_drivers immediately');
+  assert.ok(initialWrites.includes('fleet_daily_obs'), 'Initial /record-trips must write fleet_daily_obs immediately');
+
+  // 2) Simulate 20 alternating passive /live-city-ingest (tripKey='', flipping bandera) and /record-trips (changing desvio)
+  sqlWriteLog.length = 0;
+  for (let i = 0; i < 10; i++) {
+    await postDo('/live-city-ingest', {
+      units: [
+        {
+          codigoLinea: 351,
+          coche: '2410',
+          choferNombre: 'PEREZ JUAN',
+          choferLegajo: '1234',
+          bandera: i % 2 === 0 ? 'PUERTO - B NUEVO' : 'B NUEVO - PUERTO',
+          desvioSec: -30 - i * 15,
+          desvioRaw: `-0${i}:00`,
+          lat: -27.47 - i * 0.001,
+          lng: -58.83 - i * 0.001,
+          ultimaGps: `01/12/2026 06:${21 + i}:00`
+        }
+      ]
+    });
+    await postDo('/record-trips', {
+      dayKey: '2026-12-01',
+      entries: [
+        {
+          codigoLinea: 351,
+          tripKey: '351:I-PUERTO@06:10',
+          turnoHora: '06:10',
+          coche: '2410',
+          choferNombre: 'PEREZ JUAN',
+          choferLegajo: '1234',
+          bandera: 'B NUEVO - PUERTO',
+          dirBandera: 'B NUEVO - PUERTO',
+          serviceNumber: 3,
+          turnoIndex: 1,
+          desvioSec: -45 - i * 20,
+          desvioRaw: `-0${i}:15`,
+          lat: -27.47 - i * 0.001,
+          lng: -58.83 - i * 0.001,
+          ultimaGps: `01/12/2026 06:${21 + i}:30`
+        }
+      ]
+    });
+  }
+  assert.strictEqual(
+    sqlWriteLog.length,
+    0,
+    `Alternating passive sweeps + unchanged /record-trips must cause ZERO SQLite writes (got: ${sqlWriteLog.join(', ')})`
+  );
+  // Meanwhile live RAM MUST hold the freshest moving coordinates!
+  const liveEntry = doInst._liveRam.get('351:2410');
+  assert.ok(liveEntry && Math.abs(liveEntry.lat - (-27.479)) < 0.002, 'DO _liveRam must stay live to the second with 0 SQLite writes');
+
+  // 3) Simulate a REAL driver relevo (GOMEZ CARLOS, legajo 5678, turnoIndex 2) -> MUST persist immediately!
+  await postDo('/record-trips', {
+    dayKey: '2026-12-01',
+    entries: [
+      {
+        codigoLinea: 351,
+        tripKey: '351:I-PUERTO@14:10',
+        turnoHora: '14:10',
+        coche: '2410',
+        choferNombre: 'GOMEZ CARLOS',
+        choferLegajo: '5678',
+        bandera: 'B NUEVO - PUERTO',
+        dirBandera: 'B NUEVO - PUERTO',
+        serviceNumber: 3,
+        turnoIndex: 2,
+        lat: -27.47,
+        lng: -58.83,
+        ultimaGps: '01/12/2026 14:12:00'
+      }
+    ]
+  });
+  for (const tbl of ['trip_assignments', 'unit_last_seen', 'fleet_cars', 'fleet_drivers', 'fleet_daily_obs']) {
+    assert.ok(sqlWriteLog.includes(tbl), `Real driver relevo must IMMEDIATELY write to ${tbl}`);
+  }
+
+  // 4) /api/health?stats=1 telemetry check
+  const statsEnv = {
+    FLEET_MEMORY: {
+      idFromName: () => 'id',
+      get: () => ({ fetch: (u, init) => doInst.fetch(new Request(u, init)) })
+    }
+  };
+  const healthStatsRes = await workerMod333.default.fetch(new Request('https://worker.test/api/health?stats=1'), statsEnv, {});
+  const healthStatsJson = await healthStatsRes.json();
+  assert.strictEqual(healthStatsJson.version, '3.3.3');
+  assert.ok(healthStatsJson.doStats?.ok && healthStatsJson.doStats?.stats?.doRequests >= 20, '/api/health?stats=1 must expose live DO stats');
+
+  // 5) runLiveCityHubSweep DO ingest throttle: 1st sweep sends to DO, 2nd sweep (10s later, same driver) skips DO, 3rd sweep (relevo) sends immediately!
+  let liveIngestPosts = 0;
+  let lastIngestCount = 0;
+  const mockLiveEnv = {
+    FLEET_MEMORY: {
+      idFromName: () => 'id',
+      get: () => ({
+        fetch: async (reqUrl, init) => {
+          if (String(reqUrl).includes('/live-city-ingest')) {
+            liveIngestPosts++;
+            const b = JSON.parse(init?.body || '{}');
+            lastIngestCount = (b.units || []).length;
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+      })
+    }
+  };
+  let mockDriverName = 'PEREZ JUAN';
+  let mockDriverLeg = '1234';
+  const mockStopFetch = async (stopId) => ({
+    arribos:
+      stopId === 'CT31218'
+        ? [
+            {
+              codigoLinea: 351,
+              descripcionLinea: '106B',
+              identificadorCoche: '2499',
+              choferNombre: mockDriverName,
+              choferLegajo: mockDriverLeg,
+              identificadorChofer: `${mockDriverLeg} ${mockDriverName}`,
+              descripcionBandera: 'B NUEVO - PUERTO',
+              latitud: '-27.4701',
+              longitud: '-58.8301',
+              desvioHorario: '-01:00',
+              ultimaFechaHoraGPS: '01/12/2026 10:00:00'
+            }
+          ]
+        : []
+  });
+  const baseT = Date.now() + 600_000;
+  const pendingWait = [];
+  const fakeCtx = { waitUntil: (p) => pendingWait.push(p) };
+  await workerMod333.runLiveCityHubSweep(mockLiveEnv, fakeCtx, baseT, mockStopFetch);
+  await Promise.all(pendingWait);
+  assert.strictEqual(liveIngestPosts, 1, '1st live city sweep must persist to DO');
+
+  // 10s later (beyond 8.5s SOAP TTL, well inside 180s DO ingest TTL) with SAME driver -> 0 DO POSTs!
+  pendingWait.length = 0;
+  await workerMod333.runLiveCityHubSweep(mockLiveEnv, fakeCtx, baseT + 10_000, mockStopFetch);
+  await Promise.all(pendingWait);
+  assert.strictEqual(liveIngestPosts, 1, '2nd live city sweep 10s later with same driver must NOT hit DO');
+
+  // 20s later with driver RELEVO -> MUST hit DO immediately for the changed bus!
+  mockDriverName = 'RODRIGUEZ LUIS';
+  mockDriverLeg = '9999';
+  pendingWait.length = 0;
+  await workerMod333.runLiveCityHubSweep(mockLiveEnv, fakeCtx, baseT + 20_000, mockStopFetch);
+  await Promise.all(pendingWait);
+  assert.strictEqual(liveIngestPosts, 2, 'Live city sweep with driver relevo must immediately forward to DO');
+  assert.strictEqual(lastIngestCount, 1, 'Driver relevo pass-through must send ONLY the changed bus');
+
+  console.log('  ✓ Verified v3.3.3 (zero redundant DO indexes, 0 ping-pong SQLite writes across 20 polls, instant relevo persistence, edge DO ingest throttle & /api/health?stats=1)');
 }
 
 

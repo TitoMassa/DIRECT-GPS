@@ -510,6 +510,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     private ScheduledExecutorService speechExecutor;
     private long lastChimeMs = 0;
     private volatile long lastPollCompletedMs = 0;
+    private volatile long lastFavPollMs = 0;
 
     private ScheduledExecutorService pollExecutor;
     private ScheduledFuture<?> pollFuture;
@@ -2897,9 +2898,16 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     private void pollAllTargetsOnce() {
         if (apiBase == null || apiBase.isEmpty()) return;
 
-        // 0) Actualizar notificaciones en tiempo real de coches y choferes favoritos (1 sola llamada HTTP global)
+        // 0) Actualizar notificaciones en tiempo real de coches y choferes favoritos (1 sola llamada HTTP global;
+        //    de madrugada 01:30–04:20 ART sin colectivos se consulta cada 60s para ahorrar batería y cuota de servidor)
         if (!favEntityWatches.isEmpty()) {
-            pollFavEntitiesOnce();
+            long favNowMs = System.currentTimeMillis();
+            long artMinOfDay = (((favNowMs - 3L * 3600_000L) % 86_400_000L + 86_400_000L) % 86_400_000L) / 60_000L;
+            boolean isDeadNight = artMinOfDay >= 90L && artMinOfDay < 260L;
+            if (!isDeadNight || lastFavPollMs == 0L || favNowMs - lastFavPollMs >= 60_000L) {
+                lastFavPollMs = favNowMs;
+                pollFavEntitiesOnce();
+            }
         }
 
         // Recopilar todas las paradas únicas a consultar (1 sola llamada HTTP por parada)
@@ -3131,7 +3139,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             JSONObject matched = findMatchingFavUnit(liveUnits, fw);
             boolean isLiveNow = matched != null && matched.optBoolean("enLineaAhora", true);
 
-            if (matched == null && (nowMs - fw.lastFallbackSearchMs >= 30_000L || (fw.lat == 0 && fw.lng == 0))) {
+            if (matched == null && (fw.lastFallbackSearchMs == 0L || nowMs - fw.lastFallbackSearchMs >= 180_000L)) {
                 fw.lastFallbackSearchMs = nowMs;
                 String q = !fw.entityId.isEmpty() ? fw.entityId : fw.label;
                 JSONArray searchRes = fetchFlotaBuscarResults(q);

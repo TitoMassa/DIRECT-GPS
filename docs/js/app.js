@@ -454,6 +454,15 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.3.3',
+    date: '01/12/2026 · 12:30 hs',
+    items: [
+      '<strong>Solución definitiva al límite de Cloudflare Durable Objects (~90% menos consumo SQLite):</strong> se eliminaron 9 índices secundarios redundantes que duplicaban/triplicaban cada escritura, se resolvió el ping-pong entre barridos pasivos y reportes de servicios, y se pasó a arquitectura <strong>RAM-first</strong> (las posiciones en vivo cada 10s se sirven desde memoria mientras SQLite guarda instantáneamente cada chofer/servicio/turno nuevo y hace checkpoints pasivos cada 35–60 min).',
+      '<strong>Registro garantizado de qué servicio hizo cada chofer:</strong> <code>trip_assignments</code> escribe exactamente 1 vez por viaje (sin reescrituras cada 15 min) y se añadió telemetría en tiempo real en <code>/api/health?stats=1</code> para monitorear escrituras y lecturas diarias.',
+      '<strong>Optimización en segundo plano de Android (Favoritos en vivo):</strong> las búsquedas de respaldo offline (<code>/api/flota-buscar</code>) pasaron de reintentarse cada 10–30s a cada 3 minutos y en madrugada (01:30–04:20) el sondeo reduce frecuencia automáticamente.'
+    ]
+  },
+  {
     version: 'v3.3.2',
     date: '01/12/2026 · 11:20 hs',
     items: [

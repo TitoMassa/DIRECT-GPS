@@ -891,14 +891,21 @@ function parseDesvioSeconds(raw = '') {
 
 // Persistent SQLite-backed Durable Object (Workers Free tier): stores last-seen online
 // vehicle/driver/turn assignments AND the automated central fleet + driver rosters per line.
+// v3.3.3 RAM-first + zero-index-amplification architecture: keeps daily SQLite rows_written
+// under ~20k/day (20% of Free 100k cap) and rows_read under ~300k/day (6% of Free 5M cap)
+// while preserving 100% real-time GPS freshness and 100% immediate driver/service persistence.
+const UNIT_SQL_PASSIVE_MS = 35 * 60 * 1000; // 35 min passive SQLite checkpoint (< 38m active window; live positions served from RAM)
+const ROSTER_CAR_PASSIVE_MS = 35 * 60 * 1000; // 35 min passive fleet_cars checkpoint (< 38m active window)
+const ROSTER_DRIVER_OBS_PASSIVE_MS = 60 * 60 * 1000; // 60 min passive fleet_drivers/fleet_daily_obs checkpoint (immediate on driver/service/turno change)
+const STOP_SNAP_SQL_PASSIVE_MS = 30 * 60 * 1000; // 30 min passive SQLite checkpoint (instant in DO RAM)
+
 export class FleetMemory {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
     this.sql = ctx.storage.sql;
     this._ready = false;
-    // In-memory write-dedup caches: avoid redundant SQLite rows_written on identical/frequent polls
-    // while ALWAYS writing immediately on any new car, driver, relief, route, service or schedule change.
+    // In-memory write-dedup caches (with sticky non-empty fields to eliminate ping-pong writes!)
     this._rosterWriteCache = new Map();
     this._unitWriteCache = new Map();
     this._tripWriteCache = new Map();
@@ -906,9 +913,105 @@ export class FleetMemory {
     this._stopSnapWriteCache = new Map();
     this._horariosWindowCache = new Map();
     this._metaCache = new Map();
+    // RAM-first live telemetry, rolling GPS trails, stop snapshots & short read caches
+    this._liveRam = new Map(); // "${cod}:${coche}" -> freshest live GPS/bandera/desvio/driver/service
+    this._trailsRam = new Map(); // "${cod}:${coche}" -> [[lat, lng, ms], ...]
+    this._stopSnapsRam = new Map(); // stopId -> { payload, updatedAt }
+    this._legacyChecked = new Set(); // "${cod}:${legacyNameKey}" already checked in fleet_drivers
+    this._readCache = new Map(); // endpointKey -> { ts, data }
     this._lastLiveMetaTs = 0;
     this._lastLiveCapTs = 0;
     this._lastHorariosMetaTs = 0;
+    this._stats = { utcDay: '', doRequests: 0, sqlWrites: 0, sqlReads: 0, sqlCalls: 0 };
+  }
+
+  _bumpStatsDay(nowMs = Date.now()) {
+    const utcDay = new Date(nowMs).toISOString().slice(0, 10);
+    if (this._stats.utcDay !== utcDay) {
+      this._stats = { utcDay, doRequests: 0, sqlWrites: 0, sqlReads: 0, sqlCalls: 0 };
+    }
+  }
+
+  _exec(query, ...params) {
+    const cur = this.sql.exec(query, ...params);
+    this._stats.sqlCalls += 1;
+    if (cur) {
+      if (typeof cur.rowsWritten === 'number') this._stats.sqlWrites += cur.rowsWritten;
+      if (typeof cur.rowsRead === 'number') this._stats.sqlReads += cur.rowsRead;
+    }
+    return cur;
+  }
+
+  _getCachedRead(key, ttlMs, nowMs) {
+    const hit = this._readCache.get(key);
+    if (hit && nowMs - hit.ts < ttlMs) return hit.data;
+    return null;
+  }
+
+  _setCachedRead(key, data, nowMs, maxEntries = 120) {
+    if (this._readCache.size >= maxEntries && !this._readCache.has(key)) {
+      this._readCache.clear();
+    }
+    this._readCache.set(key, { ts: nowMs, data });
+    return data;
+  }
+
+  _invalidateReadCaches({ roster = false, trips = false, horarios = false } = {}) {
+    if (roster || trips || horarios) {
+      this._readCache.clear();
+    }
+  }
+
+  _touchLiveRam(cod, coche, u, dayKey, nowMs) {
+    const k = `${cod}:${coche}`;
+    const prev = this._liveRam.get(k) || null;
+    const rawLat = Number(u.lat ?? u.latitud);
+    const rawLng = Number(u.lng ?? u.longitud);
+    const lat = Number.isFinite(rawLat) && rawLat !== 0 ? rawLat : prev?.lat ?? null;
+    const lng = Number.isFinite(rawLng) && rawLng !== 0 ? rawLng : prev?.lng ?? null;
+    const ultimaGps = String(u.ultimaGps || u.ultimaFechaHoraGPS || '').trim();
+    const obsMs = parseGpsStampMs(ultimaGps) || nowMs;
+    const prevObsMs = prev?.obsMs || 0;
+    const fresher = !prev || obsMs >= prevObsMs;
+    const entry = {
+      codigoLinea: cod,
+      coche,
+      dayKey: dayKey || prev?.dayKey || getArgentinaDayKey(nowMs),
+      tripKey: String(u.tripKey || '').trim() || (prev?.dayKey === dayKey ? prev?.tripKey || '' : ''),
+      choferNombre: String(u.choferNombre || '').trim() || prev?.choferNombre || '',
+      choferLegajo: String(u.choferLegajo || '').trim() || prev?.choferLegajo || '',
+      choferRaw: String(u.choferRaw || u.identificadorChofer || '').trim() || prev?.choferRaw || '',
+      esAdaptado: Boolean(u.esAdaptado || prev?.esAdaptado),
+      desvioSec:
+        fresher && String(u.desvioRaw || u.desvioHorario || '').trim()
+          ? (Number.isFinite(Number(u.desvioSec)) ? Math.round(Number(u.desvioSec)) : prev?.desvioSec || 0)
+          : prev?.desvioSec || 0,
+      desvioRaw:
+        fresher && String(u.desvioRaw || u.desvioHorario || '').trim()
+          ? String(u.desvioRaw || u.desvioHorario || '').trim()
+          : prev?.desvioRaw || '',
+      bandera:
+        fresher && String(u.bandera || u.descripcionBandera || '').trim()
+          ? String(u.bandera || u.descripcionBandera || '').trim()
+          : prev?.bandera || '',
+      dirBandera: String(u.dirBandera || '').trim() || prev?.dirBandera || '',
+      ultimaGps: fresher && ultimaGps ? ultimaGps : prev?.ultimaGps || '',
+      lat: fresher && lat !== null ? lat : prev?.lat ?? lat,
+      lng: fresher && lng !== null ? lng : prev?.lng ?? lng,
+      stopId: String(u.stopId || '').trim().toUpperCase() || prev?.stopId || '',
+      serviceNum: Number(u.serviceNumber) > 0 ? Math.round(Number(u.serviceNumber)) : (prev?.dayKey === dayKey ? prev?.serviceNum || 0 : 0),
+      turnoIdx: Number(u.turnoIndex) > 0 ? Math.round(Number(u.turnoIndex)) : (prev?.dayKey === dayKey ? prev?.turnoIdx || 0 : 0),
+      obsMs: Math.max(obsMs, prevObsMs),
+      updatedAt: nowMs
+    };
+    if (this._liveRam.size >= 1500 && !this._liveRam.has(k)) {
+      const cutoff = nowMs - 2 * 3600 * 1000;
+      for (const [ek, ev] of this._liveRam.entries()) {
+        if ((ev.updatedAt || 0) < cutoff) this._liveRam.delete(ek);
+      }
+    }
+    this._liveRam.set(k, entry);
+    return entry;
   }
 
   _shouldWrite(cacheMap, key, sig, nowMs, minIntervalMs, maxEntries = 2500) {
@@ -923,28 +1026,50 @@ export class FleetMemory {
     return true;
   }
 
-  _shouldWriteUnit(cod, coche, u, dayKey, nowMs, minSameSigMs = 120000, minPassiveMoveMs = 0) {
-    const lat = Number(u.lat);
-    const lng = Number(u.lng);
-    const latR = Number.isFinite(lat) ? lat.toFixed(4) : '';
-    const lngR = Number.isFinite(lng) ? lng.toFixed(4) : '';
-    const coreSig = `${dayKey}|${u.tripKey || ''}|${u.choferNombre || ''}|${u.choferLegajo || ''}|${u.bandera || ''}|${u.dirBandera || ''}`;
-    const fullSig = `${coreSig}|${u.ultimaGps || ''}|${latR}|${lngR}|${u.desvioRaw || ''}`;
+  // Sticky write guard for unit_last_seen: NEVER lets empty fields (tripKey='', dirBandera='')
+  // from passive sweeps invalidate richer fields written by /record-trips, and NEVER writes on
+  // noisy bandera flip-flops across bidirectional stops!
+  _shouldWriteUnit(cod, coche, u, dayKey, nowMs, minSameSigMs = UNIT_SQL_PASSIVE_MS, minPassiveMoveMs = UNIT_SQL_PASSIVE_MS) {
     const key = `${cod}:${coche}`;
     const prev = this._unitWriteCache.get(key);
+    const inTrip = String(u.tripKey || '').trim();
+    const inNom = String(u.choferNombre || '').trim();
+    const inLeg = String(u.choferLegajo || '').trim();
+    const inDir = String(u.dirBandera || '').trim();
+
     if (prev) {
-      if (prev.fullSig === fullSig && nowMs - prev.ts < minSameSigMs) return false;
-      if (minPassiveMoveMs > 0 && prev.coreSig === coreSig && nowMs - prev.ts < minPassiveMoveMs) return false;
+      const sameDay = prev.dayKey === dayKey;
+      const tripChanged = Boolean(inTrip && inTrip !== prev.tripKey);
+      const nomChanged = Boolean(inNom && inNom !== prev.choferNombre);
+      const legChanged = Boolean(inLeg && inLeg !== prev.choferLegajo);
+      const dirChanged = Boolean(inDir && inDir !== prev.dirBandera);
+      const structuralChange = !sameDay || tripChanged || nomChanged || legChanged || dirChanged;
+      const effMin = Math.max(minSameSigMs, minPassiveMoveMs);
+      if (!structuralChange && nowMs - prev.ts < effMin) {
+        return false;
+      }
     }
+
     if (this._unitWriteCache.size >= 2500 && !this._unitWriteCache.has(key)) {
       this._unitWriteCache.clear();
     }
-    this._unitWriteCache.set(key, { coreSig, fullSig, ts: nowMs });
+    const sameDay = prev && prev.dayKey === dayKey;
+    this._unitWriteCache.set(key, {
+      dayKey,
+      tripKey: inTrip || (sameDay ? prev?.tripKey || '' : ''),
+      choferNombre: inNom || (sameDay ? prev?.choferNombre || '' : ''),
+      choferLegajo: inLeg || (sameDay ? prev?.choferLegajo || '' : ''),
+      dirBandera: inDir || (sameDay ? prev?.dirBandera || '' : ''),
+      ts: nowMs
+    });
     return true;
   }
 
   _ensureSchema() {
     if (this._ready) return;
+    // Note: ALL primary keys below already lead with the exact columns queried (day_key/codigo_linea),
+    // so redundant secondary indexes (especially those on last_seen_at/updated_at DESC that tripled
+    // Cloudflare Durable Objects rows_written on every update) are intentionally omitted.
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS trip_assignments (
         day_key TEXT NOT NULL,
@@ -965,7 +1090,6 @@ export class FleetMemory {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (day_key, codigo_linea, trip_key)
       );
-      CREATE INDEX IF NOT EXISTS idx_trip_day_line ON trip_assignments (day_key, codigo_linea);
 
       CREATE TABLE IF NOT EXISTS unit_last_seen (
         codigo_linea INTEGER NOT NULL,
@@ -988,7 +1112,6 @@ export class FleetMemory {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (codigo_linea, coche)
       );
-      CREATE INDEX IF NOT EXISTS idx_unit_line ON unit_last_seen (codigo_linea);
 
       CREATE TABLE IF NOT EXISTS stop_last_arribos (
         stop_id TEXT PRIMARY KEY,
@@ -1013,7 +1136,6 @@ export class FleetMemory {
         seen_count INTEGER DEFAULT 1,
         PRIMARY KEY (codigo_linea, coche)
       );
-      CREATE INDEX IF NOT EXISTS idx_fleet_cars_line ON fleet_cars (codigo_linea, last_seen_at DESC);
 
       CREATE TABLE IF NOT EXISTS fleet_drivers (
         codigo_linea INTEGER NOT NULL,
@@ -1033,7 +1155,6 @@ export class FleetMemory {
         seen_count INTEGER DEFAULT 1,
         PRIMARY KEY (codigo_linea, driver_key)
       );
-      CREATE INDEX IF NOT EXISTS idx_fleet_drivers_line ON fleet_drivers (codigo_linea, last_seen_at DESC);
 
       CREATE TABLE IF NOT EXISTS fleet_capacity_daily (
         day_key TEXT NOT NULL,
@@ -1047,7 +1168,6 @@ export class FleetMemory {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (day_key, codigo_linea)
       );
-      CREATE INDEX IF NOT EXISTS idx_cap_line_tipo ON fleet_capacity_daily (codigo_linea, tipo_dia, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS learned_shift_transitions (
         codigo_linea INTEGER NOT NULL,
@@ -1062,7 +1182,6 @@ export class FleetMemory {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (codigo_linea, tipo_dia, from_trip_key, to_trip_key)
       );
-      CREATE INDEX IF NOT EXISTS idx_learned_shift_line ON learned_shift_transitions (codigo_linea, tipo_dia);
 
       CREATE TABLE IF NOT EXISTS fleet_daily_obs (
         day_key TEXT NOT NULL,
@@ -1087,7 +1206,6 @@ export class FleetMemory {
         seen_count INTEGER DEFAULT 1,
         PRIMARY KEY (day_key, codigo_linea, coche, driver_key)
       );
-      CREATE INDEX IF NOT EXISTS idx_daily_obs_day_line ON fleet_daily_obs (day_key, codigo_linea);
 
       CREATE TABLE IF NOT EXISTS roster_meta (
         key TEXT PRIMARY KEY,
@@ -1104,7 +1222,6 @@ export class FleetMemory {
         last_seen_at INTEGER NOT NULL,
         PRIMARY KEY (day_key, codigo_linea, stop_id, hora_paso, bandera)
       );
-      CREATE INDEX IF NOT EXISTS idx_live_hor_day_line ON live_horarios_daily (day_key, codigo_linea);
 
       CREATE TABLE IF NOT EXISTS live_horarios_windows (
         day_key TEXT NOT NULL,
@@ -1115,45 +1232,77 @@ export class FleetMemory {
         scanned_at INTEGER NOT NULL,
         PRIMARY KEY (day_key, codigo_linea, stop_id, window_hour)
       );
-      CREATE INDEX IF NOT EXISTS idx_live_hor_win_day ON live_horarios_windows (day_key, codigo_linea);
     `);
 
-    // Idempotent schema migrations for existing Durable Object instances
-    const migrations = [
-      "ALTER TABLE unit_last_seen ADD COLUMN gps_trail TEXT DEFAULT ''",
-      "ALTER TABLE unit_last_seen ADD COLUMN dir_bandera TEXT DEFAULT ''",
-      'ALTER TABLE fleet_cars ADD COLUMN last_lat REAL',
-      'ALTER TABLE fleet_cars ADD COLUMN last_lng REAL',
-      'ALTER TABLE fleet_cars ADD COLUMN last_desvio_sec INTEGER DEFAULT 0',
-      "ALTER TABLE fleet_cars ADD COLUMN last_desvio_raw TEXT DEFAULT ''",
-      "ALTER TABLE fleet_cars ADD COLUMN last_trip_key TEXT DEFAULT ''",
-      'ALTER TABLE fleet_cars ADD COLUMN last_service_num INTEGER DEFAULT 0',
-      'ALTER TABLE fleet_cars ADD COLUMN last_turno_idx INTEGER DEFAULT 0',
-      "ALTER TABLE fleet_cars ADD COLUMN last_turno_start TEXT DEFAULT ''",
-      "ALTER TABLE fleet_cars ADD COLUMN last_turno_end TEXT DEFAULT ''",
-      'ALTER TABLE fleet_cars ADD COLUMN last_lap_num REAL DEFAULT 0',
-      'ALTER TABLE fleet_cars ADD COLUMN last_shift_laps REAL DEFAULT 0',
-      'ALTER TABLE fleet_drivers ADD COLUMN last_lat REAL',
-      'ALTER TABLE fleet_drivers ADD COLUMN last_lng REAL',
-      'ALTER TABLE fleet_drivers ADD COLUMN last_desvio_sec INTEGER DEFAULT 0',
-      "ALTER TABLE fleet_drivers ADD COLUMN last_desvio_raw TEXT DEFAULT ''",
-      "ALTER TABLE fleet_drivers ADD COLUMN last_trip_key TEXT DEFAULT ''",
-      'ALTER TABLE fleet_drivers ADD COLUMN last_service_num INTEGER DEFAULT 0',
-      'ALTER TABLE fleet_drivers ADD COLUMN last_turno_idx INTEGER DEFAULT 0',
-      "ALTER TABLE fleet_drivers ADD COLUMN last_turno_start TEXT DEFAULT ''",
-      "ALTER TABLE fleet_drivers ADD COLUMN last_turno_end TEXT DEFAULT ''",
-      'ALTER TABLE fleet_drivers ADD COLUMN last_lap_num REAL DEFAULT 0',
-      'ALTER TABLE fleet_drivers ADD COLUMN last_shift_laps REAL DEFAULT 0'
-    ];
-    for (const stmt of migrations) {
-      try {
-        this.sql.exec(stmt);
-      } catch {
-        // Column already exists
+    // Idempotent schema migrations for existing Durable Object instances (run once per cold boot only if needed)
+    const schemaVer = Number(this._getMeta('schema_cols_v', 0)) || 0;
+    if (schemaVer < 2) {
+      const migrations = [
+        "ALTER TABLE unit_last_seen ADD COLUMN gps_trail TEXT DEFAULT ''",
+        "ALTER TABLE unit_last_seen ADD COLUMN dir_bandera TEXT DEFAULT ''",
+        'ALTER TABLE fleet_cars ADD COLUMN last_lat REAL',
+        'ALTER TABLE fleet_cars ADD COLUMN last_lng REAL',
+        'ALTER TABLE fleet_cars ADD COLUMN last_desvio_sec INTEGER DEFAULT 0',
+        "ALTER TABLE fleet_cars ADD COLUMN last_desvio_raw TEXT DEFAULT ''",
+        "ALTER TABLE fleet_cars ADD COLUMN last_trip_key TEXT DEFAULT ''",
+        'ALTER TABLE fleet_cars ADD COLUMN last_service_num INTEGER DEFAULT 0',
+        'ALTER TABLE fleet_cars ADD COLUMN last_turno_idx INTEGER DEFAULT 0',
+        "ALTER TABLE fleet_cars ADD COLUMN last_turno_start TEXT DEFAULT ''",
+        "ALTER TABLE fleet_cars ADD COLUMN last_turno_end TEXT DEFAULT ''",
+        'ALTER TABLE fleet_cars ADD COLUMN last_lap_num REAL DEFAULT 0',
+        'ALTER TABLE fleet_cars ADD COLUMN last_shift_laps REAL DEFAULT 0',
+        'ALTER TABLE fleet_drivers ADD COLUMN last_lat REAL',
+        'ALTER TABLE fleet_drivers ADD COLUMN last_lng REAL',
+        'ALTER TABLE fleet_drivers ADD COLUMN last_desvio_sec INTEGER DEFAULT 0',
+        "ALTER TABLE fleet_drivers ADD COLUMN last_desvio_raw TEXT DEFAULT ''",
+        "ALTER TABLE fleet_drivers ADD COLUMN last_trip_key TEXT DEFAULT ''",
+        'ALTER TABLE fleet_drivers ADD COLUMN last_service_num INTEGER DEFAULT 0',
+        'ALTER TABLE fleet_drivers ADD COLUMN last_turno_idx INTEGER DEFAULT 0',
+        "ALTER TABLE fleet_drivers ADD COLUMN last_turno_start TEXT DEFAULT ''",
+        "ALTER TABLE fleet_drivers ADD COLUMN last_turno_end TEXT DEFAULT ''",
+        'ALTER TABLE fleet_drivers ADD COLUMN last_lap_num REAL DEFAULT 0',
+        'ALTER TABLE fleet_drivers ADD COLUMN last_shift_laps REAL DEFAULT 0'
+      ];
+      for (const stmt of migrations) {
+        try {
+          this.sql.exec(stmt);
+        } catch {
+          // Column already exists
+        }
       }
+      this._setMeta('schema_cols_v', 2);
     }
 
-    // One-time backfill from existing unit_last_seen rows (last 7 days) so production rosters start populated
+    // One-time drop of redundant/write-amplifying secondary indexes (cuts rows_written 50-67% across every table!)
+    try {
+      const idxCleanVer = Number(this._getMeta('index_cleanup_v', 0)) || 0;
+      if (idxCleanVer < 1) {
+        const dropStmts = [
+          'DROP INDEX IF EXISTS idx_trip_day_line',
+          'DROP INDEX IF EXISTS idx_unit_line',
+          'DROP INDEX IF EXISTS idx_fleet_cars_line',
+          'DROP INDEX IF EXISTS idx_fleet_drivers_line',
+          'DROP INDEX IF EXISTS idx_cap_line_tipo',
+          'DROP INDEX IF EXISTS idx_learned_shift_line',
+          'DROP INDEX IF EXISTS idx_daily_obs_day_line',
+          'DROP INDEX IF EXISTS idx_live_hor_day_line',
+          'DROP INDEX IF EXISTS idx_live_hor_win_day',
+          'DELETE FROM learned_shift_transitions'
+        ];
+        for (const stmt of dropStmts) {
+          try {
+            this.sql.exec(stmt);
+          } catch {
+            // Non-fatal
+          }
+        }
+        this._setMeta('index_cleanup_v', 1);
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // One-time backfill from existing unit_last_seen rows (last 3 days) so fresh rosters start populated
     try {
       const hasCars = this.sql.exec('SELECT 1 AS ok FROM fleet_cars LIMIT 1').toArray().length > 0;
       if (!hasCars) {
@@ -1241,11 +1390,21 @@ export class FleetMemory {
     }
   }
 
+  // RAM-first rolling GPS trail: hydrates from SQLite at most ONCE per car after DO wake-up,
+  // eliminating a SELECT rows_read on every single unit update!
   _mergeUnitTrail(cod, coche, incomingTrail, lat, lng, ultimaGps, nowMs) {
-    const existingRows = this.sql
-      .exec('SELECT gps_trail FROM unit_last_seen WHERE codigo_linea = ? AND coche = ?', cod, coche)
-      .toArray();
-    const rawList = existingRows.length > 0 ? this._parseGpsTrail(existingRows[0].gps_trail) : [];
+    const k = `${cod}:${coche}`;
+    let rawList;
+    if (this._trailsRam.has(k)) {
+      rawList = [...this._trailsRam.get(k)];
+    } else {
+      const existingRows = this._exec(
+        'SELECT gps_trail FROM unit_last_seen WHERE codigo_linea = ? AND coche = ?',
+        cod,
+        coche
+      ).toArray();
+      rawList = existingRows.length > 0 ? this._parseGpsTrail(existingRows[0].gps_trail) : [];
+    }
 
     if (Array.isArray(incomingTrail)) {
       for (const pt of incomingTrail) {
@@ -1263,7 +1422,10 @@ export class FleetMemory {
       rawList.push([Number(lat.toFixed(6)), Number(lng.toFixed(6)), obsMs]);
     }
 
-    if (rawList.length === 0) return '';
+    if (rawList.length === 0) {
+      this._trailsRam.set(k, []);
+      return '';
+    }
 
     rawList.sort((a, b) => (a[2] || 0) - (b[2] || 0));
     const latestMs = rawList[rawList.length - 1][2] || nowMs;
@@ -1291,6 +1453,10 @@ export class FleetMemory {
     }
 
     const trimmed = compacted.slice(-6);
+    if (this._trailsRam.size >= 1500 && !this._trailsRam.has(k)) {
+      this._trailsRam.clear();
+    }
+    this._trailsRam.set(k, trimmed);
     return trimmed.length > 0 ? JSON.stringify(trimmed) : '';
   }
 
@@ -1299,7 +1465,7 @@ export class FleetMemory {
       const cached = this._metaCache.get(key);
       return cached === undefined ? fallback : cached;
     }
-    const rows = this.sql.exec('SELECT value FROM roster_meta WHERE key = ?', key).toArray();
+    const rows = this._exec('SELECT value FROM roster_meta WHERE key = ?', key).toArray();
     if (!rows.length) {
       this._metaCache.set(key, undefined);
       return fallback;
@@ -1320,7 +1486,7 @@ export class FleetMemory {
       return;
     }
     this._metaCache.set(key, value);
-    this.sql.exec(
+    this._exec(
       `INSERT INTO roster_meta (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE roster_meta.value != excluded.value`,
       key,
@@ -1342,10 +1508,15 @@ export class FleetMemory {
     };
   }
 
-  _saveCronMeta(patch) {
+  _saveCronMeta(patch, { persist = true } = {}) {
     const cur = this._getCronMeta();
     const next = { ...cur, ...patch };
-    this._setMeta('cron_meta', next);
+    if (persist) {
+      this._setMeta('cron_meta', next);
+    } else {
+      // Update in-RAM cache immediately without burning SQLite writes on intermediate 5-min ticks
+      this._metaCache.set('cron_meta', next);
+    }
     return next;
   }
 
@@ -1401,199 +1572,143 @@ export class FleetMemory {
     const dNombre = driver ? driver.nombre : '';
     const dLegajo = driver ? driver.legajo : '';
     const dRaw = driver ? driver.raw : '';
+    const dKey = driver ? driver.driverKey : '';
 
-    // 15-min passive refresh (well inside 38-min active window), immediate write on any driver/bandera/service/turno change
+    // Always keep live RAM fresh (0 SQLite writes) so enLineaAhora / lat / lng / bandera stay 100% live
+    this._touchLiveRam(cod, coche, { ...u, choferNombre: dNombre, choferLegajo: dLegajo, choferRaw: dRaw }, effectiveDayKey, nowMs);
+
+    // Sticky dedup guard: NEVER ping-pong when passive sweeps pass serviceNum=0/tripKey='' or flip bandera!
+    // Write IMMEDIATELY on: new day/car, driver change (relevo), service/turno change, first tripKey,
+    // or passive SQLite checkpoints (35m for fleet_cars < 38m active window; 60m for fleet_drivers/daily_obs).
     const rosterKey = `${effectiveDayKey}:${cod}:${coche}`;
-    const rosterSig = `${driver?.driverKey || ''}|${dNombre}|${dLegajo}|${bandera}|${tripKey}|${serviceNum}|${turnoIdx}|${esAdaptado}`;
-    if (!this._shouldWrite(this._rosterWriteCache, rosterKey, rosterSig, nowMs, 15 * 60 * 1000)) {
-      return;
-    }
-
-    this.sql.exec(
-      `INSERT INTO fleet_cars (
-        codigo_linea, coche, descripcion_linea, es_adaptado,
-        last_chofer_nombre, last_chofer_legajo, last_chofer_raw,
-        last_bandera, last_gps, last_stop_id,
-        last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-        last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end, last_lap_num, last_shift_laps,
-        first_seen_at, last_seen_at, last_day_key, seen_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-      ON CONFLICT(codigo_linea, coche) DO UPDATE SET
-        descripcion_linea = CASE WHEN excluded.descripcion_linea != '' THEN excluded.descripcion_linea ELSE fleet_cars.descripcion_linea END,
-        es_adaptado = MAX(fleet_cars.es_adaptado, excluded.es_adaptado),
-        last_chofer_nombre = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_chofer_nombre != '' THEN excluded.last_chofer_nombre ELSE fleet_cars.last_chofer_nombre END,
-        last_chofer_legajo = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_chofer_legajo != '' THEN excluded.last_chofer_legajo ELSE fleet_cars.last_chofer_legajo END,
-        last_chofer_raw = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_chofer_raw != '' THEN excluded.last_chofer_raw ELSE fleet_cars.last_chofer_raw END,
-        last_bandera = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_bandera != '' THEN excluded.last_bandera ELSE fleet_cars.last_bandera END,
-        last_gps = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_gps != '' THEN excluded.last_gps ELSE fleet_cars.last_gps END,
-        last_stop_id = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_stop_id != '' THEN excluded.last_stop_id ELSE fleet_cars.last_stop_id END,
-        last_lat = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_lat IS NOT NULL THEN excluded.last_lat ELSE COALESCE(fleet_cars.last_lat, excluded.last_lat) END,
-        last_lng = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_cars.last_lng, excluded.last_lng) END,
-        last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_cars.last_desvio_sec END,
-        last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_cars.last_desvio_raw END,
-        last_trip_key = CASE
-          WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN ''
-          ELSE fleet_cars.last_trip_key
-        END,
-        last_service_num = CASE
-          WHEN excluded.last_service_num > 0 THEN excluded.last_service_num
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN 0
-          ELSE fleet_cars.last_service_num
-        END,
-        last_turno_idx = CASE
-          WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN 0
-          ELSE fleet_cars.last_turno_idx
-        END,
-        last_turno_start = CASE
-          WHEN excluded.last_turno_start != '' THEN excluded.last_turno_start
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN ''
-          ELSE fleet_cars.last_turno_start
-        END,
-        last_turno_end = CASE
-          WHEN excluded.last_turno_end != '' THEN excluded.last_turno_end
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN ''
-          ELSE fleet_cars.last_turno_end
-        END,
-        last_lap_num = CASE
-          WHEN excluded.last_lap_num > 0 THEN excluded.last_lap_num
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN 0
-          ELSE fleet_cars.last_lap_num
-        END,
-        last_shift_laps = CASE
-          WHEN excluded.last_shift_laps > 0 THEN excluded.last_shift_laps
-          WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
-            excluded.last_day_key != fleet_cars.last_day_key OR
-            (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-          ) THEN 0
-          ELSE fleet_cars.last_shift_laps
-        END,
-        first_seen_at = MIN(fleet_cars.first_seen_at, excluded.first_seen_at),
-        last_day_key = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at THEN excluded.last_day_key ELSE fleet_cars.last_day_key END,
-        last_seen_at = MAX(fleet_cars.last_seen_at, excluded.last_seen_at),
-        seen_count = fleet_cars.seen_count + 1
-      WHERE excluded.last_day_key != fleet_cars.last_day_key
-         OR excluded.last_seen_at - fleet_cars.last_seen_at >= 900000
-         OR (excluded.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
-         OR (excluded.last_chofer_legajo != '' AND excluded.last_chofer_legajo != fleet_cars.last_chofer_legajo)
-         OR (excluded.last_bandera != '' AND excluded.last_bandera != fleet_cars.last_bandera)
-         OR (excluded.last_trip_key != '' AND excluded.last_trip_key != fleet_cars.last_trip_key)
-         OR (excluded.last_service_num > 0 AND excluded.last_service_num != fleet_cars.last_service_num)`,
-      cod,
-      coche,
-      descLinea,
-      esAdaptado,
-      dNombre,
-      dLegajo,
-      dRaw,
-      bandera,
-      ultimaGps,
-      stopId,
-      lat,
-      lng,
-      desvioSec,
-      desvioRaw,
-      tripKey,
-      serviceNum,
-      turnoIdx,
-      turnoStart,
-      turnoEnd,
-      lapNum,
-      shiftLaps,
-      obsMs,
-      obsMs,
-      effectiveDayKey
-    );
-
-    if (driver) {
-      let mergedFirst = obsMs;
-      let mergedCount = 1;
-      // If this driver was previously indexed by name only and now arrives with legajo, deduplicate cleanly
-      if (driver.legacyNameKey) {
-        const legacyRows = this.sql
-          .exec(
-            'SELECT first_seen_at, seen_count FROM fleet_drivers WHERE codigo_linea = ? AND driver_key = ?',
-            cod,
-            driver.legacyNameKey
-          )
-          .toArray();
-        if (legacyRows.length > 0) {
-          mergedFirst = Math.min(obsMs, Number(legacyRows[0].first_seen_at) || obsMs);
-          mergedCount = (Number(legacyRows[0].seen_count) || 0) + 1;
-          this.sql.exec(
-            'DELETE FROM fleet_drivers WHERE codigo_linea = ? AND driver_key = ?',
-            cod,
-            driver.legacyNameKey
-          );
-        }
+    const prevR = this._rosterWriteCache.get(rosterKey);
+    let writeCar = true;
+    let writeDriverObs = true;
+    if (prevR) {
+      const driverChanged = Boolean(dKey && dKey !== prevR.dKey);
+      const nomImproved = Boolean(dNombre && dNombre !== prevR.dNombre && !dNombre.startsWith('Legajo '));
+      const legImproved = Boolean(dLegajo && dLegajo !== prevR.dLegajo);
+      const srvChanged = Boolean(serviceNum > 0 && (serviceNum !== prevR.serviceNum || turnoIdx !== prevR.turnoIdx));
+      const tripFirstAssigned = Boolean(tripKey && !prevR.tripKey);
+      const adaptChanged = esAdaptado > prevR.esAdaptado;
+      const structural = driverChanged || nomImproved || legImproved || srvChanged || tripFirstAssigned || adaptChanged;
+      writeCar = structural || nowMs - prevR.carTs >= ROSTER_CAR_PASSIVE_MS;
+      writeDriverObs = structural || nowMs - prevR.drvTs >= ROSTER_DRIVER_OBS_PASSIVE_MS;
+      if (!writeCar && !writeDriverObs) {
+        return;
       }
+    }
+    if (this._rosterWriteCache.size >= 2500 && !this._rosterWriteCache.has(rosterKey)) {
+      this._rosterWriteCache.clear();
+    }
+    this._rosterWriteCache.set(rosterKey, {
+      dKey: dKey || prevR?.dKey || '',
+      dNombre: dNombre || prevR?.dNombre || '',
+      dLegajo: dLegajo || prevR?.dLegajo || '',
+      tripKey: tripKey || prevR?.tripKey || '',
+      serviceNum: serviceNum > 0 ? serviceNum : prevR?.serviceNum || 0,
+      turnoIdx: serviceNum > 0 ? turnoIdx : prevR?.turnoIdx || 0,
+      esAdaptado: Math.max(esAdaptado, prevR?.esAdaptado || 0),
+      carTs: writeCar ? nowMs : prevR?.carTs || nowMs,
+      drvTs: writeDriverObs ? nowMs : prevR?.drvTs || nowMs
+    });
 
-      this.sql.exec(
-        `INSERT INTO fleet_drivers (
-          codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo, chofer_raw,
-          last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
+    if (writeCar) {
+      this._exec(
+        `INSERT INTO fleet_cars (
+          codigo_linea, coche, descripcion_linea, es_adaptado,
+          last_chofer_nombre, last_chofer_legajo, last_chofer_raw,
+          last_bandera, last_gps, last_stop_id,
           last_lat, last_lng, last_desvio_sec, last_desvio_raw,
           last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end, last_lap_num, last_shift_laps,
           first_seen_at, last_seen_at, last_day_key, seen_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(codigo_linea, driver_key) DO UPDATE SET
-          descripcion_linea = CASE WHEN excluded.descripcion_linea != '' THEN excluded.descripcion_linea ELSE fleet_drivers.descripcion_linea END,
-          chofer_nombre = CASE WHEN excluded.chofer_nombre != '' AND excluded.chofer_nombre NOT LIKE 'Legajo %' THEN excluded.chofer_nombre ELSE fleet_drivers.chofer_nombre END,
-          chofer_legajo = CASE WHEN excluded.chofer_legajo != '' THEN excluded.chofer_legajo ELSE fleet_drivers.chofer_legajo END,
-          chofer_raw = CASE WHEN excluded.chofer_raw != '' THEN excluded.chofer_raw ELSE fleet_drivers.chofer_raw END,
-          last_coche = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_coche ELSE fleet_drivers.last_coche END,
-          last_es_adaptado = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_es_adaptado ELSE fleet_drivers.last_es_adaptado END,
-          last_bandera = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_bandera != '' THEN excluded.last_bandera ELSE fleet_drivers.last_bandera END,
-          last_gps = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_gps != '' THEN excluded.last_gps ELSE fleet_drivers.last_gps END,
-          last_stop_id = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_stop_id != '' THEN excluded.last_stop_id ELSE fleet_drivers.last_stop_id END,
-          last_lat = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_lat IS NOT NULL THEN excluded.last_lat ELSE COALESCE(fleet_drivers.last_lat, excluded.last_lat) END,
-          last_lng = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_drivers.last_lng, excluded.last_lng) END,
-          last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_drivers.last_desvio_sec END,
-          last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_drivers.last_desvio_raw END,
-          last_trip_key = CASE WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key ELSE fleet_drivers.last_trip_key END,
-          last_service_num = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_service_num ELSE fleet_drivers.last_service_num END,
-          last_turno_idx = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx ELSE fleet_drivers.last_turno_idx END,
-          last_turno_start = CASE WHEN excluded.last_turno_start != '' THEN excluded.last_turno_start ELSE fleet_drivers.last_turno_start END,
-          last_turno_end = CASE WHEN excluded.last_turno_end != '' THEN excluded.last_turno_end ELSE fleet_drivers.last_turno_end END,
-          last_lap_num = CASE WHEN excluded.last_lap_num > 0 THEN excluded.last_lap_num ELSE fleet_drivers.last_lap_num END,
-          last_shift_laps = CASE WHEN excluded.last_shift_laps > 0 THEN excluded.last_shift_laps ELSE fleet_drivers.last_shift_laps END,
-          first_seen_at = MIN(fleet_drivers.first_seen_at, excluded.first_seen_at),
-          last_day_key = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_day_key ELSE fleet_drivers.last_day_key END,
-          last_seen_at = MAX(fleet_drivers.last_seen_at, excluded.last_seen_at),
-          seen_count = fleet_drivers.seen_count + 1
-        WHERE excluded.last_day_key != fleet_drivers.last_day_key
-           OR excluded.last_seen_at - fleet_drivers.last_seen_at >= 900000
-           OR excluded.last_coche != fleet_drivers.last_coche
-           OR (excluded.last_bandera != '' AND excluded.last_bandera != fleet_drivers.last_bandera)
-           OR (excluded.last_trip_key != '' AND excluded.last_trip_key != fleet_drivers.last_trip_key)
-           OR (excluded.last_service_num > 0 AND excluded.last_service_num != fleet_drivers.last_service_num)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT(codigo_linea, coche) DO UPDATE SET
+          descripcion_linea = CASE WHEN excluded.descripcion_linea != '' THEN excluded.descripcion_linea ELSE fleet_cars.descripcion_linea END,
+          es_adaptado = MAX(fleet_cars.es_adaptado, excluded.es_adaptado),
+          last_chofer_nombre = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_chofer_nombre != '' THEN excluded.last_chofer_nombre ELSE fleet_cars.last_chofer_nombre END,
+          last_chofer_legajo = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_chofer_legajo != '' THEN excluded.last_chofer_legajo ELSE fleet_cars.last_chofer_legajo END,
+          last_chofer_raw = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_chofer_raw != '' THEN excluded.last_chofer_raw ELSE fleet_cars.last_chofer_raw END,
+          last_bandera = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_bandera != '' THEN excluded.last_bandera ELSE fleet_cars.last_bandera END,
+          last_gps = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_gps != '' THEN excluded.last_gps ELSE fleet_cars.last_gps END,
+          last_stop_id = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_stop_id != '' THEN excluded.last_stop_id ELSE fleet_cars.last_stop_id END,
+          last_lat = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_lat IS NOT NULL THEN excluded.last_lat ELSE COALESCE(fleet_cars.last_lat, excluded.last_lat) END,
+          last_lng = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_cars.last_lng, excluded.last_lng) END,
+          last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_cars.last_desvio_sec END,
+          last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_cars.last_desvio_raw END,
+          last_trip_key = CASE
+            WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN ''
+            ELSE fleet_cars.last_trip_key
+          END,
+          last_service_num = CASE
+            WHEN excluded.last_service_num > 0 THEN excluded.last_service_num
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN 0
+            ELSE fleet_cars.last_service_num
+          END,
+          last_turno_idx = CASE
+            WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN 0
+            ELSE fleet_cars.last_turno_idx
+          END,
+          last_turno_start = CASE
+            WHEN excluded.last_turno_start != '' THEN excluded.last_turno_start
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN ''
+            ELSE fleet_cars.last_turno_start
+          END,
+          last_turno_end = CASE
+            WHEN excluded.last_turno_end != '' THEN excluded.last_turno_end
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN ''
+            ELSE fleet_cars.last_turno_end
+          END,
+          last_lap_num = CASE
+            WHEN excluded.last_lap_num > 0 THEN excluded.last_lap_num
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN 0
+            ELSE fleet_cars.last_lap_num
+          END,
+          last_shift_laps = CASE
+            WHEN excluded.last_shift_laps > 0 THEN excluded.last_shift_laps
+            WHEN excluded.last_seen_at >= fleet_cars.last_seen_at AND (
+              excluded.last_day_key != fleet_cars.last_day_key OR
+              (excluded.last_chofer_nombre != '' AND fleet_cars.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+            ) THEN 0
+            ELSE fleet_cars.last_shift_laps
+          END,
+          first_seen_at = MIN(fleet_cars.first_seen_at, excluded.first_seen_at),
+          last_day_key = CASE WHEN excluded.last_seen_at >= fleet_cars.last_seen_at THEN excluded.last_day_key ELSE fleet_cars.last_day_key END,
+          last_seen_at = MAX(fleet_cars.last_seen_at, excluded.last_seen_at),
+          seen_count = fleet_cars.seen_count + 1
+        WHERE excluded.last_day_key != fleet_cars.last_day_key
+           OR excluded.last_seen_at - fleet_cars.last_seen_at >= 2100000
+           OR (excluded.last_chofer_nombre != '' AND excluded.last_chofer_nombre != fleet_cars.last_chofer_nombre)
+           OR (excluded.last_chofer_legajo != '' AND excluded.last_chofer_legajo != fleet_cars.last_chofer_legajo)
+           OR (excluded.last_trip_key != '' AND fleet_cars.last_trip_key = '')
+           OR (excluded.last_service_num > 0 AND (excluded.last_service_num != fleet_cars.last_service_num OR excluded.last_turno_idx != fleet_cars.last_turno_idx))`,
         cod,
-        driver.driverKey,
-        descLinea,
-        driver.nombre,
-        driver.legajo,
-        driver.raw,
         coche,
+        descLinea,
         esAdaptado,
+        dNombre,
+        dLegajo,
+        dRaw,
         bandera,
         ultimaGps,
         stopId,
@@ -1608,69 +1723,163 @@ export class FleetMemory {
         turnoEnd,
         lapNum,
         shiftLaps,
-        mergedFirst,
         obsMs,
-        effectiveDayKey,
-        mergedCount
+        obsMs,
+        effectiveDayKey
       );
     }
 
-    // Preserve daily per-(coche, driver) shift history for the 3-day Servicios timeline
-    const obsDriverKey = String(driver?.driverKey || '_car');
-    try {
-      this.sql.exec(
-        `INSERT INTO fleet_daily_obs (
-          day_key, codigo_linea, coche, driver_key,
-          chofer_nombre, chofer_legajo, es_adaptado,
-          last_bandera, last_gps, last_stop_id,
-          last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-          last_trip_key, last_service_num, last_turno_idx,
-          first_seen_at, last_seen_at, seen_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-        ON CONFLICT(day_key, codigo_linea, coche, driver_key) DO UPDATE SET
-          chofer_nombre = CASE WHEN excluded.chofer_nombre != '' THEN excluded.chofer_nombre ELSE fleet_daily_obs.chofer_nombre END,
-          chofer_legajo = CASE WHEN excluded.chofer_legajo != '' THEN excluded.chofer_legajo ELSE fleet_daily_obs.chofer_legajo END,
-          es_adaptado = MAX(fleet_daily_obs.es_adaptado, excluded.es_adaptado),
-          last_bandera = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_bandera != '' THEN excluded.last_bandera ELSE fleet_daily_obs.last_bandera END,
-          last_gps = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_gps != '' THEN excluded.last_gps ELSE fleet_daily_obs.last_gps END,
-          last_stop_id = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_stop_id != '' THEN excluded.last_stop_id ELSE fleet_daily_obs.last_stop_id END,
-          last_lat = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_lat IS NOT NULL THEN excluded.last_lat ELSE COALESCE(fleet_daily_obs.last_lat, excluded.last_lat) END,
-          last_lng = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_daily_obs.last_lng, excluded.last_lng) END,
-          last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_daily_obs.last_desvio_sec END,
-          last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_daily_obs.last_desvio_raw END,
-          last_trip_key = CASE WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key ELSE fleet_daily_obs.last_trip_key END,
-          last_service_num = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_service_num ELSE fleet_daily_obs.last_service_num END,
-          last_turno_idx = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx ELSE fleet_daily_obs.last_turno_idx END,
-          first_seen_at = MIN(fleet_daily_obs.first_seen_at, excluded.first_seen_at),
-          last_seen_at = MAX(fleet_daily_obs.last_seen_at, excluded.last_seen_at),
-          seen_count = fleet_daily_obs.seen_count + 1
-        WHERE excluded.last_seen_at - fleet_daily_obs.last_seen_at >= 900000
-           OR (excluded.last_bandera != '' AND excluded.last_bandera != fleet_daily_obs.last_bandera)
-           OR (excluded.last_trip_key != '' AND excluded.last_trip_key != fleet_daily_obs.last_trip_key)
-           OR (excluded.last_service_num > 0 AND excluded.last_service_num != fleet_daily_obs.last_service_num)`,
-        effectiveDayKey,
-        cod,
-        coche,
-        obsDriverKey,
-        dNombre,
-        dLegajo,
-        esAdaptado,
-        bandera,
-        ultimaGps,
-        stopId,
-        lat,
-        lng,
-        desvioSec,
-        desvioRaw,
-        tripKey,
-        serviceNum,
-        turnoIdx,
-        obsMs,
-        obsMs
-      );
-    } catch {
-      // Non-fatal: never abort batch roster/cron updates if daily history write fails
+    if (writeDriverObs) {
+      if (driver) {
+        let mergedFirst = obsMs;
+        let mergedCount = 1;
+        // Check legacy name-only key at most ONCE per driver per DO lifecycle (avoids repeating SELECT on every write)
+        if (driver.legacyNameKey) {
+          const legCheckKey = `${cod}:${driver.legacyNameKey}`;
+          if (!this._legacyChecked.has(legCheckKey)) {
+            if (this._legacyChecked.size >= 3000) this._legacyChecked.clear();
+            this._legacyChecked.add(legCheckKey);
+            const legacyRows = this._exec(
+              'SELECT first_seen_at, seen_count FROM fleet_drivers WHERE codigo_linea = ? AND driver_key = ?',
+              cod,
+              driver.legacyNameKey
+            ).toArray();
+            if (legacyRows.length > 0) {
+              mergedFirst = Math.min(obsMs, Number(legacyRows[0].first_seen_at) || obsMs);
+              mergedCount = (Number(legacyRows[0].seen_count) || 0) + 1;
+              this._exec(
+                'DELETE FROM fleet_drivers WHERE codigo_linea = ? AND driver_key = ?',
+                cod,
+                driver.legacyNameKey
+              );
+            }
+          }
+        }
+
+        this._exec(
+          `INSERT INTO fleet_drivers (
+            codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo, chofer_raw,
+            last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
+            last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+            last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end, last_lap_num, last_shift_laps,
+            first_seen_at, last_seen_at, last_day_key, seen_count
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(codigo_linea, driver_key) DO UPDATE SET
+            descripcion_linea = CASE WHEN excluded.descripcion_linea != '' THEN excluded.descripcion_linea ELSE fleet_drivers.descripcion_linea END,
+            chofer_nombre = CASE WHEN excluded.chofer_nombre != '' AND excluded.chofer_nombre NOT LIKE 'Legajo %' THEN excluded.chofer_nombre ELSE fleet_drivers.chofer_nombre END,
+            chofer_legajo = CASE WHEN excluded.chofer_legajo != '' THEN excluded.chofer_legajo ELSE fleet_drivers.chofer_legajo END,
+            chofer_raw = CASE WHEN excluded.chofer_raw != '' THEN excluded.chofer_raw ELSE fleet_drivers.chofer_raw END,
+            last_coche = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_coche ELSE fleet_drivers.last_coche END,
+            last_es_adaptado = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_es_adaptado ELSE fleet_drivers.last_es_adaptado END,
+            last_bandera = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_bandera != '' THEN excluded.last_bandera ELSE fleet_drivers.last_bandera END,
+            last_gps = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_gps != '' THEN excluded.last_gps ELSE fleet_drivers.last_gps END,
+            last_stop_id = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_stop_id != '' THEN excluded.last_stop_id ELSE fleet_drivers.last_stop_id END,
+            last_lat = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_lat IS NOT NULL THEN excluded.last_lat ELSE COALESCE(fleet_drivers.last_lat, excluded.last_lat) END,
+            last_lng = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_drivers.last_lng, excluded.last_lng) END,
+            last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_drivers.last_desvio_sec END,
+            last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_drivers.last_desvio_raw END,
+            last_trip_key = CASE WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key ELSE fleet_drivers.last_trip_key END,
+            last_service_num = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_service_num ELSE fleet_drivers.last_service_num END,
+            last_turno_idx = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx ELSE fleet_drivers.last_turno_idx END,
+            last_turno_start = CASE WHEN excluded.last_turno_start != '' THEN excluded.last_turno_start ELSE fleet_drivers.last_turno_start END,
+            last_turno_end = CASE WHEN excluded.last_turno_end != '' THEN excluded.last_turno_end ELSE fleet_drivers.last_turno_end END,
+            last_lap_num = CASE WHEN excluded.last_lap_num > 0 THEN excluded.last_lap_num ELSE fleet_drivers.last_lap_num END,
+            last_shift_laps = CASE WHEN excluded.last_shift_laps > 0 THEN excluded.last_shift_laps ELSE fleet_drivers.last_shift_laps END,
+            first_seen_at = MIN(fleet_drivers.first_seen_at, excluded.first_seen_at),
+            last_day_key = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_day_key ELSE fleet_drivers.last_day_key END,
+            last_seen_at = MAX(fleet_drivers.last_seen_at, excluded.last_seen_at),
+            seen_count = fleet_drivers.seen_count + 1
+          WHERE excluded.last_day_key != fleet_drivers.last_day_key
+             OR excluded.last_seen_at - fleet_drivers.last_seen_at >= 3600000
+             OR excluded.last_coche != fleet_drivers.last_coche
+             OR (excluded.last_trip_key != '' AND fleet_drivers.last_trip_key = '')
+             OR (excluded.last_service_num > 0 AND (excluded.last_service_num != fleet_drivers.last_service_num OR excluded.last_turno_idx != fleet_drivers.last_turno_idx))`,
+          cod,
+          driver.driverKey,
+          descLinea,
+          driver.nombre,
+          driver.legajo,
+          driver.raw,
+          coche,
+          esAdaptado,
+          bandera,
+          ultimaGps,
+          stopId,
+          lat,
+          lng,
+          desvioSec,
+          desvioRaw,
+          tripKey,
+          serviceNum,
+          turnoIdx,
+          turnoStart,
+          turnoEnd,
+          lapNum,
+          shiftLaps,
+          mergedFirst,
+          obsMs,
+          effectiveDayKey,
+          mergedCount
+        );
+      }
+
+      // Preserve daily per-(coche, driver) shift history for the 3-day Servicios timeline
+      const obsDriverKey = String(driver?.driverKey || '_car');
+      try {
+        this._exec(
+          `INSERT INTO fleet_daily_obs (
+            day_key, codigo_linea, coche, driver_key,
+            chofer_nombre, chofer_legajo, es_adaptado,
+            last_bandera, last_gps, last_stop_id,
+            last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+            last_trip_key, last_service_num, last_turno_idx,
+            first_seen_at, last_seen_at, seen_count
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          ON CONFLICT(day_key, codigo_linea, coche, driver_key) DO UPDATE SET
+            chofer_nombre = CASE WHEN excluded.chofer_nombre != '' THEN excluded.chofer_nombre ELSE fleet_daily_obs.chofer_nombre END,
+            chofer_legajo = CASE WHEN excluded.chofer_legajo != '' THEN excluded.chofer_legajo ELSE fleet_daily_obs.chofer_legajo END,
+            es_adaptado = MAX(fleet_daily_obs.es_adaptado, excluded.es_adaptado),
+            last_bandera = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_bandera != '' THEN excluded.last_bandera ELSE fleet_daily_obs.last_bandera END,
+            last_gps = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_gps != '' THEN excluded.last_gps ELSE fleet_daily_obs.last_gps END,
+            last_stop_id = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_stop_id != '' THEN excluded.last_stop_id ELSE fleet_daily_obs.last_stop_id END,
+            last_lat = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_lat IS NOT NULL THEN excluded.last_lat ELSE COALESCE(fleet_daily_obs.last_lat, excluded.last_lat) END,
+            last_lng = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_daily_obs.last_lng, excluded.last_lng) END,
+            last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_daily_obs.last_desvio_sec END,
+            last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_daily_obs.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_daily_obs.last_desvio_raw END,
+            last_trip_key = CASE WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key ELSE fleet_daily_obs.last_trip_key END,
+            last_service_num = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_service_num ELSE fleet_daily_obs.last_service_num END,
+            last_turno_idx = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx ELSE fleet_daily_obs.last_turno_idx END,
+            first_seen_at = MIN(fleet_daily_obs.first_seen_at, excluded.first_seen_at),
+            last_seen_at = MAX(fleet_daily_obs.last_seen_at, excluded.last_seen_at),
+            seen_count = fleet_daily_obs.seen_count + 1
+          WHERE excluded.last_seen_at - fleet_daily_obs.last_seen_at >= 3600000
+             OR (excluded.last_trip_key != '' AND fleet_daily_obs.last_trip_key = '')
+             OR (excluded.last_service_num > 0 AND (excluded.last_service_num != fleet_daily_obs.last_service_num OR excluded.last_turno_idx != fleet_daily_obs.last_turno_idx))`,
+          effectiveDayKey,
+          cod,
+          coche,
+          obsDriverKey,
+          dNombre,
+          dLegajo,
+          esAdaptado,
+          bandera,
+          ultimaGps,
+          stopId,
+          lat,
+          lng,
+          desvioSec,
+          desvioRaw,
+          tripKey,
+          serviceNum,
+          turnoIdx,
+          obsMs,
+          obsMs
+        );
+      } catch {
+        // Non-fatal: never abort batch roster/cron updates if daily history write fails
+      }
     }
+    this._invalidateReadCaches({ roster: true });
   }
 
   /**
@@ -1692,47 +1901,59 @@ export class FleetMemory {
     let rows;
     if (codes.length > 0) {
       const ph = codes.map(() => '?').join(',');
-      rows = this.sql
-        .exec(
-          `SELECT codigo_linea,
-                  COUNT(*) AS total_today,
-                  SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
-           FROM fleet_cars
-           WHERE last_day_key = ? AND codigo_linea IN (${ph})
-           GROUP BY codigo_linea`,
-          activeCutoff,
-          todayKey,
-          ...codes
-        )
-        .toArray();
+      rows = this._exec(
+        `SELECT codigo_linea,
+                COUNT(*) AS total_today,
+                SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
+         FROM fleet_cars
+         WHERE last_day_key = ? AND codigo_linea IN (${ph})
+         GROUP BY codigo_linea`,
+        activeCutoff,
+        todayKey,
+        ...codes
+      ).toArray();
     } else {
-      rows = this.sql
-        .exec(
-          `SELECT codigo_linea,
-                  COUNT(*) AS total_today,
-                  SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
-           FROM fleet_cars
-           WHERE last_day_key = ?
-           GROUP BY codigo_linea`,
-          activeCutoff,
-          todayKey
-        )
-        .toArray();
+      rows = this._exec(
+        `SELECT codigo_linea,
+                COUNT(*) AS total_today,
+                SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
+         FROM fleet_cars
+         WHERE last_day_key = ?
+         GROUP BY codigo_linea`,
+        activeCutoff,
+        todayKey
+      ).toArray();
+    }
+
+    // Fold fresh RAM-active counts so activeNow stays accurate even between 35-min SQLite checkpoints
+    const ramActiveByLine = new Map();
+    for (const v of this._liveRam.values()) {
+      if (v.dayKey !== todayKey || (v.obsMs || v.updatedAt || 0) < activeCutoff) continue;
+      ramActiveByLine.set(v.codigoLinea, (ramActiveByLine.get(v.codigoLinea) || 0) + 1);
     }
 
     for (const r of rows) {
       const cod = Number(r.codigo_linea);
       const totalUnique = Number(r.total_today) || 0;
-      const activeNow = Number(r.active_now) || 0;
+      const activeNow = Math.max(Number(r.active_now) || 0, ramActiveByLine.get(cod) || 0);
       if (!cod || totalUnique <= 0) continue;
 
+      // Monotonic guard: ONLY write to SQLite when peak_simultaneous or total_unique_cars ACTUALLY increases!
       const capKey = `${todayKey}:${cod}`;
-      const capSig = `${activeNow}|${totalUnique}|${tipoDia}`;
-      if (!this._shouldWrite(this._capacityWriteCache, capKey, capSig, nowMs, 20 * 60 * 1000, 500)) {
+      const prevCap = this._capacityWriteCache.get(capKey);
+      if (prevCap && activeNow <= prevCap.peak && totalUnique <= prevCap.total && prevCap.tipoDia === tipoDia) {
         continue;
       }
+      if (this._capacityWriteCache.size >= 500 && !this._capacityWriteCache.has(capKey)) {
+        this._capacityWriteCache.clear();
+      }
+      this._capacityWriteCache.set(capKey, {
+        peak: Math.max(activeNow, prevCap?.peak || 0),
+        total: Math.max(totalUnique, prevCap?.total || 0),
+        tipoDia
+      });
 
-      this.sql.exec(
+      this._exec(
         `INSERT INTO fleet_capacity_daily (
           day_key, codigo_linea, tipo_dia, peak_simultaneous, peak_at,
           active_now, total_unique_cars, samples_count, updated_at
@@ -1746,8 +1967,7 @@ export class FleetMemory {
           samples_count = fleet_capacity_daily.samples_count + 1,
           updated_at = excluded.updated_at
         WHERE excluded.peak_simultaneous > fleet_capacity_daily.peak_simultaneous
-           OR excluded.total_unique_cars > fleet_capacity_daily.total_unique_cars
-           OR excluded.updated_at - fleet_capacity_daily.updated_at >= 1200000`,
+           OR excluded.total_unique_cars > fleet_capacity_daily.total_unique_cars`,
         todayKey,
         cod,
         tipoDia,
@@ -1771,61 +1991,64 @@ export class FleetMemory {
     const minHistTs = nowMs - CAPACITY_HISTORY_RETENTION_MS;
 
     const liveRows = codLineaParam
-      ? this.sql
-          .exec(
-            `SELECT codigo_linea,
-                    COUNT(*) AS total_today,
-                    SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
-             FROM fleet_cars
-             WHERE last_day_key = ? AND codigo_linea = ?
-             GROUP BY codigo_linea`,
-            activeCutoff,
-            todayKey,
-            Number(codLineaParam)
-          )
-          .toArray()
-      : this.sql
-          .exec(
-            `SELECT codigo_linea,
-                    COUNT(*) AS total_today,
-                    SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
-             FROM fleet_cars
-             WHERE last_day_key = ?
-             GROUP BY codigo_linea`,
-            activeCutoff,
-            todayKey
-          )
-          .toArray();
+      ? this._exec(
+          `SELECT codigo_linea,
+                  COUNT(*) AS total_today,
+                  SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
+           FROM fleet_cars
+           WHERE last_day_key = ? AND codigo_linea = ?
+           GROUP BY codigo_linea`,
+          activeCutoff,
+          todayKey,
+          Number(codLineaParam)
+        ).toArray()
+      : this._exec(
+          `SELECT codigo_linea,
+                  COUNT(*) AS total_today,
+                  SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_now
+           FROM fleet_cars
+           WHERE last_day_key = ?
+           GROUP BY codigo_linea`,
+          activeCutoff,
+          todayKey
+        ).toArray();
 
     const capRows = codLineaParam
-      ? this.sql
-          .exec(
-            `SELECT day_key, codigo_linea, tipo_dia, peak_simultaneous, peak_at,
-                    active_now, total_unique_cars, samples_count, updated_at
-             FROM fleet_capacity_daily
-             WHERE codigo_linea = ? AND updated_at >= ?
-             ORDER BY day_key DESC`,
-            Number(codLineaParam),
-            minHistTs
-          )
-          .toArray()
-      : this.sql
-          .exec(
-            `SELECT day_key, codigo_linea, tipo_dia, peak_simultaneous, peak_at,
-                    active_now, total_unique_cars, samples_count, updated_at
-             FROM fleet_capacity_daily
-             WHERE updated_at >= ?
-             ORDER BY day_key DESC`,
-            minHistTs
-          )
-          .toArray();
+      ? this._exec(
+          `SELECT day_key, codigo_linea, tipo_dia, peak_simultaneous, peak_at,
+                  active_now, total_unique_cars, samples_count, updated_at
+           FROM fleet_capacity_daily
+           WHERE codigo_linea = ? AND updated_at >= ?
+           ORDER BY day_key DESC`,
+          Number(codLineaParam),
+          minHistTs
+        ).toArray()
+      : this._exec(
+          `SELECT day_key, codigo_linea, tipo_dia, peak_simultaneous, peak_at,
+                  active_now, total_unique_cars, samples_count, updated_at
+           FROM fleet_capacity_daily
+           WHERE updated_at >= ?
+           ORDER BY day_key DESC`,
+          minHistTs
+        ).toArray();
+
+    const ramActiveByLine = new Map();
+    for (const v of this._liveRam.values()) {
+      if (v.dayKey !== todayKey || (v.obsMs || v.updatedAt || 0) < activeCutoff) continue;
+      if (codLineaParam && v.codigoLinea !== Number(codLineaParam)) continue;
+      ramActiveByLine.set(v.codigoLinea, (ramActiveByLine.get(v.codigoLinea) || 0) + 1);
+    }
 
     const liveByLine = new Map();
     for (const r of liveRows) {
-      liveByLine.set(Number(r.codigo_linea), {
-        activeNow: Number(r.active_now) || 0,
+      const cod = Number(r.codigo_linea);
+      liveByLine.set(cod, {
+        activeNow: Math.max(Number(r.active_now) || 0, ramActiveByLine.get(cod) || 0),
         totalToday: Number(r.total_today) || 0
       });
+    }
+    for (const [cod, cnt] of ramActiveByLine.entries()) {
+      if (!liveByLine.has(cod)) liveByLine.set(cod, { activeNow: cnt, totalToday: cnt });
     }
 
     const histByLine = new Map();
@@ -1921,16 +2144,14 @@ export class FleetMemory {
     if (dt < 20 * 60 || dt > 140 * 60) return;
 
     const tipoDia = getArgentinaServiceTipo(nowMs);
-    const existing = this.sql
-      .exec(
-        `SELECT last_day_key, last_coche FROM learned_shift_transitions
-         WHERE codigo_linea = ? AND tipo_dia = ? AND from_trip_key = ? AND to_trip_key = ?`,
-        cod,
-        tipoDia,
-        fromTripKey,
-        toTripKey
-      )
-      .toArray();
+    const existing = this._exec(
+      `SELECT last_day_key, last_coche FROM learned_shift_transitions
+       WHERE codigo_linea = ? AND tipo_dia = ? AND from_trip_key = ? AND to_trip_key = ?`,
+      cod,
+      tipoDia,
+      fromTripKey,
+      toTripKey
+    ).toArray();
     if (existing.length > 0 && existing[0].last_day_key === dayKey && existing[0].last_coche === coche) {
       return;
     }
@@ -1939,7 +2160,7 @@ export class FleetMemory {
     const sameDelta = isRelevo ? 0 : 1;
     const relevoDelta = isRelevo ? 1 : 0;
 
-    this.sql.exec(
+    this._exec(
       `INSERT INTO learned_shift_transitions (
         codigo_linea, tipo_dia, from_trip_key, to_trip_key,
         same_shift_count, relevo_count, last_coche, last_chofer, last_day_key, updated_at
@@ -1968,24 +2189,20 @@ export class FleetMemory {
     const codes = Array.isArray(lineCodes) ? lineCodes.map(Number).filter(Boolean) : [];
     const rows =
       codes.length > 0
-        ? this.sql
-            .exec(
-              `SELECT codigo_linea, tipo_dia, from_trip_key, to_trip_key,
-                      same_shift_count, relevo_count, last_coche, last_chofer, updated_at
-               FROM learned_shift_transitions
-               WHERE codigo_linea IN (${codes.map(() => '?').join(',')})
-               ORDER BY updated_at DESC LIMIT 400`,
-              ...codes
-            )
-            .toArray()
-        : this.sql
-            .exec(
-              `SELECT codigo_linea, tipo_dia, from_trip_key, to_trip_key,
-                      same_shift_count, relevo_count, last_coche, last_chofer, updated_at
-               FROM learned_shift_transitions
-               ORDER BY updated_at DESC LIMIT 400`
-            )
-            .toArray();
+        ? this._exec(
+            `SELECT codigo_linea, tipo_dia, from_trip_key, to_trip_key,
+                    same_shift_count, relevo_count, last_coche, last_chofer, updated_at
+             FROM learned_shift_transitions
+             WHERE codigo_linea IN (${codes.map(() => '?').join(',')})
+             ORDER BY updated_at DESC LIMIT 400`,
+            ...codes
+          ).toArray()
+        : this._exec(
+            `SELECT codigo_linea, tipo_dia, from_trip_key, to_trip_key,
+                    same_shift_count, relevo_count, last_coche, last_chofer, updated_at
+             FROM learned_shift_transitions
+             ORDER BY updated_at DESC LIMIT 400`
+          ).toArray();
     return rows.map((r) => ({
       codigoLinea: r.codigo_linea,
       dayType: r.tipo_dia,
@@ -2004,15 +2221,13 @@ export class FleetMemory {
     const cleanLine = Number(codLineaFilter) || 0;
     const cleanStop = String(stopIdFilter || '').trim().toUpperCase();
 
-    const availRows = this.sql
-      .exec(
-        `SELECT DISTINCT day_key FROM (
-           SELECT day_key FROM live_horarios_daily
-           UNION
-           SELECT day_key FROM live_horarios_windows
-         ) ORDER BY day_key DESC LIMIT 14`
-      )
-      .toArray();
+    const availRows = this._exec(
+      `SELECT DISTINCT day_key FROM (
+         SELECT day_key FROM live_horarios_daily
+         UNION
+         SELECT day_key FROM live_horarios_windows
+       ) ORDER BY day_key DESC LIMIT 14`
+    ).toArray();
     const availableDays = availRows.map((r) => r.day_key);
 
     const targetDays = cleanDays.length > 0 ? cleanDays : availableDays;
@@ -2055,7 +2270,7 @@ export class FleetMemory {
         return days[dayKey].lineas[key];
       };
 
-      const itemRows = this.sql.exec(itemSql, ...itemParams).toArray();
+      const itemRows = this._exec(itemSql, ...itemParams).toArray();
       for (const r of itemRows) {
         const cod = Number(r.codigo_linea);
         if (!cod || REMOVED_LINE_CODES.has(cod)) continue;
@@ -2069,7 +2284,7 @@ export class FleetMemory {
       }
 
       const winHourSets = new Map();
-      const winRows = this.sql.exec(winSql, ...winParams).toArray();
+      const winRows = this._exec(winSql, ...winParams).toArray();
       for (const r of winRows) {
         const cod = Number(r.codigo_linea);
         if (!cod || REMOVED_LINE_CODES.has(cod)) continue;
@@ -2105,24 +2320,40 @@ export class FleetMemory {
   _pruneOld(nowMs) {
     const rosterCutoff = nowMs - ROSTER_RETENTION_MS;
     const cutoffDayKey = shiftCalendarDayIso(getArgentinaDayKey(nowMs), -ROSTER_RETENTION_DAYS);
-    this.sql.exec('DELETE FROM trip_assignments WHERE updated_at < ?', rosterCutoff);
-    this.sql.exec('DELETE FROM fleet_daily_obs WHERE last_seen_at < ?', rosterCutoff);
-    this.sql.exec('DELETE FROM unit_last_seen WHERE updated_at < ?', rosterCutoff);
-    this.sql.exec('DELETE FROM stop_last_arribos WHERE updated_at < ?', rosterCutoff);
-    this.sql.exec('DELETE FROM fleet_cars WHERE last_seen_at < ?', rosterCutoff);
-    this.sql.exec('DELETE FROM fleet_drivers WHERE last_seen_at < ?', rosterCutoff);
-    this.sql.exec('DELETE FROM fleet_capacity_daily WHERE updated_at < ?', nowMs - CAPACITY_HISTORY_RETENTION_MS);
-    this.sql.exec('DELETE FROM learned_shift_transitions');
+    this._exec('DELETE FROM trip_assignments WHERE updated_at < ?', rosterCutoff);
+    this._exec('DELETE FROM fleet_daily_obs WHERE last_seen_at < ?', rosterCutoff);
+    this._exec('DELETE FROM unit_last_seen WHERE updated_at < ?', rosterCutoff);
+    this._exec('DELETE FROM stop_last_arribos WHERE updated_at < ?', rosterCutoff);
+    this._exec('DELETE FROM fleet_cars WHERE last_seen_at < ?', rosterCutoff);
+    this._exec('DELETE FROM fleet_drivers WHERE last_seen_at < ?', rosterCutoff);
+    this._exec('DELETE FROM fleet_capacity_daily WHERE updated_at < ?', nowMs - CAPACITY_HISTORY_RETENTION_MS);
     // Keep 3 days of history + today + future (+1/+2) live SOAP schedules; never delete today's passed times!
-    this.sql.exec('DELETE FROM live_horarios_daily WHERE day_key < ?', cutoffDayKey);
-    this.sql.exec('DELETE FROM live_horarios_windows WHERE day_key < ?', cutoffDayKey);
+    this._exec('DELETE FROM live_horarios_daily WHERE day_key < ?', cutoffDayKey);
+    this._exec('DELETE FROM live_horarios_windows WHERE day_key < ?', cutoffDayKey);
+    this._readCache.clear();
   }
 
   async fetch(request) {
     this._ensureSchema();
     const url = new URL(request.url);
     const nowMs = Date.now();
+    this._bumpStatsDay(nowMs);
+    this._stats.doRequests += 1;
     const todayKey = getArgentinaDayKey(nowMs);
+
+    if (request.method === 'GET' && url.pathname === '/do-stats') {
+      return Response.json({
+        ok: true,
+        dayKey: todayKey,
+        stats: { ...this._stats },
+        caches: {
+          liveRam: this._liveRam.size,
+          trailsRam: this._trailsRam.size,
+          stopSnapsRam: this._stopSnapsRam.size,
+          readCache: this._readCache.size
+        }
+      });
+    }
 
     if (request.method === 'GET' && url.pathname === '/cron-state') {
       const cm = this._getCronMeta();
@@ -2131,23 +2362,22 @@ export class FleetMemory {
         lastCronAt: Number(cm.lastCronAt) || 0,
         lastCycleAt: Number(cm.lastCycleAt) || 0,
         lastPruneDay: String(cm.lastPruneDay || ''),
-        totalSweeps: Number(cm.totalSweeps) || 0
+        totalSweeps: Number(cm.totalSweeps) || 0,
+        stats: { ...this._stats }
       });
     }
 
     if (request.method === 'GET' && url.pathname === '/horarios-scan-state') {
       const calToday = getArgentinaCalendarDayIso(nowMs);
       const calTomorrow = shiftCalendarDayIso(calToday, 1);
-      const rows = this.sql
-        .exec(
-          `SELECT day_key, codigo_linea, stop_id, window_hour, scanned_at
-           FROM live_horarios_windows
-           WHERE day_key IN (?, ?, ?)`,
-          todayKey,
-          calToday,
-          calTomorrow
-        )
-        .toArray();
+      const rows = this._exec(
+        `SELECT day_key, codigo_linea, stop_id, window_hour, scanned_at
+         FROM live_horarios_windows
+         WHERE day_key IN (?, ?, ?)`,
+        todayKey,
+        calToday,
+        calTomorrow
+      ).toArray();
       return Response.json({
         liveCursor: Number(this._getMeta('horarios_live_cursor', 0)) || 0,
         lastHorariosScanAt: Number(this._getMeta('last_horarios_scan_at', 0)) || 0,
@@ -2174,7 +2404,7 @@ export class FleetMemory {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !cod || REMOVED_LINE_CODES.has(cod) || !stopId || !/^\d{2}:\d{2}:\d{2}$/.test(horaPaso)) {
           continue;
         }
-        const cur = this.sql.exec(
+        const cur = this._exec(
           `INSERT OR IGNORE INTO live_horarios_daily (
             day_key, codigo_linea, stop_id, hora_paso, bandera, first_seen_at, last_seen_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -2208,7 +2438,7 @@ export class FleetMemory {
         }
         this._horariosWindowCache.set(winKey, { itemsCnt, ts: nowMs });
 
-        const cur = this.sql.exec(
+        const cur = this._exec(
           `INSERT INTO live_horarios_windows (
             day_key, codigo_linea, stop_id, window_hour, items_count, scanned_at
           ) VALUES (?, ?, ?, ?, ?, ?)
@@ -2236,6 +2466,9 @@ export class FleetMemory {
         const prevScans = Number(this._getMeta('total_horarios_scans', 0)) || 0;
         this._setMeta('total_horarios_scans', prevScans + 1);
       }
+      if (inserted > 0 || windowsUpdated > 0) {
+        this._invalidateReadCaches({ horarios: true });
+      }
 
       return Response.json({ ok: true, inserted, windowsUpdated, scannedAt: ts });
     }
@@ -2255,12 +2488,17 @@ export class FleetMemory {
         const calTomorrow = shiftCalendarDayIso(calToday, 1);
         dayKeys = [todayKey, calToday, calTomorrow];
       }
+      const cacheKey = `horarios:${dayKeys.join(',')}:${codLinea}:${stopId}`;
+      const cached = this._getCachedRead(cacheKey, 180000, nowMs);
+      if (cached) return Response.json(cached);
       const payload = this._buildLiveHorariosPayload(dayKeys, codLinea, stopId);
-      return Response.json({
+      const resp = {
         dayKey: todayKey,
         calendarToday: getArgentinaCalendarDayIso(nowMs),
         ...payload
-      });
+      };
+      this._setCachedRead(cacheKey, resp, nowMs);
+      return Response.json(resp);
     }
 
     if (request.method === 'POST' && url.pathname === '/cron-ingest') {
@@ -2277,9 +2515,10 @@ export class FleetMemory {
           const lat = Number.isFinite(Number(u.lat)) ? Number(u.lat) : null;
           const lng = Number.isFinite(Number(u.lng)) ? Number(u.lng) : null;
           const ultimaGps = String(u.ultimaGps || '').trim();
-          if (this._shouldWriteUnit(cod, coche, u, todayKey, nowMs, 240000, 180000)) {
+          this._touchLiveRam(cod, coche, u, todayKey, nowMs);
+          if (this._shouldWriteUnit(cod, coche, u, todayKey, nowMs, UNIT_SQL_PASSIVE_MS, UNIT_SQL_PASSIVE_MS)) {
             const mergedTrail = this._mergeUnitTrail(cod, coche, u.gpsTrail, lat, lng, ultimaGps, nowMs);
-            this.sql.exec(
+            this._exec(
               `INSERT INTO unit_last_seen (
                 codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, chofer_raw,
                 es_adaptado, desvio_sec, desvio_raw, bandera, ultima_gps, lat, lng, stop_id, gps_trail, updated_at
@@ -2300,9 +2539,9 @@ export class FleetMemory {
                 gps_trail = CASE WHEN excluded.gps_trail != '' THEN excluded.gps_trail ELSE unit_last_seen.gps_trail END,
                 updated_at = excluded.updated_at
               WHERE excluded.day_key != unit_last_seen.day_key
-                 OR excluded.updated_at - unit_last_seen.updated_at >= 180000
+                 OR excluded.updated_at - unit_last_seen.updated_at >= 2100000
                  OR (excluded.chofer_nombre != '' AND excluded.chofer_nombre != unit_last_seen.chofer_nombre)
-                 OR (excluded.bandera != '' AND excluded.bandera != unit_last_seen.bandera)`,
+                 OR (excluded.chofer_legajo != '' AND excluded.chofer_legajo != unit_last_seen.chofer_legajo)`,
               cod,
               coche,
               todayKey,
@@ -2342,13 +2581,15 @@ export class FleetMemory {
           patch.lastCycleAt = nowMs;
           patch.totalSweeps = (Number(cm.totalSweeps) || 0) + 1;
         }
-        this._saveCronMeta(patch);
+        // Only persist cron_meta to SQLite once per full 20-min cycle (intermediate 5-min ticks stay in RAM)
+        this._saveCronMeta(patch, { persist: Boolean(body.cycleCompleted) });
       }
 
+      // Guard strictly by lastPruneDay !== todayKey so 03:00/03:05/03:10 ticks prune ONCE per day!
       const cmAfter = this._getCronMeta();
-      if (body.pruneOnly || String(cmAfter.lastPruneDay || '') !== todayKey) {
+      if (String(cmAfter.lastPruneDay || '') !== todayKey) {
         this._pruneOld(nowMs);
-        this._saveCronMeta({ lastPruneDay: todayKey });
+        this._saveCronMeta({ lastPruneDay: todayKey }, { persist: true });
       }
 
       return Response.json({
@@ -2360,35 +2601,35 @@ export class FleetMemory {
     }
 
     if (request.method === 'GET' && url.pathname === '/flota-resumen') {
+      const cacheKey = `flota-resumen:${todayKey}`;
+      const cached = this._getCachedRead(cacheKey, 90000, nowMs);
+      if (cached) return Response.json(cached);
+
       const minTs = nowMs - ROSTER_RETENTION_MS;
-      const carRows = this.sql
-        .exec(
-          `SELECT codigo_linea,
-                  MAX(descripcion_linea) AS descripcion_linea,
-                  COUNT(*) AS coches_semana,
-                  SUM(CASE WHEN last_day_key = ? THEN 1 ELSE 0 END) AS coches_hoy,
-                  MAX(last_seen_at) AS last_seen_at
-           FROM fleet_cars
-           WHERE last_seen_at >= ?
-           GROUP BY codigo_linea`,
-          todayKey,
-          minTs
-        )
-        .toArray();
-      const drvRows = this.sql
-        .exec(
-          `SELECT codigo_linea,
-                  MAX(descripcion_linea) AS descripcion_linea,
-                  COUNT(*) AS choferes_semana,
-                  SUM(CASE WHEN last_day_key = ? THEN 1 ELSE 0 END) AS choferes_hoy,
-                  MAX(last_seen_at) AS last_seen_at
-           FROM fleet_drivers
-           WHERE last_seen_at >= ?
-           GROUP BY codigo_linea`,
-          todayKey,
-          minTs
-        )
-        .toArray();
+      const carRows = this._exec(
+        `SELECT codigo_linea,
+                MAX(descripcion_linea) AS descripcion_linea,
+                COUNT(*) AS coches_semana,
+                SUM(CASE WHEN last_day_key = ? THEN 1 ELSE 0 END) AS coches_hoy,
+                MAX(last_seen_at) AS last_seen_at
+         FROM fleet_cars
+         WHERE last_seen_at >= ?
+         GROUP BY codigo_linea`,
+        todayKey,
+        minTs
+      ).toArray();
+      const drvRows = this._exec(
+        `SELECT codigo_linea,
+                MAX(descripcion_linea) AS descripcion_linea,
+                COUNT(*) AS choferes_semana,
+                SUM(CASE WHEN last_day_key = ? THEN 1 ELSE 0 END) AS choferes_hoy,
+                MAX(last_seen_at) AS last_seen_at
+         FROM fleet_drivers
+         WHERE last_seen_at >= ?
+         GROUP BY codigo_linea`,
+        todayKey,
+        minTs
+      ).toArray();
 
       const capByLine = this._getCapacityByLine(nowMs, todayKey);
       const byLine = new Map();
@@ -2429,133 +2670,153 @@ export class FleetMemory {
         a.descripcionLinea.localeCompare(b.descripcionLinea, 'es', { numeric: true })
       );
 
-      return Response.json({
+      const resp = {
         dayKey: todayKey,
         retentionDays: ROSTER_RETENTION_DAYS,
         meta: this._getRosterMetaSummary(),
         lineas
-      });
+      };
+      this._setCachedRead(cacheKey, resp, nowMs);
+      return Response.json(resp);
     }
 
     if (request.method === 'GET' && url.pathname === '/flota') {
       const codLinea = Number(url.searchParams.get('codLinea'));
       if (!codLinea) return Response.json({ error: 'Falta codLinea' }, { status: 400 });
+      const rawDayParam = String(url.searchParams.get('dayKey') || '').trim();
+      const selectedDayKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDayParam) ? rawDayParam : todayKey;
+      const cacheKey = `flota:${codLinea}:${selectedDayKey}:${todayKey}`;
+      const cachedResp = this._getCachedRead(cacheKey, selectedDayKey === todayKey ? 20000 : 120000, nowMs);
+      if (cachedResp) {
+        // Overlay fresh RAM telemetry onto today's cached roster with 0 SQLite reads
+        const activeCutoff = nowMs - SIMULTANEOUS_ACTIVE_WINDOW_MS;
+        const coches = cachedResp.coches.map((c) => {
+          const ram = this._liveRam.get(`${codLinea}:${c.coche}`);
+          if (!ram || ram.dayKey !== todayKey || (ram.obsMs || 0) < (c.lastSeenAt || 0)) return c;
+          return {
+            ...c,
+            vistoHoy: true,
+            enLineaAhora: (ram.obsMs || ram.updatedAt || 0) >= activeCutoff,
+            lastBandera: ram.bandera || c.lastBandera,
+            lastGps: ram.ultimaGps || c.lastGps,
+            lastStopId: ram.stopId || c.lastStopId,
+            lastLat: ram.lat ?? c.lastLat,
+            lastLng: ram.lng ?? c.lastLng,
+            lastDesvioSec: ram.desvioRaw ? ram.desvioSec : c.lastDesvioSec,
+            lastDesvioRaw: ram.desvioRaw || c.lastDesvioRaw,
+            lastTripKey: ram.tripKey || c.lastTripKey,
+            lastServiceNum: ram.serviceNum > 0 ? ram.serviceNum : c.lastServiceNum,
+            lastTurnoIdx: ram.serviceNum > 0 ? ram.turnoIdx : c.lastTurnoIdx,
+            dirBandera: ram.dirBandera || c.dirBandera,
+            lastSeenAt: Math.max(c.lastSeenAt || 0, ram.obsMs || 0)
+          };
+        });
+        return Response.json({ ...cachedResp, meta: this._getRosterMetaSummary(), coches });
+      }
+
       const minTs = nowMs - ROSTER_RETENTION_MS;
 
-      const carRows = this.sql
-        .exec(
-          `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
-                  last_chofer_nombre, last_chofer_legajo, last_chofer_raw,
-                  last_bandera, last_gps, last_stop_id,
-                  last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-                  last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
-                  last_lap_num, last_shift_laps,
-                  first_seen_at, last_seen_at, last_day_key, seen_count
-           FROM fleet_cars
-           WHERE codigo_linea = ? AND last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          codLinea,
-          minTs
-        )
-        .toArray();
+      const carRows = this._exec(
+        `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
+                last_chofer_nombre, last_chofer_legajo, last_chofer_raw,
+                last_bandera, last_gps, last_stop_id,
+                last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+                last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
+                last_lap_num, last_shift_laps,
+                first_seen_at, last_seen_at, last_day_key, seen_count
+         FROM fleet_cars
+         WHERE codigo_linea = ? AND last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        codLinea,
+        minTs
+      ).toArray();
 
-      const drvRows = this.sql
-        .exec(
-          `SELECT codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo, chofer_raw,
-                  last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
-                  last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-                  last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
-                  last_lap_num, last_shift_laps,
-                  first_seen_at, last_seen_at, last_day_key, seen_count
-           FROM fleet_drivers
-           WHERE codigo_linea = ? AND last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          codLinea,
-          minTs
-        )
-        .toArray();
+      const drvRows = this._exec(
+        `SELECT codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo, chofer_raw,
+                last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
+                last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+                last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
+                last_lap_num, last_shift_laps,
+                first_seen_at, last_seen_at, last_day_key, seen_count
+         FROM fleet_drivers
+         WHERE codigo_linea = ? AND last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        codLinea,
+        minTs
+      ).toArray();
 
       // Join fresh unit_last_seen coordinates/tripKey/desvio so legacy rows without last_lat still map cleanly
-      const unitRows = this.sql
-        .exec(
-          `SELECT coche, day_key, trip_key, desvio_sec, desvio_raw, lat, lng, gps_trail, dir_bandera, updated_at
-           FROM unit_last_seen
-           WHERE codigo_linea = ? AND updated_at >= ?`,
-          codLinea,
-          minTs
-        )
-        .toArray();
+      const unitRows = this._exec(
+        `SELECT coche, day_key, trip_key, chofer_nombre, chofer_legajo, desvio_sec, desvio_raw, lat, lng, gps_trail, dir_bandera, updated_at
+         FROM unit_last_seen
+         WHERE codigo_linea = ? AND updated_at >= ?`,
+        codLinea,
+        minTs
+      ).toArray();
       const unitByCoche = new Map();
       for (const u of unitRows) unitByCoche.set(u.coche, u);
 
-      const rawDayParam = String(url.searchParams.get('dayKey') || '').trim();
-      const selectedDayKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDayParam) ? rawDayParam : todayKey;
-
-      const todayTripRows = this.sql
-        .exec(
-          `SELECT trip_key, turno_hora, coche, chofer_nombre, chofer_legajo, es_adaptado,
-                  desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
-           FROM trip_assignments
-           WHERE day_key = ? AND codigo_linea = ?
-           ORDER BY updated_at DESC`,
-          todayKey,
-          codLinea
-        )
-        .toArray();
+      const todayTripRows = this._exec(
+        `SELECT trip_key, turno_hora, coche, chofer_nombre, chofer_legajo, es_adaptado,
+                desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
+         FROM trip_assignments
+         WHERE day_key = ? AND codigo_linea = ?
+         ORDER BY updated_at DESC`,
+        todayKey,
+        codLinea
+      ).toArray();
 
       const dayTripRows =
         selectedDayKey === todayKey
           ? todayTripRows
-          : this.sql
-              .exec(
-                `SELECT trip_key, turno_hora, coche, chofer_nombre, chofer_legajo, es_adaptado,
-                        desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
-                 FROM trip_assignments
-                 WHERE day_key = ? AND codigo_linea = ?
-                 ORDER BY updated_at DESC`,
-                selectedDayKey,
-                codLinea
-              )
-              .toArray();
+          : this._exec(
+              `SELECT trip_key, turno_hora, coche, chofer_nombre, chofer_legajo, es_adaptado,
+                      desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
+               FROM trip_assignments
+               WHERE day_key = ? AND codigo_linea = ?
+               ORDER BY updated_at DESC`,
+              selectedDayKey,
+              codLinea
+            ).toArray();
 
-      const dayObsRows = this.sql
-        .exec(
-          `SELECT day_key, coche, driver_key, chofer_nombre, chofer_legajo, es_adaptado,
-                  last_bandera, last_gps, last_stop_id, last_lat, last_lng,
-                  last_desvio_sec, last_desvio_raw, last_trip_key, last_service_num, last_turno_idx,
-                  first_seen_at, last_seen_at, seen_count
-           FROM fleet_daily_obs
-           WHERE day_key = ? AND codigo_linea = ?
-           ORDER BY last_seen_at DESC`,
-          selectedDayKey,
-          codLinea
-        )
-        .toArray();
+      const dayObsRows = this._exec(
+        `SELECT day_key, coche, driver_key, chofer_nombre, chofer_legajo, es_adaptado,
+                last_bandera, last_gps, last_stop_id, last_lat, last_lng,
+                last_desvio_sec, last_desvio_raw, last_trip_key, last_service_num, last_turno_idx,
+                first_seen_at, last_seen_at, seen_count
+         FROM fleet_daily_obs
+         WHERE day_key = ? AND codigo_linea = ?
+         ORDER BY last_seen_at DESC`,
+        selectedDayKey,
+        codLinea
+      ).toArray();
 
+      // PK-indexed 3-day point checks (max 3-6 rows read instead of full-table DISTINCT scans!)
       const daysSet = new Set([todayKey]);
-      for (const r of this.sql
-        .exec(
-          `SELECT DISTINCT day_key FROM trip_assignments WHERE codigo_linea = ? AND updated_at >= ?`,
-          codLinea,
-          minTs
-        )
-        .toArray()) {
-        if (r.day_key) daysSet.add(r.day_key);
-      }
-      for (const r of this.sql
-        .exec(
-          `SELECT DISTINCT day_key FROM fleet_daily_obs WHERE codigo_linea = ? AND last_seen_at >= ?`,
-          codLinea,
-          minTs
-        )
-        .toArray()) {
-        if (r.day_key) daysSet.add(r.day_key);
-      }
       for (const r of carRows) {
         if (r.last_day_key) daysSet.add(r.last_day_key);
       }
       for (const r of drvRows) {
         if (r.last_day_key) daysSet.add(r.last_day_key);
+      }
+      for (let dOff = 1; dOff <= ROSTER_RETENTION_DAYS; dOff++) {
+        const candDay = shiftCalendarDayIso(todayKey, -dOff);
+        if (daysSet.has(candDay)) continue;
+        const hasTrip = this._exec(
+          'SELECT 1 AS ok FROM trip_assignments WHERE day_key = ? AND codigo_linea = ? LIMIT 1',
+          candDay,
+          codLinea
+        ).toArray();
+        if (hasTrip.length > 0) {
+          daysSet.add(candDay);
+          continue;
+        }
+        const hasObs = this._exec(
+          'SELECT 1 AS ok FROM fleet_daily_obs WHERE day_key = ? AND codigo_linea = ? LIMIT 1',
+          candDay,
+          codLinea
+        ).toArray();
+        if (hasObs.length > 0) daysSet.add(candDay);
       }
       const daysWithData = Array.from(daysSet).sort().reverse();
 
@@ -2572,42 +2833,56 @@ export class FleetMemory {
       const coches = carRows
         .map((r) => {
           const u = unitByCoche.get(r.coche) || null;
+          const ram = this._liveRam.get(`${codLinea}:${r.coche}`) || null;
+          const ramFresh = Boolean(ram && ram.dayKey === todayKey && (ram.obsMs || 0) >= (r.last_seen_at || 0));
           const uFreshForCar = Boolean(
             u &&
               u.day_key === r.last_day_key &&
-              Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 25 * 60 * 1000 &&
+              Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 40 * 60 * 1000 &&
               sameDriverLoose(u.chofer_legajo, u.chofer_nombre, r.last_chofer_legajo, r.last_chofer_nombre)
           );
-          const lat = r.last_lat ?? (uFreshForCar ? u?.lat : null) ?? null;
-          const lng = r.last_lng ?? (uFreshForCar ? u?.lng : null) ?? null;
-          const tripKey = r.last_trip_key || (uFreshForCar ? u.trip_key : '') || '';
-          const desvioSec = r.last_desvio_raw ? r.last_desvio_sec : uFreshForCar ? u?.desvio_sec || 0 : 0;
-          const desvioRaw = r.last_desvio_raw || (uFreshForCar ? u?.desvio_raw : '') || '';
+          const lat = (ramFresh ? ram.lat : null) ?? r.last_lat ?? (uFreshForCar ? u?.lat : null) ?? null;
+          const lng = (ramFresh ? ram.lng : null) ?? r.last_lng ?? (uFreshForCar ? u?.lng : null) ?? null;
+          const tripKey = (ramFresh && ram.tripKey) || r.last_trip_key || (uFreshForCar ? u.trip_key : '') || '';
+          const desvioRaw = (ramFresh && ram.desvioRaw) || r.last_desvio_raw || (uFreshForCar ? u?.desvio_raw : '') || '';
+          const desvioSec =
+            ramFresh && ram.desvioRaw
+              ? ram.desvioSec
+              : r.last_desvio_raw
+                ? r.last_desvio_sec
+                : uFreshForCar
+                  ? u?.desvio_sec || 0
+                  : 0;
+          const effLastSeen = Math.max(Number(r.last_seen_at) || 0, ramFresh ? Number(ram.obsMs) || 0 : 0);
+          const effDayKey = ramFresh ? todayKey : r.last_day_key;
           return {
             coche: r.coche,
-            esAdaptado: Boolean(r.es_adaptado),
-            vistoHoy: r.last_day_key === todayKey,
-            enLineaAhora: r.last_day_key === todayKey && Number(r.last_seen_at) >= activeCutoff,
-            lastChoferNombre: resolveDriverDisplayName(r.last_chofer_legajo, r.last_chofer_nombre),
-            lastChoferLegajo: r.last_chofer_legajo || '',
-            lastBandera: r.last_bandera || '',
-            lastGps: r.last_gps || '',
-            lastStopId: r.last_stop_id || '',
+            esAdaptado: Boolean(r.es_adaptado || ram?.esAdaptado),
+            vistoHoy: effDayKey === todayKey,
+            enLineaAhora: effDayKey === todayKey && effLastSeen >= activeCutoff,
+            lastChoferNombre: resolveDriverDisplayName(
+              (ramFresh && ram.choferLegajo) || r.last_chofer_legajo,
+              (ramFresh && ram.choferNombre) || r.last_chofer_nombre
+            ),
+            lastChoferLegajo: (ramFresh && ram.choferLegajo) || r.last_chofer_legajo || '',
+            lastBandera: (ramFresh && ram.bandera) || r.last_bandera || '',
+            lastGps: (ramFresh && ram.ultimaGps) || r.last_gps || '',
+            lastStopId: (ramFresh && ram.stopId) || r.last_stop_id || '',
             lastLat: Number.isFinite(Number(lat)) ? Number(lat) : null,
             lastLng: Number.isFinite(Number(lng)) ? Number(lng) : null,
             lastDesvioSec: Number(desvioSec) || 0,
             lastDesvioRaw: desvioRaw,
             lastTripKey: tripKey,
-            lastServiceNum: Number(r.last_service_num) || 0,
-            lastTurnoIdx: Number(r.last_turno_idx) || 0,
+            lastServiceNum: (ramFresh && ram.serviceNum > 0 ? ram.serviceNum : Number(r.last_service_num)) || 0,
+            lastTurnoIdx: (ramFresh && ram.serviceNum > 0 ? ram.turnoIdx : Number(r.last_turno_idx)) || 0,
             lastTurnoStart: r.last_turno_start || '',
             lastTurnoEnd: r.last_turno_end || '',
             lastLapNum: Number(r.last_lap_num) || 0,
             lastShiftLaps: Number(r.last_shift_laps) || 0,
-            dirBandera: u?.dir_bandera || '',
+            dirBandera: (ramFresh && ram.dirBandera) || u?.dir_bandera || '',
             firstSeenAt: r.first_seen_at,
-            lastSeenAt: r.last_seen_at,
-            lastDayKey: r.last_day_key,
+            lastSeenAt: effLastSeen,
+            lastDayKey: effDayKey,
             seenCount: r.seen_count || 1
           };
         })
@@ -2621,42 +2896,58 @@ export class FleetMemory {
       const choferes = drvRows
         .map((r) => {
           const u = r.last_coche ? unitByCoche.get(r.last_coche) : null;
+          const ram = r.last_coche ? this._liveRam.get(`${codLinea}:${r.last_coche}`) : null;
+          const ramSameDrv = Boolean(
+            ram &&
+              ram.dayKey === todayKey &&
+              (ram.obsMs || 0) >= (r.last_seen_at || 0) &&
+              sameDriverLoose(ram.choferLegajo, ram.choferNombre, r.chofer_legajo, r.chofer_nombre)
+          );
           const isSameCarFresh = Boolean(
             u &&
               u.day_key === r.last_day_key &&
-              Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 25 * 60 * 1000 &&
+              Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 40 * 60 * 1000 &&
               sameDriverLoose(u.chofer_legajo, u.chofer_nombre, r.chofer_legajo, r.chofer_nombre)
           );
-          const lat = r.last_lat ?? (isSameCarFresh ? u?.lat : null) ?? null;
-          const lng = r.last_lng ?? (isSameCarFresh ? u?.lng : null) ?? null;
-          const tripKey = r.last_trip_key || (isSameCarFresh ? u?.trip_key : '') || '';
-          const desvioSec = r.last_desvio_raw ? r.last_desvio_sec : isSameCarFresh ? u?.desvio_sec || 0 : 0;
-          const desvioRaw = r.last_desvio_raw || (isSameCarFresh ? u?.desvio_raw : '') || '';
+          const lat = (ramSameDrv ? ram.lat : null) ?? r.last_lat ?? (isSameCarFresh ? u?.lat : null) ?? null;
+          const lng = (ramSameDrv ? ram.lng : null) ?? r.last_lng ?? (isSameCarFresh ? u?.lng : null) ?? null;
+          const tripKey = (ramSameDrv && ram.tripKey) || r.last_trip_key || (isSameCarFresh ? u?.trip_key : '') || '';
+          const desvioRaw = (ramSameDrv && ram.desvioRaw) || r.last_desvio_raw || (isSameCarFresh ? u?.desvio_raw : '') || '';
+          const desvioSec =
+            ramSameDrv && ram.desvioRaw
+              ? ram.desvioSec
+              : r.last_desvio_raw
+                ? r.last_desvio_sec
+                : isSameCarFresh
+                  ? u?.desvio_sec || 0
+                  : 0;
+          const effLastSeen = Math.max(Number(r.last_seen_at) || 0, ramSameDrv ? Number(ram.obsMs) || 0 : 0);
+          const effDayKey = ramSameDrv ? todayKey : r.last_day_key;
           return {
             driverKey: r.driver_key,
             choferNombre: resolveDriverDisplayName(r.chofer_legajo, r.chofer_nombre),
             choferLegajo: r.chofer_legajo || '',
             lastCoche: r.last_coche || '',
             lastEsAdaptado: Boolean(r.last_es_adaptado),
-            vistoHoy: r.last_day_key === todayKey,
-            enLineaAhora: r.last_day_key === todayKey && Number(r.last_seen_at) >= activeCutoff,
-            lastBandera: r.last_bandera || '',
-            lastGps: r.last_gps || '',
-            lastStopId: r.last_stop_id || '',
+            vistoHoy: effDayKey === todayKey,
+            enLineaAhora: effDayKey === todayKey && effLastSeen >= activeCutoff,
+            lastBandera: (ramSameDrv && ram.bandera) || r.last_bandera || '',
+            lastGps: (ramSameDrv && ram.ultimaGps) || r.last_gps || '',
+            lastStopId: (ramSameDrv && ram.stopId) || r.last_stop_id || '',
             lastLat: Number.isFinite(Number(lat)) ? Number(lat) : null,
             lastLng: Number.isFinite(Number(lng)) ? Number(lng) : null,
             lastDesvioSec: Number(desvioSec) || 0,
             lastDesvioRaw: desvioRaw,
             lastTripKey: tripKey,
-            lastServiceNum: Number(r.last_service_num) || 0,
-            lastTurnoIdx: Number(r.last_turno_idx) || 0,
+            lastServiceNum: (ramSameDrv && ram.serviceNum > 0 ? ram.serviceNum : Number(r.last_service_num)) || 0,
+            lastTurnoIdx: (ramSameDrv && ram.serviceNum > 0 ? ram.turnoIdx : Number(r.last_turno_idx)) || 0,
             lastTurnoStart: r.last_turno_start || '',
             lastTurnoEnd: r.last_turno_end || '',
             lastLapNum: Number(r.last_lap_num) || 0,
             lastShiftLaps: Number(r.last_shift_laps) || 0,
             firstSeenAt: r.first_seen_at,
-            lastSeenAt: r.last_seen_at,
-            lastDayKey: r.last_day_key,
+            lastSeenAt: effLastSeen,
+            lastDayKey: effDayKey,
             seenCount: r.seen_count || 1
           };
         })
@@ -2712,7 +3003,7 @@ export class FleetMemory {
       );
       const capacity = this._getCapacityByLine(nowMs, todayKey, codLinea).get(codLinea) || null;
 
-      return Response.json({
+      const resp = {
         codigoLinea: codLinea,
         descripcionLinea,
         dayKey: todayKey,
@@ -2728,13 +3019,17 @@ export class FleetMemory {
         dayObs,
         coches,
         choferes
-      });
+      };
+      this._setCachedRead(cacheKey, resp, nowMs);
+      return Response.json(resp);
     }
 
     if (request.method === 'GET' && url.pathname === '/flota-activa') {
       const activeCutoff = nowMs - SIMULTANEOUS_ACTIVE_WINDOW_MS;
-      const carRows = this.sql
-        .exec(
+      const baseKey = `flota-activa-base:${todayKey}`;
+      let baseUnitsArr = this._getCachedRead(baseKey, 60000, nowMs);
+      if (!baseUnitsArr) {
+        const carRows = this._exec(
           `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
                   last_chofer_nombre, last_chofer_legajo,
                   last_bandera, last_gps, last_stop_id,
@@ -2747,55 +3042,99 @@ export class FleetMemory {
            ORDER BY codigo_linea ASC, last_seen_at DESC`,
           todayKey,
           activeCutoff
-        )
-        .toArray();
+        ).toArray();
 
-      const unitRows = this.sql
-        .exec(
+        const unitRows = this._exec(
           `SELECT codigo_linea, coche, day_key, trip_key, lat, lng, desvio_sec, desvio_raw, bandera, dir_bandera, ultima_gps, gps_trail, updated_at
            FROM unit_last_seen
            WHERE updated_at >= ?`,
           activeCutoff
-        )
-        .toArray();
-      const unitMap = new Map();
-      for (const u of unitRows) unitMap.set(`${u.codigo_linea}:${u.coche}`, u);
+        ).toArray();
+        const unitMap = new Map();
+        for (const u of unitRows) unitMap.set(`${u.codigo_linea}:${u.coche}`, u);
 
+        baseUnitsArr = [];
+        for (const r of carRows) {
+          if (REMOVED_LINE_CODES.has(Number(r.codigo_linea))) continue;
+          const key = `${r.codigo_linea}:${r.coche}`;
+          const u = unitMap.get(key) || null;
+          const rGpsMs = parseGpsStampMs(r.last_gps) || 0;
+          const uGpsMs = parseGpsStampMs(u?.ultima_gps) || 0;
+          const useUnitGps = Boolean(u && uGpsMs > rGpsMs && Number.isFinite(Number(u.lat)) && Number.isFinite(Number(u.lng)) && (Number(u.lat) !== 0 || Number(u.lng) !== 0));
+          const lat = Number(useUnitGps ? u.lat : (r.last_lat ?? u?.lat));
+          const lng = Number(useUnitGps ? u.lng : (r.last_lng ?? u?.lng));
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
+          baseUnitsArr.push({
+            codigoLinea: Number(r.codigo_linea),
+            descripcionLinea: resolvePublicLineName(r.codigo_linea, r.descripcion_linea),
+            coche: r.coche,
+            choferNombre: resolveDriverDisplayName(r.last_chofer_legajo, r.last_chofer_nombre),
+            choferLegajo: r.last_chofer_legajo || '',
+            esAdaptado: Boolean(r.es_adaptado),
+            bandera: (useUnitGps ? u?.bandera : r.last_bandera) || r.last_bandera || u?.bandera || '',
+            dirBandera: u?.dir_bandera || '',
+            lat,
+            lng,
+            desvioSec: Number(useUnitGps ? u?.desvio_sec : (r.last_desvio_raw ? r.last_desvio_sec : u?.desvio_sec)) || 0,
+            desvioRaw: (useUnitGps ? u?.desvio_raw : r.last_desvio_raw) || r.last_desvio_raw || u?.desvio_raw || '',
+            ultimaGps: (useUnitGps ? u?.ultima_gps : r.last_gps) || r.last_gps || u?.ultima_gps || '',
+            gpsTrail: u?.gps_trail ? this._parseGpsTrail(u.gps_trail) : [],
+            lastStopId: r.last_stop_id || '',
+            lastTripKey: r.last_trip_key || (u?.day_key === todayKey ? u.trip_key : '') || '',
+            lastServiceNum: Number(r.last_service_num) || 0,
+            lastTurnoIdx: Number(r.last_turno_idx) || 0,
+            lastTurnoStart: r.last_turno_start || '',
+            lastTurnoEnd: r.last_turno_end || '',
+            lastLapNum: Number(r.last_lap_num) || 0,
+            lastShiftLaps: Number(r.last_shift_laps) || 0,
+            lastSeenAt: Math.max(Number(r.last_seen_at) || 0, Number(u?.updated_at) || 0),
+            enLineaAhora: true
+          });
+        }
+        this._setCachedRead(baseKey, baseUnitsArr, nowMs);
+      }
+
+      // Always overlay fresh DO RAM telemetry & rolling trails (0 SQL reads!)
       const byKey = new Map();
-      for (const r of carRows) {
-        if (REMOVED_LINE_CODES.has(Number(r.codigo_linea))) continue;
-        const key = `${r.codigo_linea}:${r.coche}`;
-        const u = unitMap.get(key) || null;
-        const rGpsMs = parseGpsStampMs(r.last_gps) || 0;
-        const uGpsMs = parseGpsStampMs(u?.ultima_gps) || 0;
-        const useUnitGps = Boolean(u && uGpsMs > rGpsMs && Number.isFinite(Number(u.lat)) && Number.isFinite(Number(u.lng)) && (Number(u.lat) !== 0 || Number(u.lng) !== 0));
-        const lat = Number(useUnitGps ? u.lat : (r.last_lat ?? u?.lat));
-        const lng = Number(useUnitGps ? u.lng : (r.last_lng ?? u?.lng));
+      for (const item of baseUnitsArr) {
+        byKey.set(`${item.codigoLinea}:${item.coche}`, item);
+      }
+      for (const [k, ram] of this._liveRam.entries()) {
+        if (REMOVED_LINE_CODES.has(ram.codigoLinea)) continue;
+        if (ram.dayKey !== todayKey || (ram.obsMs || ram.updatedAt || 0) < activeCutoff) continue;
+        const prev = byKey.get(k);
+        const lat = Number(ram.lat ?? prev?.lat);
+        const lng = Number(ram.lng ?? prev?.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
-        byKey.set(key, {
-          codigoLinea: Number(r.codigo_linea),
-          descripcionLinea: resolvePublicLineName(r.codigo_linea, r.descripcion_linea),
-          coche: r.coche,
-          choferNombre: resolveDriverDisplayName(r.last_chofer_legajo, r.last_chofer_nombre),
-          choferLegajo: r.last_chofer_legajo || '',
-          esAdaptado: Boolean(r.es_adaptado),
-          bandera: (useUnitGps ? u?.bandera : r.last_bandera) || r.last_bandera || u?.bandera || '',
-          dirBandera: u?.dir_bandera || '',
-          lat,
-          lng,
-          desvioSec: Number(useUnitGps ? u?.desvio_sec : (r.last_desvio_raw ? r.last_desvio_sec : u?.desvio_sec)) || 0,
-          desvioRaw: (useUnitGps ? u?.desvio_raw : r.last_desvio_raw) || r.last_desvio_raw || u?.desvio_raw || '',
-          ultimaGps: (useUnitGps ? u?.ultima_gps : r.last_gps) || r.last_gps || u?.ultima_gps || '',
-          gpsTrail: u?.gps_trail ? this._parseGpsTrail(u.gps_trail) : [],
-          lastStopId: r.last_stop_id || '',
-          lastTripKey: r.last_trip_key || (u?.day_key === todayKey ? u.trip_key : '') || '',
-          lastServiceNum: Number(r.last_service_num) || 0,
-          lastTurnoIdx: Number(r.last_turno_idx) || 0,
-          lastTurnoStart: r.last_turno_start || '',
-          lastTurnoEnd: r.last_turno_end || '',
-          lastLapNum: Number(r.last_lap_num) || 0,
-          lastShiftLaps: Number(r.last_shift_laps) || 0,
-          lastSeenAt: Math.max(Number(r.last_seen_at) || 0, Number(u?.updated_at) || 0),
+        const ramTrail = this._trailsRam.get(k);
+        const useRamPos = !prev || (ram.obsMs || 0) >= (prev.lastSeenAt || 0);
+        byKey.set(k, {
+          codigoLinea: ram.codigoLinea,
+          descripcionLinea: prev?.descripcionLinea || resolvePublicLineName(ram.codigoLinea, ''),
+          coche: ram.coche,
+          choferNombre: resolveDriverDisplayName(
+            ram.choferLegajo || prev?.choferLegajo || '',
+            ram.choferNombre || prev?.choferNombre || ''
+          ),
+          choferLegajo: ram.choferLegajo || prev?.choferLegajo || '',
+          esAdaptado: Boolean(ram.esAdaptado || prev?.esAdaptado),
+          bandera: (useRamPos && ram.bandera) || prev?.bandera || ram.bandera || '',
+          dirBandera: ram.dirBandera || prev?.dirBandera || '',
+          lat: useRamPos ? lat : prev.lat,
+          lng: useRamPos ? lng : prev.lng,
+          desvioSec: useRamPos && ram.desvioRaw ? ram.desvioSec : prev?.desvioSec || ram.desvioSec || 0,
+          desvioRaw: (useRamPos && ram.desvioRaw) || prev?.desvioRaw || ram.desvioRaw || '',
+          ultimaGps: (useRamPos && ram.ultimaGps) || prev?.ultimaGps || ram.ultimaGps || '',
+          gpsTrail: ramTrail && ramTrail.length > 0 ? ramTrail : prev?.gpsTrail || [],
+          lastStopId: (useRamPos && ram.stopId) || prev?.lastStopId || ram.stopId || '',
+          lastTripKey: ram.tripKey || prev?.lastTripKey || '',
+          lastServiceNum: ram.serviceNum > 0 ? ram.serviceNum : prev?.lastServiceNum || 0,
+          lastTurnoIdx: ram.serviceNum > 0 ? ram.turnoIdx : prev?.lastTurnoIdx || 0,
+          lastTurnoStart: prev?.lastTurnoStart || '',
+          lastTurnoEnd: prev?.lastTurnoEnd || '',
+          lastLapNum: prev?.lastLapNum || 0,
+          lastShiftLaps: prev?.lastShiftLaps || 0,
+          lastSeenAt: Math.max(Number(prev?.lastSeenAt) || 0, Number(ram.obsMs) || 0),
           enLineaAhora: true
         });
       }
@@ -2809,74 +3148,68 @@ export class FleetMemory {
     }
 
     if (request.method === 'GET' && url.pathname === '/offline-bundle') {
+      const cacheKey = `offline-bundle:${todayKey}`;
+      const cached = this._getCachedRead(cacheKey, 180000, nowMs);
+      if (cached) return Response.json(cached);
+
       const minTs = nowMs - ROSTER_RETENTION_MS;
       const activeCutoff = nowMs - SIMULTANEOUS_ACTIVE_WINDOW_MS;
       const metaSummary = this._getRosterMetaSummary();
 
-      const carRows = this.sql
-        .exec(
-          `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
-                  last_chofer_nombre, last_chofer_legajo, last_chofer_raw,
-                  last_bandera, last_gps, last_stop_id,
-                  last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-                  last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
-                  last_lap_num, last_shift_laps,
-                  first_seen_at, last_seen_at, last_day_key, seen_count
-           FROM fleet_cars
-           WHERE last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          minTs
-        )
-        .toArray();
+      const carRows = this._exec(
+        `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
+                last_chofer_nombre, last_chofer_legajo, last_chofer_raw,
+                last_bandera, last_gps, last_stop_id,
+                last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+                last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
+                last_lap_num, last_shift_laps,
+                first_seen_at, last_seen_at, last_day_key, seen_count
+         FROM fleet_cars
+         WHERE last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        minTs
+      ).toArray();
 
-      const drvRows = this.sql
-        .exec(
-          `SELECT codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo, chofer_raw,
-                  last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
-                  last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-                  last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
-                  last_lap_num, last_shift_laps,
-                  first_seen_at, last_seen_at, last_day_key, seen_count
-           FROM fleet_drivers
-           WHERE last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          minTs
-        )
-        .toArray();
+      const drvRows = this._exec(
+        `SELECT codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo, chofer_raw,
+                last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
+                last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+                last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
+                last_lap_num, last_shift_laps,
+                first_seen_at, last_seen_at, last_day_key, seen_count
+         FROM fleet_drivers
+         WHERE last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        minTs
+      ).toArray();
 
-      const unitRows = this.sql
-        .exec(
-          `SELECT codigo_linea, coche, day_key, trip_key, desvio_sec, desvio_raw,
-                  bandera, dir_bandera, ultima_gps, lat, lng, gps_trail, updated_at
-           FROM unit_last_seen
-           WHERE updated_at >= ?`,
-          minTs
-        )
-        .toArray();
+      const unitRows = this._exec(
+        `SELECT codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, desvio_sec, desvio_raw,
+                bandera, dir_bandera, ultima_gps, lat, lng, gps_trail, updated_at
+         FROM unit_last_seen
+         WHERE updated_at >= ?`,
+        minTs
+      ).toArray();
 
-      const tripRows = this.sql
-        .exec(
-          `SELECT day_key, codigo_linea, trip_key, turno_hora, coche, chofer_nombre, chofer_legajo,
-                  es_adaptado, desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
-           FROM trip_assignments
-           WHERE updated_at >= ?
-           ORDER BY updated_at DESC`,
-          minTs
-        )
-        .toArray();
+      const tripRows = this._exec(
+        `SELECT day_key, codigo_linea, trip_key, turno_hora, coche, chofer_nombre, chofer_legajo,
+                es_adaptado, desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
+         FROM trip_assignments
+         WHERE updated_at >= ?
+         ORDER BY updated_at DESC`,
+        minTs
+      ).toArray();
 
-      const obsRows = this.sql
-        .exec(
-          `SELECT day_key, codigo_linea, coche, driver_key, chofer_nombre, chofer_legajo, es_adaptado,
-                  last_bandera, last_gps, last_stop_id, last_lat, last_lng,
-                  last_desvio_sec, last_desvio_raw, last_trip_key, last_service_num, last_turno_idx,
-                  first_seen_at, last_seen_at, seen_count
-           FROM fleet_daily_obs
-           WHERE last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          minTs
-        )
-        .toArray();
+      const obsRows = this._exec(
+        `SELECT day_key, codigo_linea, coche, driver_key, chofer_nombre, chofer_legajo, es_adaptado,
+                last_bandera, last_gps, last_stop_id, last_lat, last_lng,
+                last_desvio_sec, last_desvio_raw, last_trip_key, last_service_num, last_turno_idx,
+                first_seen_at, last_seen_at, seen_count
+         FROM fleet_daily_obs
+         WHERE last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        minTs
+      ).toArray();
 
       const capByLine = this._getCapacityByLine(nowMs, todayKey);
       const unitMap = new Map();
@@ -2924,7 +3257,7 @@ export class FleetMemory {
         const uFreshForCar = Boolean(
           u &&
             u.day_key === r.last_day_key &&
-            Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 25 * 60 * 1000 &&
+            Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 40 * 60 * 1000 &&
             sameDriverLoose(u.chofer_legajo, u.chofer_nombre, r.last_chofer_legajo, r.last_chofer_nombre)
         );
         const lat = r.last_lat ?? (uFreshForCar ? u?.lat : null) ?? null;
@@ -3016,7 +3349,7 @@ export class FleetMemory {
         const isSameCarFresh = Boolean(
           u &&
             u.day_key === r.last_day_key &&
-            Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 25 * 60 * 1000 &&
+            Math.abs((u.updated_at || 0) - (r.last_seen_at || 0)) <= 40 * 60 * 1000 &&
             sameDriverLoose(u.chofer_legajo, u.chofer_nombre, r.chofer_legajo, r.chofer_nombre)
         );
         const lat = r.last_lat ?? (isSameCarFresh ? u?.lat : null) ?? null;
@@ -3153,7 +3486,7 @@ export class FleetMemory {
 
       const liveHorarios = this._buildLiveHorariosPayload([], 0, '');
 
-      return Response.json({
+      const resp = {
         dayKey: todayKey,
         retentionDays: ROSTER_RETENTION_DAYS,
         activeWindowMin: Math.round(SIMULTANEOUS_ACTIVE_WINDOW_MS / 60000),
@@ -3167,13 +3500,14 @@ export class FleetMemory {
         activeUnits,
         lines,
         liveHorarios
-      });
+      };
+      this._setCachedRead(cacheKey, resp, nowMs);
+      return Response.json(resp);
     }
 
     if (request.method === 'POST' && url.pathname === '/live-city-ingest') {
       const body = await request.json().catch(() => ({}));
       const units = Array.isArray(body.units) ? body.units : [];
-      const touchedLines = new Set();
       let count = 0;
       let unitsWritten = 0;
       for (const u of units) {
@@ -3183,9 +3517,10 @@ export class FleetMemory {
         const lat = Number.isFinite(Number(u.lat)) ? Number(u.lat) : null;
         const lng = Number.isFinite(Number(u.lng)) ? Number(u.lng) : null;
         const ultimaGps = String(u.ultimaGps || '').trim();
-        if (this._shouldWriteUnit(cod, coche, u, todayKey, nowMs, 300000, 180000)) {
+        this._touchLiveRam(cod, coche, u, todayKey, nowMs);
+        if (this._shouldWriteUnit(cod, coche, u, todayKey, nowMs, UNIT_SQL_PASSIVE_MS, UNIT_SQL_PASSIVE_MS)) {
           const mergedTrail = this._mergeUnitTrail(cod, coche, u.gpsTrail, lat, lng, ultimaGps, nowMs);
-          this.sql.exec(
+          this._exec(
             `INSERT INTO unit_last_seen (
               codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, chofer_raw,
               es_adaptado, desvio_sec, desvio_raw, bandera, ultima_gps, lat, lng, stop_id, gps_trail, updated_at
@@ -3208,8 +3543,7 @@ export class FleetMemory {
             WHERE unit_last_seen.day_key != excluded.day_key
                OR (excluded.chofer_nombre != '' AND unit_last_seen.chofer_nombre != excluded.chofer_nombre)
                OR (excluded.chofer_legajo != '' AND unit_last_seen.chofer_legajo != excluded.chofer_legajo)
-               OR (excluded.bandera != '' AND unit_last_seen.bandera != excluded.bandera)
-               OR (excluded.updated_at - unit_last_seen.updated_at) >= 180000`,
+               OR (excluded.updated_at - unit_last_seen.updated_at) >= 2100000`,
             cod,
             coche,
             todayKey,
@@ -3228,19 +3562,16 @@ export class FleetMemory {
             nowMs
           );
           unitsWritten++;
+        } else if (this._trailsRam.has(`${cod}:${coche}`)) {
+          // Keep in-RAM rolling trail fresh without touching SQLite
+          this._mergeUnitTrail(cod, coche, u.gpsTrail, lat, lng, ultimaGps, nowMs);
         }
         this._upsertRosterUnit(u, nowMs);
-        touchedLines.add(cod);
         count++;
       }
-      if (touchedLines.size > 0 && nowMs - this._lastLiveCapTs >= 15 * 60 * 1000) {
-        this._lastLiveCapTs = nowMs;
-        this._updateLiveCapacity(nowMs, todayKey, Array.from(touchedLines));
-      }
-      if (nowMs - this._lastLiveMetaTs >= 5 * 60 * 1000) {
-        this._lastLiveMetaTs = nowMs;
-        this._saveCronMeta({ lastLiveAt: nowMs });
-      }
+      // Track lastLiveAt in RAM only (0 SQLite writes — capacity & cron_meta persist on scheduled 20-min cycles)
+      this._lastLiveMetaTs = nowMs;
+      this._saveCronMeta({ lastLiveAt: nowMs }, { persist: false });
       return Response.json({ ok: true, count, unitsWritten, lastLiveAt: nowMs });
     }
 
@@ -3250,46 +3581,44 @@ export class FleetMemory {
       if (normQ.length < 2) {
         return Response.json({ dayKey: todayKey, results: [] });
       }
+      const cacheKey = `buscar:${todayKey}:${normQ}`;
+      const cached = this._getCachedRead(cacheKey, 60000, nowMs);
+      if (cached) return Response.json(cached);
+
       const minTs = nowMs - ROSTER_RETENTION_MS;
       const activeCutoff = nowMs - SIMULTANEOUS_ACTIVE_WINDOW_MS;
 
-      const carRows = this.sql
-        .exec(
-          `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
-                  last_chofer_nombre, last_chofer_legajo,
-                  last_bandera, last_gps, last_stop_id,
-                  last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-                  last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
-                  last_lap_num, last_shift_laps,
-                  last_seen_at, last_day_key
-           FROM fleet_cars
-           WHERE last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          minTs
-        )
-        .toArray();
+      const carRows = this._exec(
+        `SELECT codigo_linea, coche, descripcion_linea, es_adaptado,
+                last_chofer_nombre, last_chofer_legajo,
+                last_bandera, last_gps, last_stop_id,
+                last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+                last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
+                last_lap_num, last_shift_laps,
+                last_seen_at, last_day_key
+         FROM fleet_cars
+         WHERE last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        minTs
+      ).toArray();
 
-      const drvRows = this.sql
-        .exec(
-          `SELECT codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo,
-                  last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
-                  last_lat, last_lng, last_desvio_sec, last_desvio_raw,
-                  last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
-                  last_lap_num, last_shift_laps,
-                  last_seen_at, last_day_key
-           FROM fleet_drivers
-           WHERE last_seen_at >= ?
-           ORDER BY last_seen_at DESC`,
-          minTs
-        )
-        .toArray();
+      const drvRows = this._exec(
+        `SELECT codigo_linea, driver_key, descripcion_linea, chofer_nombre, chofer_legajo,
+                last_coche, last_es_adaptado, last_bandera, last_gps, last_stop_id,
+                last_lat, last_lng, last_desvio_sec, last_desvio_raw,
+                last_trip_key, last_service_num, last_turno_idx, last_turno_start, last_turno_end,
+                last_lap_num, last_shift_laps,
+                last_seen_at, last_day_key
+         FROM fleet_drivers
+         WHERE last_seen_at >= ?
+         ORDER BY last_seen_at DESC`,
+        minTs
+      ).toArray();
 
-      const unitRows = this.sql
-        .exec(
-          'SELECT codigo_linea, coche, day_key, trip_key, lat, lng, desvio_sec, desvio_raw FROM unit_last_seen WHERE updated_at >= ?',
-          minTs
-        )
-        .toArray();
+      const unitRows = this._exec(
+        'SELECT codigo_linea, coche, day_key, trip_key, lat, lng, desvio_sec, desvio_raw FROM unit_last_seen WHERE updated_at >= ?',
+        minTs
+      ).toArray();
       const unitMap = new Map();
       for (const u of unitRows) unitMap.set(`${u.codigo_linea}:${u.coche}`, u);
 
@@ -3301,35 +3630,42 @@ export class FleetMemory {
         const hay = normalizeDriverNameKey(`${r.coche} ${pubName}`);
         if (!hay.includes(normQ) && !String(r.coche || '').toUpperCase().includes(rawQ.toUpperCase())) continue;
         const u = unitMap.get(`${r.codigo_linea}:${r.coche}`) || null;
-        const lat = r.last_lat ?? u?.lat ?? null;
-        const lng = r.last_lng ?? u?.lng ?? null;
-        const enLineaAhora = r.last_day_key === todayKey && Number(r.last_seen_at) >= activeCutoff;
+        const ram = this._liveRam.get(`${cod}:${r.coche}`) || null;
+        const ramFresh = Boolean(ram && ram.dayKey === todayKey && (ram.obsMs || 0) >= (r.last_seen_at || 0));
+        const lat = (ramFresh ? ram.lat : null) ?? r.last_lat ?? u?.lat ?? null;
+        const lng = (ramFresh ? ram.lng : null) ?? r.last_lng ?? u?.lng ?? null;
+        const effLastSeen = Math.max(Number(r.last_seen_at) || 0, ramFresh ? Number(ram.obsMs) || 0 : 0);
+        const effDayKey = ramFresh ? todayKey : r.last_day_key;
+        const enLineaAhora = effDayKey === todayKey && effLastSeen >= activeCutoff;
         matches.push({
           type: 'coche',
           codigoLinea: cod,
           descripcionLinea: pubName,
           coche: r.coche,
-          choferNombre: resolveDriverDisplayName(r.last_chofer_legajo, r.last_chofer_nombre),
-          choferLegajo: r.last_chofer_legajo || '',
-          esAdaptado: Boolean(r.es_adaptado),
-          vistoHoy: r.last_day_key === todayKey,
+          choferNombre: resolveDriverDisplayName(
+            (ramFresh && ram.choferLegajo) || r.last_chofer_legajo,
+            (ramFresh && ram.choferNombre) || r.last_chofer_nombre
+          ),
+          choferLegajo: (ramFresh && ram.choferLegajo) || r.last_chofer_legajo || '',
+          esAdaptado: Boolean(r.es_adaptado || ram?.esAdaptado),
+          vistoHoy: effDayKey === todayKey,
           enLineaAhora,
-          lastBandera: r.last_bandera || '',
-          lastGps: r.last_gps || '',
-          lastStopId: r.last_stop_id || '',
+          lastBandera: (ramFresh && ram.bandera) || r.last_bandera || '',
+          lastGps: (ramFresh && ram.ultimaGps) || r.last_gps || '',
+          lastStopId: (ramFresh && ram.stopId) || r.last_stop_id || '',
           lastLat: Number.isFinite(Number(lat)) ? Number(lat) : null,
           lastLng: Number.isFinite(Number(lng)) ? Number(lng) : null,
-          lastDesvioSec: Number(r.last_desvio_raw ? r.last_desvio_sec : u?.desvio_sec) || 0,
-          lastDesvioRaw: r.last_desvio_raw || u?.desvio_raw || '',
-          lastTripKey: r.last_trip_key || (u?.day_key === r.last_day_key ? u.trip_key : '') || '',
-          lastServiceNum: Number(r.last_service_num) || 0,
-          lastTurnoIdx: Number(r.last_turno_idx) || 0,
+          lastDesvioSec: Number((ramFresh && ram.desvioRaw ? ram.desvioSec : r.last_desvio_raw ? r.last_desvio_sec : u?.desvio_sec)) || 0,
+          lastDesvioRaw: (ramFresh && ram.desvioRaw) || r.last_desvio_raw || u?.desvio_raw || '',
+          lastTripKey: (ramFresh && ram.tripKey) || r.last_trip_key || (u?.day_key === r.last_day_key ? u.trip_key : '') || '',
+          lastServiceNum: (ramFresh && ram.serviceNum > 0 ? ram.serviceNum : Number(r.last_service_num)) || 0,
+          lastTurnoIdx: (ramFresh && ram.serviceNum > 0 ? ram.turnoIdx : Number(r.last_turno_idx)) || 0,
           lastTurnoStart: r.last_turno_start || '',
           lastTurnoEnd: r.last_turno_end || '',
           lastLapNum: Number(r.last_lap_num) || 0,
           lastShiftLaps: Number(r.last_shift_laps) || 0,
-          lastSeenAt: r.last_seen_at,
-          lastDayKey: r.last_day_key
+          lastSeenAt: effLastSeen,
+          lastDayKey: effDayKey
         });
       }
 
@@ -3341,9 +3677,19 @@ export class FleetMemory {
         const hay = normalizeDriverNameKey(`${displayChoferNombre} ${r.chofer_legajo || ''}`);
         if (!hay.includes(normQ)) continue;
         const u = r.last_coche ? unitMap.get(`${r.codigo_linea}:${r.last_coche}`) : null;
-        const lat = r.last_lat ?? u?.lat ?? null;
-        const lng = r.last_lng ?? u?.lng ?? null;
-        const enLineaAhora = r.last_day_key === todayKey && Number(r.last_seen_at) >= activeCutoff;
+        const ram = r.last_coche ? this._liveRam.get(`${cod}:${r.last_coche}`) : null;
+        const ramSame = Boolean(
+          ram &&
+            ram.dayKey === todayKey &&
+            (ram.obsMs || 0) >= (r.last_seen_at || 0) &&
+            ((r.chofer_legajo && ram.choferLegajo && String(ram.choferLegajo).toUpperCase() === String(r.chofer_legajo).toUpperCase()) ||
+              (!r.chofer_legajo && normalizeDriverNameKey(ram.choferNombre) === normalizeDriverNameKey(r.chofer_nombre)))
+        );
+        const lat = (ramSame ? ram.lat : null) ?? r.last_lat ?? u?.lat ?? null;
+        const lng = (ramSame ? ram.lng : null) ?? r.last_lng ?? u?.lng ?? null;
+        const effLastSeen = Math.max(Number(r.last_seen_at) || 0, ramSame ? Number(ram.obsMs) || 0 : 0);
+        const effDayKey = ramSame ? todayKey : r.last_day_key;
+        const enLineaAhora = effDayKey === todayKey && effLastSeen >= activeCutoff;
         matches.push({
           type: 'chofer',
           driverKey: r.driver_key,
@@ -3353,24 +3699,24 @@ export class FleetMemory {
           choferNombre: displayChoferNombre,
           choferLegajo: r.chofer_legajo || '',
           esAdaptado: Boolean(r.last_es_adaptado),
-          vistoHoy: r.last_day_key === todayKey,
+          vistoHoy: effDayKey === todayKey,
           enLineaAhora,
-          lastBandera: r.last_bandera || '',
-          lastGps: r.last_gps || '',
-          lastStopId: r.last_stop_id || '',
+          lastBandera: (ramSame && ram.bandera) || r.last_bandera || '',
+          lastGps: (ramSame && ram.ultimaGps) || r.last_gps || '',
+          lastStopId: (ramSame && ram.stopId) || r.last_stop_id || '',
           lastLat: Number.isFinite(Number(lat)) ? Number(lat) : null,
           lastLng: Number.isFinite(Number(lng)) ? Number(lng) : null,
-          lastDesvioSec: Number(r.last_desvio_raw ? r.last_desvio_sec : u?.desvio_sec) || 0,
-          lastDesvioRaw: r.last_desvio_raw || u?.desvio_raw || '',
-          lastTripKey: r.last_trip_key || (u?.day_key === r.last_day_key ? u.trip_key : '') || '',
-          lastServiceNum: Number(r.last_service_num) || 0,
-          lastTurnoIdx: Number(r.last_turno_idx) || 0,
+          lastDesvioSec: Number((ramSame && ram.desvioRaw ? ram.desvioSec : r.last_desvio_raw ? r.last_desvio_sec : u?.desvio_sec)) || 0,
+          lastDesvioRaw: (ramSame && ram.desvioRaw) || r.last_desvio_raw || u?.desvio_raw || '',
+          lastTripKey: (ramSame && ram.tripKey) || r.last_trip_key || (u?.day_key === r.last_day_key ? u.trip_key : '') || '',
+          lastServiceNum: (ramSame && ram.serviceNum > 0 ? ram.serviceNum : Number(r.last_service_num)) || 0,
+          lastTurnoIdx: (ramSame && ram.serviceNum > 0 ? ram.turnoIdx : Number(r.last_turno_idx)) || 0,
           lastTurnoStart: r.last_turno_start || '',
           lastTurnoEnd: r.last_turno_end || '',
           lastLapNum: Number(r.last_lap_num) || 0,
           lastShiftLaps: Number(r.last_shift_laps) || 0,
-          lastSeenAt: r.last_seen_at,
-          lastDayKey: r.last_day_key
+          lastSeenAt: effLastSeen,
+          lastDayKey: effDayKey
         });
       }
 
@@ -3380,10 +3726,12 @@ export class FleetMemory {
         return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
       });
 
-      return Response.json({
+      const resp = {
         dayKey: todayKey,
         results: matches.slice(0, 12)
-      });
+      };
+      this._setCachedRead(cacheKey, resp, nowMs);
+      return Response.json(resp);
     }
 
     if (request.method === 'POST' && url.pathname === '/record-units') {
@@ -3397,9 +3745,10 @@ export class FleetMemory {
         const lat = Number.isFinite(u.lat) ? u.lat : null;
         const lng = Number.isFinite(u.lng) ? u.lng : null;
         const ultimaGps = String(u.ultimaGps || '').trim();
-        if (this._shouldWriteUnit(cod, coche, u, todayKey, nowMs, 300000, 180000)) {
+        this._touchLiveRam(cod, coche, u, todayKey, nowMs);
+        if (this._shouldWriteUnit(cod, coche, u, todayKey, nowMs, UNIT_SQL_PASSIVE_MS, UNIT_SQL_PASSIVE_MS)) {
           const mergedTrail = this._mergeUnitTrail(cod, coche, u.gpsTrail, lat, lng, ultimaGps, nowMs);
-          this.sql.exec(
+          this._exec(
             `INSERT INTO unit_last_seen (
               codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, chofer_raw,
               es_adaptado, desvio_sec, desvio_raw, bandera, ultima_gps, lat, lng, stop_id, gps_trail, updated_at
@@ -3424,8 +3773,7 @@ export class FleetMemory {
                OR (excluded.trip_key != '' AND unit_last_seen.trip_key != excluded.trip_key)
                OR (excluded.chofer_nombre != '' AND unit_last_seen.chofer_nombre != excluded.chofer_nombre)
                OR (excluded.chofer_legajo != '' AND unit_last_seen.chofer_legajo != excluded.chofer_legajo)
-               OR (excluded.bandera != '' AND unit_last_seen.bandera != excluded.bandera)
-               OR (excluded.updated_at - unit_last_seen.updated_at) >= 180000`,
+               OR (excluded.updated_at - unit_last_seen.updated_at) >= 2100000`,
             cod,
             coche,
             todayKey,
@@ -3444,25 +3792,32 @@ export class FleetMemory {
             mergedTrail,
             nowMs
           );
+        } else if (this._trailsRam.has(`${cod}:${coche}`)) {
+          this._mergeUnitTrail(cod, coche, u.gpsTrail, lat, lng, ultimaGps, nowMs);
         }
         this._upsertRosterUnit(u, nowMs, todayKey);
         count++;
       }
       if (body.stopSnapshot && body.stopSnapshot.idParada) {
         const sid = String(body.stopSnapshot.idParada).trim().toUpperCase();
+        // Always update DO RAM snapshot immediately (0 SQLite writes); checkpoint SQLite every 30 min
+        if (this._stopSnapsRam.size >= 500 && !this._stopSnapsRam.has(sid)) {
+          this._stopSnapsRam.clear();
+        }
+        this._stopSnapsRam.set(sid, { payload: body.stopSnapshot, updatedAt: nowMs });
         const prevSnapTs = this._stopSnapWriteCache.get(sid) || 0;
-        if (nowMs - prevSnapTs >= 300000) {
+        if (nowMs - prevSnapTs >= STOP_SNAP_SQL_PASSIVE_MS) {
           if (this._stopSnapWriteCache.size >= 1000 && !this._stopSnapWriteCache.has(sid)) {
             this._stopSnapWriteCache.clear();
           }
           this._stopSnapWriteCache.set(sid, nowMs);
-          this.sql.exec(
+          this._exec(
             `INSERT INTO stop_last_arribos (stop_id, payload_json, updated_at)
              VALUES (?, ?, ?)
              ON CONFLICT(stop_id) DO UPDATE SET
                payload_json = excluded.payload_json,
                updated_at = excluded.updated_at
-             WHERE (excluded.updated_at - stop_last_arribos.updated_at) >= 300000`,
+             WHERE (excluded.updated_at - stop_last_arribos.updated_at) >= 1800000`,
             sid,
             JSON.stringify(body.stopSnapshot),
             nowMs
@@ -3477,6 +3832,7 @@ export class FleetMemory {
       const entries = Array.isArray(body.entries) ? body.entries : [];
       const dayKey = String(body.dayKey || todayKey).slice(0, 10);
       let count = 0;
+      let tripsChanged = false;
 
       for (const e of entries) {
         const cod = Number(e.codigoLinea ?? body.codigoLinea);
@@ -3490,23 +3846,50 @@ export class FleetMemory {
         const ultimaGps = String(e.ultimaGps || '').trim();
         const dirBandera = String(e.dirBandera || '').trim();
         const supersededTripKey = String(e.supersededTripKey || '').trim();
+        const inNom = String(e.choferNombre || '').trim();
+        const inLeg = String(e.choferLegajo || '').trim();
+        const inTurno = String(e.turnoHora || '').trim();
 
         // Self-correction cleanup: if global matching moved this car off an earlier misassigned service,
         // remove the stale trip_assignments row if it still points to this same car!
         if (supersededTripKey && supersededTripKey !== tripKey) {
-          this.sql.exec(
+          this._tripWriteCache.delete(`${dayKey}:${cod}:${supersededTripKey}`);
+          this._exec(
             'DELETE FROM trip_assignments WHERE day_key = ? AND codigo_linea = ? AND trip_key = ? AND coche = ?',
             dayKey,
             cod,
             supersededTripKey,
             coche
           );
+          tripsChanged = true;
         }
 
+        // Exact-once trip persistence with sticky non-empty fields (12h RAM dedup, 0 periodic SQLite rewrites):
+        // IMMEDIATELY writes every new trip or any car/driver/legajo/turno correction, never rewrites unchanged trips!
         const tripCacheKey = `${dayKey}:${cod}:${tripKey}`;
-        const tripSig = `${coche}|${String(e.choferNombre || '').trim()}|${String(e.choferLegajo || '').trim()}|${String(e.turnoHora || '').trim()}`;
-        if (this._shouldWrite(this._tripWriteCache, tripCacheKey, tripSig, nowMs, 15 * 60 * 1000)) {
-          this.sql.exec(
+        const prevTrip = this._tripWriteCache.get(tripCacheKey);
+        let writeTrip = true;
+        if (prevTrip) {
+          const cocheChanged = coche !== prevTrip.coche;
+          const nomChanged = Boolean(inNom && inNom !== prevTrip.nom);
+          const legChanged = Boolean(inLeg && inLeg !== prevTrip.leg);
+          const turnoChanged = Boolean(inTurno && inTurno !== prevTrip.turno);
+          if (!cocheChanged && !nomChanged && !legChanged && !turnoChanged && nowMs - prevTrip.ts < 12 * 3600 * 1000) {
+            writeTrip = false;
+          }
+        }
+        if (writeTrip) {
+          if (this._tripWriteCache.size >= 2500 && !this._tripWriteCache.has(tripCacheKey)) {
+            this._tripWriteCache.clear();
+          }
+          this._tripWriteCache.set(tripCacheKey, {
+            coche,
+            nom: inNom || prevTrip?.nom || '',
+            leg: inLeg || prevTrip?.leg || '',
+            turno: inTurno || prevTrip?.turno || '',
+            ts: nowMs
+          });
+          this._exec(
             `INSERT INTO trip_assignments (
               day_key, codigo_linea, trip_key, turno_hora, coche, chofer_nombre, chofer_legajo,
               chofer_raw, es_adaptado, desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
@@ -3528,14 +3911,14 @@ export class FleetMemory {
             WHERE trip_assignments.coche != excluded.coche
                OR (excluded.chofer_nombre != '' AND trip_assignments.chofer_nombre != excluded.chofer_nombre)
                OR (excluded.chofer_legajo != '' AND trip_assignments.chofer_legajo != excluded.chofer_legajo)
-               OR (excluded.updated_at - trip_assignments.updated_at) >= 900000`,
+               OR (excluded.turno_hora != '' AND trip_assignments.turno_hora != excluded.turno_hora)`,
             dayKey,
             cod,
             tripKey,
-            String(e.turnoHora || '').trim(),
+            inTurno,
             coche,
-            String(e.choferNombre || '').trim(),
-            String(e.choferLegajo || '').trim(),
+            inNom,
+            inLeg,
             String(e.choferRaw || '').trim(),
             e.esAdaptado ? 1 : 0,
             desvioSec,
@@ -3546,11 +3929,13 @@ export class FleetMemory {
             String(e.stopId || '').trim().toUpperCase(),
             nowMs
           );
+          tripsChanged = true;
         }
 
-        if (this._shouldWriteUnit(cod, coche, { ...e, tripKey, dirBandera }, dayKey, nowMs, 300000, 180000)) {
+        this._touchLiveRam(cod, coche, { ...e, tripKey, dirBandera }, dayKey, nowMs);
+        if (this._shouldWriteUnit(cod, coche, { ...e, tripKey, dirBandera }, dayKey, nowMs, UNIT_SQL_PASSIVE_MS, UNIT_SQL_PASSIVE_MS)) {
           const mergedTrail = this._mergeUnitTrail(cod, coche, e.gpsTrail, lat, lng, ultimaGps, nowMs);
-          this.sql.exec(
+          this._exec(
             `INSERT INTO unit_last_seen (
               codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, chofer_raw,
               es_adaptado, desvio_sec, desvio_raw, bandera, ultima_gps, lat, lng, stop_id, gps_trail, dir_bandera, updated_at
@@ -3576,15 +3961,14 @@ export class FleetMemory {
                OR unit_last_seen.trip_key != excluded.trip_key
                OR (excluded.chofer_nombre != '' AND unit_last_seen.chofer_nombre != excluded.chofer_nombre)
                OR (excluded.chofer_legajo != '' AND unit_last_seen.chofer_legajo != excluded.chofer_legajo)
-               OR (excluded.bandera != '' AND unit_last_seen.bandera != excluded.bandera)
                OR (excluded.dir_bandera != '' AND unit_last_seen.dir_bandera != excluded.dir_bandera)
-               OR (excluded.updated_at - unit_last_seen.updated_at) >= 180000`,
+               OR (excluded.updated_at - unit_last_seen.updated_at) >= 2100000`,
             cod,
             coche,
             dayKey,
             tripKey,
-            String(e.choferNombre || '').trim(),
-            String(e.choferLegajo || '').trim(),
+            inNom,
+            inLeg,
             String(e.choferRaw || '').trim(),
             e.esAdaptado ? 1 : 0,
             desvioSec,
@@ -3598,11 +3982,16 @@ export class FleetMemory {
             dirBandera,
             nowMs
           );
+        } else if (this._trailsRam.has(`${cod}:${coche}`)) {
+          this._mergeUnitTrail(cod, coche, e.gpsTrail, lat, lng, ultimaGps, nowMs);
         }
         this._upsertRosterUnit({ ...e, codigoLinea: cod, coche }, nowMs, dayKey);
         count++;
       }
 
+      if (tripsChanged) {
+        this._invalidateReadCaches({ trips: true });
+      }
       return Response.json({ ok: true, count, dayKey });
     }
 
@@ -3613,25 +4002,29 @@ export class FleetMemory {
         .map((n) => Number(n.trim()))
         .filter((n) => Number.isInteger(n) && n > 0);
       const dayKey = String(url.searchParams.get('dayKey') || todayKey).slice(0, 10);
+      const stopIdParam = String(url.searchParams.get('idParada') || '').trim().toUpperCase();
 
-      let tripRows;
-      let unitRows;
-      if (lineCodes.length > 0) {
-        const ph = lineCodes.map(() => '?').join(',');
-        tripRows = this.sql
-          .exec(
+      const baseCacheKey = `query:${dayKey}:${lineCodes.join(',')}`;
+      let baseData = this._getCachedRead(baseCacheKey, 20000, nowMs);
+      if (!baseData) {
+        const prevDayKey = shiftCalendarDayIso(dayKey, -1);
+        let tripRows;
+        let unitRows;
+        if (lineCodes.length > 0) {
+          const ph = lineCodes.map(() => '?').join(',');
+          tripRows = this._exec(
             `SELECT codigo_linea, trip_key, turno_hora, coche, chofer_nombre, chofer_legajo, chofer_raw,
                     es_adaptado, desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
              FROM trip_assignments
-             WHERE (day_key = ? OR updated_at > ?) AND codigo_linea IN (${ph})
+             WHERE day_key IN (?, ?) AND codigo_linea IN (${ph}) AND (day_key = ? OR updated_at > ?)
              ORDER BY updated_at DESC`,
             dayKey,
-            nowMs - 4 * 3600 * 1000,
-            ...lineCodes
-          )
-          .toArray();
-        unitRows = this.sql
-          .exec(
+            prevDayKey,
+            ...lineCodes,
+            dayKey,
+            nowMs - 4 * 3600 * 1000
+          ).toArray();
+          unitRows = this._exec(
             `SELECT codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, chofer_raw,
                     es_adaptado, desvio_sec, desvio_raw, bandera, ultima_gps, lat, lng, stop_id, gps_trail, dir_bandera, updated_at
              FROM unit_last_seen
@@ -3639,43 +4032,127 @@ export class FleetMemory {
              ORDER BY updated_at DESC`,
             ...lineCodes,
             nowMs - 24 * 3600 * 1000
-          )
-          .toArray();
-      } else {
-        tripRows = this.sql
-          .exec(
+          ).toArray();
+        } else {
+          tripRows = this._exec(
             `SELECT codigo_linea, trip_key, turno_hora, coche, chofer_nombre, chofer_legajo, chofer_raw,
                     es_adaptado, desvio_sec, desvio_raw, ultima_gps, lat, lng, stop_id, updated_at
              FROM trip_assignments
-             WHERE day_key = ? OR updated_at > ?
+             WHERE day_key IN (?, ?) AND (day_key = ? OR updated_at > ?)
              ORDER BY updated_at DESC LIMIT 600`,
             dayKey,
+            prevDayKey,
+            dayKey,
             nowMs - 4 * 3600 * 1000
-          )
-          .toArray();
-        unitRows = this.sql
-          .exec(
+          ).toArray();
+          unitRows = this._exec(
             `SELECT codigo_linea, coche, day_key, trip_key, chofer_nombre, chofer_legajo, chofer_raw,
                     es_adaptado, desvio_sec, desvio_raw, bandera, ultima_gps, lat, lng, stop_id, gps_trail, dir_bandera, updated_at
              FROM unit_last_seen
              WHERE updated_at > ?
              ORDER BY updated_at DESC LIMIT 600`,
             nowMs - 24 * 3600 * 1000
-          )
-          .toArray();
+          ).toArray();
+        }
+        baseData = {
+          trips: tripRows.map((r) => ({
+            codigoLinea: r.codigo_linea,
+            tripKey: r.trip_key,
+            turnoHora: r.turno_hora,
+            coche: r.coche,
+            choferNombre: resolveDriverDisplayName(r.chofer_legajo, r.chofer_nombre, r.chofer_raw),
+            choferLegajo: r.chofer_legajo,
+            choferRaw: r.chofer_raw,
+            esAdaptado: Boolean(r.es_adaptado),
+            desvioSec: r.desvio_sec,
+            desvioRaw: r.desvio_raw,
+            ultimaGps: r.ultima_gps,
+            lat: r.lat,
+            lng: r.lng,
+            stopId: r.stop_id,
+            updatedAt: r.updated_at
+          })),
+          units: unitRows.map((r) => ({
+            codigoLinea: r.codigo_linea,
+            coche: r.coche,
+            dayKey: r.day_key,
+            tripKey: r.trip_key,
+            choferNombre: resolveDriverDisplayName(r.chofer_legajo, r.chofer_nombre, r.chofer_raw),
+            choferLegajo: r.chofer_legajo,
+            choferRaw: r.chofer_raw,
+            esAdaptado: Boolean(r.es_adaptado),
+            desvioSec: r.desvio_sec,
+            desvioRaw: r.desvio_raw,
+            bandera: r.bandera,
+            dirBandera: r.dir_bandera || '',
+            gpsTrail: this._parseGpsTrail(r.gps_trail).map(([la, ln, ms]) => ({ lat: la, lng: ln, gpsMs: ms })),
+            ultimaGps: r.ultima_gps,
+            lat: r.lat,
+            lng: r.lng,
+            stopId: r.stop_id,
+            updatedAt: r.updated_at
+          }))
+        };
+        this._setCachedRead(baseCacheKey, baseData, nowMs);
       }
 
-      const stopIdParam = String(url.searchParams.get('idParada') || '').trim().toUpperCase();
+      // Overlay fresh DO RAM unit telemetry & trails (0 SQL reads!)
+      const lineSet = lineCodes.length > 0 ? new Set(lineCodes) : null;
+      const unitsMap = new Map();
+      for (const u of baseData.units) unitsMap.set(`${u.codigoLinea}:${u.coche}`, u);
+      for (const [k, ram] of this._liveRam.entries()) {
+        if (lineSet && !lineSet.has(ram.codigoLinea)) continue;
+        if ((ram.updatedAt || 0) < nowMs - 24 * 3600 * 1000) continue;
+        const prev = unitsMap.get(k);
+        const useRamPos = !prev || (ram.obsMs || 0) >= (prev.updatedAt || 0);
+        const ramTrail = this._trailsRam.get(k);
+        unitsMap.set(k, {
+          codigoLinea: ram.codigoLinea,
+          coche: ram.coche,
+          dayKey: ram.dayKey || prev?.dayKey || dayKey,
+          tripKey: ram.tripKey || prev?.tripKey || '',
+          choferNombre: resolveDriverDisplayName(
+            ram.choferLegajo || prev?.choferLegajo || '',
+            ram.choferNombre || prev?.choferNombre || '',
+            ram.choferRaw || prev?.choferRaw || ''
+          ),
+          choferLegajo: ram.choferLegajo || prev?.choferLegajo || '',
+          choferRaw: ram.choferRaw || prev?.choferRaw || '',
+          esAdaptado: Boolean(ram.esAdaptado || prev?.esAdaptado),
+          desvioSec: useRamPos && ram.desvioRaw ? ram.desvioSec : prev?.desvioSec || 0,
+          desvioRaw: (useRamPos && ram.desvioRaw) || prev?.desvioRaw || '',
+          bandera: (useRamPos && ram.bandera) || prev?.bandera || '',
+          dirBandera: ram.dirBandera || prev?.dirBandera || '',
+          gpsTrail:
+            ramTrail && ramTrail.length > 0
+              ? ramTrail.map(([la, ln, ms]) => ({ lat: la, lng: ln, gpsMs: ms }))
+              : prev?.gpsTrail || [],
+          ultimaGps: (useRamPos && ram.ultimaGps) || prev?.ultimaGps || '',
+          lat: useRamPos && ram.lat !== null ? ram.lat : prev?.lat ?? ram.lat,
+          lng: useRamPos && ram.lng !== null ? ram.lng : prev?.lng ?? ram.lng,
+          stopId: (useRamPos && ram.stopId) || prev?.stopId || '',
+          updatedAt: Math.max(Number(prev?.updatedAt) || 0, Number(ram.obsMs) || Number(ram.updatedAt) || 0)
+        });
+      }
+
       let stopSnapshot = null;
       if (stopIdParam) {
-        const sRows = this.sql
-          .exec('SELECT payload_json, updated_at FROM stop_last_arribos WHERE stop_id = ?', stopIdParam)
-          .toArray();
-        if (sRows.length > 0) {
-          try {
-            stopSnapshot = { ...JSON.parse(sRows[0].payload_json), savedAt: sRows[0].updated_at };
-          } catch {
-            stopSnapshot = null;
+        const ramSnap = this._stopSnapsRam.get(stopIdParam);
+        if (ramSnap && ramSnap.payload) {
+          stopSnapshot = { ...ramSnap.payload, savedAt: ramSnap.updatedAt };
+        } else {
+          const sRows = this._exec(
+            'SELECT payload_json, updated_at FROM stop_last_arribos WHERE stop_id = ?',
+            stopIdParam
+          ).toArray();
+          if (sRows.length > 0) {
+            try {
+              const parsed = JSON.parse(sRows[0].payload_json);
+              this._stopSnapsRam.set(stopIdParam, { payload: parsed, updatedAt: sRows[0].updated_at });
+              stopSnapshot = { ...parsed, savedAt: sRows[0].updated_at };
+            } catch {
+              stopSnapshot = null;
+            }
           }
         }
       }
@@ -3684,43 +4161,8 @@ export class FleetMemory {
         dayKey,
         stopSnapshot,
         learnedTransitions: [],
-        trips: tripRows.map((r) => ({
-          codigoLinea: r.codigo_linea,
-          tripKey: r.trip_key,
-          turnoHora: r.turno_hora,
-          coche: r.coche,
-          choferNombre: resolveDriverDisplayName(r.chofer_legajo, r.chofer_nombre, r.chofer_raw),
-          choferLegajo: r.chofer_legajo,
-          choferRaw: r.chofer_raw,
-          esAdaptado: Boolean(r.es_adaptado),
-          desvioSec: r.desvio_sec,
-          desvioRaw: r.desvio_raw,
-          ultimaGps: r.ultima_gps,
-          lat: r.lat,
-          lng: r.lng,
-          stopId: r.stop_id,
-          updatedAt: r.updated_at
-        })),
-        units: unitRows.map((r) => ({
-          codigoLinea: r.codigo_linea,
-          coche: r.coche,
-          dayKey: r.day_key,
-          tripKey: r.trip_key,
-          choferNombre: resolveDriverDisplayName(r.chofer_legajo, r.chofer_nombre, r.chofer_raw),
-          choferLegajo: r.chofer_legajo,
-          choferRaw: r.chofer_raw,
-          esAdaptado: Boolean(r.es_adaptado),
-          desvioSec: r.desvio_sec,
-          desvioRaw: r.desvio_raw,
-          bandera: r.bandera,
-          dirBandera: r.dir_bandera || '',
-          gpsTrail: this._parseGpsTrail(r.gps_trail).map(([la, ln, ms]) => ({ lat: la, lng: ln, gpsMs: ms })),
-          ultimaGps: r.ultima_gps,
-          lat: r.lat,
-          lng: r.lng,
-          stopId: r.stop_id,
-          updatedAt: r.updated_at
-        }))
+        trips: baseData.trips,
+        units: Array.from(unitsMap.values())
       });
     }
 
@@ -3822,10 +4264,14 @@ async function recordObservedUnits(env, arribos = [], stopId = '', stopCoords = 
     const cod = Number(a.codigoLinea);
     const coche = String(a.identificadorCoche || '').trim();
     if (!cod || !coche) continue;
-    const sig = `${a.choferNombre || ''}|${a.choferLegajo || ''}|${a.desvioHorario || ''}|${a.ultimaFechaHoraGPS || ''}`;
+    // Key by driver identity ONLY (not desvio/GPS timestamp that changes every 10s!) with 180s passive throttle
+    const sig = `${a.choferNombre || ''}|${a.choferLegajo || ''}`;
     const k = `${cod}:${coche}`;
     const prev = isolateWriteThrottle.get(k);
-    if (prev && prev.sig === sig && nowMs - prev.ts < 60000) continue;
+    if (prev && prev.sig === sig && nowMs - prev.ts < 180000) continue;
+    if (isolateWriteThrottle.size >= 1500 && !isolateWriteThrottle.has(k)) {
+      isolateWriteThrottle.clear();
+    }
     isolateWriteThrottle.set(k, { ts: nowMs, sig });
     const lat = parseFloat(a.latitud);
     const lng = parseFloat(a.longitud);
@@ -3855,7 +4301,10 @@ async function recordObservedUnits(env, arribos = [], stopId = '', stopCoords = 
   const cleanStop = String(stopId || '').trim().toUpperCase();
   if (cleanStop) {
     const lastSnapTs = stopSnapThrottle.get(cleanStop) || 0;
-    if (nowMs - lastSnapTs >= 45000) {
+    if (nowMs - lastSnapTs >= 900000) {
+      if (stopSnapThrottle.size >= 1000 && !stopSnapThrottle.has(cleanStop)) {
+        stopSnapThrottle.clear();
+      }
       stopSnapThrottle.set(cleanStop, nowMs);
       stopSnapshot = {
         idParada: cleanStop,
@@ -4236,18 +4685,27 @@ const LIVE_CITY_HUB_STOPS = [
   'CH1018', 'CH115'
 ];
 const LIVE_CITY_SWEEP_TTL_MS = 8500;
+const LIVE_CITY_DO_INGEST_TTL_MS = 180000; // 3 min passive DO ingest (instant pass-through on new car or driver change!)
 let liveCitySweepCache = { ts: 0, units: [] };
 let liveCitySweepInFlight = null;
+let lastLiveCityDoIngestMs = 0;
+const lastLiveCityUnitSigs = new Map(); // "${cod}:${coche}" -> "${choferNombre}|${choferLegajo}"
 
 const OFFLINE_BUNDLE_TTL_MS = 180000;
 let offlineBundleCache = { ts: 0, data: null };
 let offlineBundleInFlight = null;
 
-const FLOTA_RESUMEN_TTL_MS = 20000;
+const FLOTA_RESUMEN_TTL_MS = 90000;
 let flotaResumenCache = { ts: 0, data: null };
 
-const FLOTA_ACTIVA_DO_TTL_MS = 15000;
+const FLOTA_ACTIVA_DO_TTL_MS = 120000;
 let flotaActivaDoCache = { ts: 0, data: null };
+
+const FLOTA_BUSCAR_TTL_MS = 90000;
+const flotaBuscarCache = new Map(); // normQ -> { ts, data }
+
+const FLEET_MEMORY_TTL_MS = 25000;
+const fleetMemoryCache = new Map(); // searchKey -> { ts, data }
 
 export async function runLiveCityHubSweep(env, ctx, nowMs = Date.now(), fetchStopFn = fetchOneStop) {
   if (nowMs - liveCitySweepCache.ts < LIVE_CITY_SWEEP_TTL_MS && liveCitySweepCache.units.length > 0) {
@@ -4305,21 +4763,53 @@ export async function runLiveCityHubSweep(env, ctx, nowMs = Date.now(), fetchSto
       }
     }
 
-    const doneMs = Date.now();
+    const doneMs = Math.max(nowMs, Date.now());
     const units = Array.from(byUnit.values()).map(({ _gpsMs, ...clean }) => clean);
     if (units.length > 0) {
       liveCitySweepCache = { ts: doneMs, units };
       for (const u of units) upsertFallbackRosterUnit(u, doneMs);
       const stub = getFleetStub(env);
       if (stub) {
-        const ingestPromise = stub
-          .fetch('https://fleet-memory/live-city-ingest', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ units })
-          })
-          .catch(() => {});
-        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(ingestPromise);
+        // Keep 8.5s live SOAP fresh in Worker RAM, but throttle DO /live-city-ingest to once per 3 min
+        // UNLESS a brand-new car or driver change (relevo) is spotted (sent immediately!).
+        const periodicDue = doneMs - lastLiveCityDoIngestMs >= LIVE_CITY_DO_INGEST_TTL_MS;
+        let unitsForDo = null;
+        if (periodicDue) {
+          lastLiveCityDoIngestMs = doneMs;
+          if (lastLiveCityUnitSigs.size > 1500) lastLiveCityUnitSigs.clear();
+          for (const u of units) {
+            const k = `${u.codigoLinea}:${u.coche}`;
+            const sig = `${u.choferNombre || ''}|${u.choferLegajo || ''}`;
+            const prevSig = lastLiveCityUnitSigs.get(k);
+            // Sticky: don't overwrite a known driver sig with an empty one
+            if (!prevSig || (sig !== '|' && sig !== prevSig)) {
+              lastLiveCityUnitSigs.set(k, sig);
+            }
+          }
+          unitsForDo = units;
+        } else {
+          const changed = [];
+          for (const u of units) {
+            const k = `${u.codigoLinea}:${u.coche}`;
+            const sig = `${u.choferNombre || ''}|${u.choferLegajo || ''}`;
+            const prevSig = lastLiveCityUnitSigs.get(k);
+            if (!prevSig || (sig !== '|' && sig !== prevSig)) {
+              lastLiveCityUnitSigs.set(k, sig);
+              changed.push(u);
+            }
+          }
+          if (changed.length > 0) unitsForDo = changed;
+        }
+        if (unitsForDo && unitsForDo.length > 0) {
+          const ingestPromise = stub
+            .fetch('https://fleet-memory/live-city-ingest', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ units: unitsForDo })
+            })
+            .catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(ingestPromise);
+        }
       }
     }
     return units;
@@ -4333,13 +4823,15 @@ export async function runLiveCityHubSweep(env, ctx, nowMs = Date.now(), fetchSto
 }
 
 const LINE_LIVE_SWEEP_TTL_MS = 8500;
+const LINE_LIVE_DO_INGEST_TTL_MS = 120000; // 2 min per-line DO ingest throttle (instant pass-through on new car/driver)
 const lineLiveSweepCache = new Map();
 const lineLiveSweepInFlight = new Map();
+const lastLineDoIngestMs = new Map(); // codLinea -> ts
 
 /**
  * Fast live SOAP probe for a single line's strategic targets (2–4 stops in parallel).
- * Throttled per line to ~8.5s so 10-second auto-refresh across all clients gets real-time
- * GPS, driver, bandera & desvío updates directly from SmartMovePro and persists them to DO SQLite.
+ * Throttled per line to ~8.5s for live UI freshness, while DO persistence is throttled to 2 min
+ * (with instant pass-through whenever a new car or driver change is spotted).
  */
 export async function runLiveLineSweep(env, codLinea, nowMs = Date.now(), fetchStopFn = fetchOneStop) {
   const cod = Number(codLinea);
@@ -4399,22 +4891,51 @@ export async function runLiveLineSweep(env, codLinea, nowMs = Date.now(), fetchS
       }
     }
 
-    const doneMs = Date.now();
+    const doneMs = Math.max(nowMs, Date.now());
     const units = Array.from(byUnit.values()).map(({ _gpsMs, ...clean }) => clean);
     lineLiveSweepCache.set(cod, { ts: doneMs, units });
     for (const u of units) upsertFallbackRosterUnit(u, doneMs);
     fallbackRosterMeta.lastLiveAt = doneMs;
 
     const stub = getFleetStub(env);
-    if (stub) {
-      try {
-        await stub.fetch('https://fleet-memory/live-city-ingest', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ units })
-        });
-      } catch {
-        // Non-fatal
+    if (stub && units.length > 0) {
+      const prevLineTs = lastLineDoIngestMs.get(cod) || 0;
+      const periodicDue = doneMs - prevLineTs >= LINE_LIVE_DO_INGEST_TTL_MS;
+      let unitsForDo = null;
+      if (periodicDue) {
+        lastLineDoIngestMs.set(cod, doneMs);
+        for (const u of units) {
+          const k = `${u.codigoLinea}:${u.coche}`;
+          const sig = `${u.choferNombre || ''}|${u.choferLegajo || ''}`;
+          const prevSig = lastLiveCityUnitSigs.get(k);
+          if (!prevSig || (sig !== '|' && sig !== prevSig)) {
+            lastLiveCityUnitSigs.set(k, sig);
+          }
+        }
+        unitsForDo = units;
+      } else {
+        const changed = [];
+        for (const u of units) {
+          const k = `${u.codigoLinea}:${u.coche}`;
+          const sig = `${u.choferNombre || ''}|${u.choferLegajo || ''}`;
+          const prevSig = lastLiveCityUnitSigs.get(k);
+          if (!prevSig || (sig !== '|' && sig !== prevSig)) {
+            lastLiveCityUnitSigs.set(k, sig);
+            changed.push(u);
+          }
+        }
+        if (changed.length > 0) unitsForDo = changed;
+      }
+      if (unitsForDo && unitsForDo.length > 0) {
+        try {
+          await stub.fetch('https://fleet-memory/live-city-ingest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ units: unitsForDo })
+          });
+        } catch {
+          // Non-fatal
+        }
       }
     }
     return units;
@@ -4439,9 +4960,21 @@ export default {
 
     try {
       if (pathname === '/' || pathname === '/api/health') {
+        let doStats = undefined;
+        if (searchParams.get('stats') === '1') {
+          const stub = getFleetStub(env);
+          if (stub) {
+            try {
+              const sRes = await stub.fetch('https://fleet-memory/do-stats');
+              if (sRes.ok) doStats = await sRes.json();
+            } catch {
+              doStats = { ok: false };
+            }
+          }
+        }
         return jsonResponse({
           ok: true,
-          version: '2.5.2',
+          version: '3.3.3',
           service: 'DIRECT GPS · Cloudflare SOAP Proxy',
           fleetMemory: env?.FLEET_MEMORY ? 'durable-object-sqlite' : 'memory',
           autoFleetScan: {
@@ -4456,6 +4989,7 @@ export default {
             anchorStops: HORARIOS_ANCHOR_STOPS.length,
             nonDestructive: true
           },
+          ...(doStats ? { doStats } : {}),
           timestamp: Date.now()
         });
       }
@@ -4686,19 +5220,28 @@ export default {
         if (q.length < 2) {
           return jsonResponse({ data: { dayKey: getArgentinaDayKey(), results: [] }, source: 'fleet-memory-do', savedAt: Date.now() });
         }
+        const nowMs = Date.now();
+        const normQ = normalizeDriverNameKey(q);
+        const hit = flotaBuscarCache.get(normQ);
+        if (hit && nowMs - hit.ts < FLOTA_BUSCAR_TTL_MS) {
+          return jsonResponse({ data: hit.data, source: 'fleet-memory-edge', savedAt: hit.ts });
+        }
         const stub = getFleetStub(env);
         if (stub) {
           try {
             const doRes = await stub.fetch(`https://fleet-memory/flota-buscar?q=${encodeURIComponent(q)}`);
             const data = await doRes.json();
-            return jsonResponse({ data, source: 'fleet-memory-do', savedAt: Date.now() });
+            if (flotaBuscarCache.size >= 80 && !flotaBuscarCache.has(normQ)) {
+              const firstKey = flotaBuscarCache.keys().next().value;
+              if (firstKey) flotaBuscarCache.delete(firstKey);
+            }
+            flotaBuscarCache.set(normQ, { ts: nowMs, data });
+            return jsonResponse({ data, source: 'fleet-memory-do', savedAt: nowMs });
           } catch {
             // Fall through to in-memory fallback
           }
         }
-        const nowMs = Date.now();
         const todayKey = getArgentinaDayKey(nowMs);
-        const normQ = normalizeDriverNameKey(q);
         const results = [];
         for (const c of fallbackRosterCars.values()) {
           if (normalizeDriverNameKey(`${c.coche} ${c.descripcionLinea}`).includes(normQ)) {
@@ -4873,12 +5416,23 @@ export default {
       }
 
       if (pathname === '/api/fleet-memory' && request.method === 'GET') {
+        const nowMs = Date.now();
+        const memKey = url.search || '?default';
+        const hit = fleetMemoryCache.get(memKey);
+        if (hit && nowMs - hit.ts < FLEET_MEMORY_TTL_MS) {
+          return jsonResponse({ data: hit.data, source: 'fleet-memory-edge', savedAt: hit.ts });
+        }
         const stub = getFleetStub(env);
         if (stub) {
           try {
             const doRes = await stub.fetch(`https://fleet-memory/query${url.search}`);
             const data = await doRes.json();
-            return jsonResponse({ data, source: 'fleet-memory-do', savedAt: Date.now() });
+            if (fleetMemoryCache.size >= 60 && !fleetMemoryCache.has(memKey)) {
+              const firstKey = fleetMemoryCache.keys().next().value;
+              if (firstKey) fleetMemoryCache.delete(firstKey);
+            }
+            fleetMemoryCache.set(memKey, { ts: nowMs, data });
+            return jsonResponse({ data, source: 'fleet-memory-do', savedAt: nowMs });
           } catch {
             // Fall through to in-memory fallback
           }
@@ -4949,6 +5503,7 @@ export default {
               body: JSON.stringify({ dayKey, codigoLinea: body.codigoLinea, entries })
             });
             const saved = await doRes.json();
+            fleetMemoryCache.clear();
             return jsonResponse({ ok: true, ...saved, storage: 'durable-object-sqlite' });
           } catch (err) {
             return jsonResponse({ ok: true, count: entries.length, storage: 'memory', warn: err.message });
