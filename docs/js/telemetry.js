@@ -231,8 +231,9 @@ export function classifyBusEndingBadge(bus, model = null) {
   const bi = trip.blockInfo || (trip.blockId && model?.blockInfoById ? model.blockInfoById.get(trip.blockId) : null);
   if (bi?.relevoToNext) return null;
 
-  // Check if the same service has a later block after a cortado break
-  if (bi && model?.blocks) {
+  // Only genuine urban weekday horarios cortados (bi.isCortado === true) show "Corta al llegar"
+  // (NEVER vacaciones, sábados, domingos, feriados, or interprovincial 904 lines).
+  if (bi?.isCortado && model?.blocks) {
     const laterSameSrv = model.blocks.find(
       (b) => b.serviceNumber === bi.serviceNumber && b.startSec > bi.endSec + 30 * 60
     );
@@ -336,7 +337,7 @@ export function evaluateServiceCompletionStatus(
 
   const isCortadoBreak = Boolean(
     !isRelevoToNext &&
-      bi &&
+      bi?.isCortado &&
       model?.blocks?.some((b) => b.serviceNumber === bi.serviceNumber && b.startSec > bi.endSec + 30 * 60)
   );
 

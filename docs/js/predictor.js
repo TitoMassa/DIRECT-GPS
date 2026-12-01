@@ -1027,7 +1027,7 @@ function estimateTypicalTerminalLayover(arrivals, departures, longLayoverMode) {
 function alignTerminalFIFO(
   arrivals,
   departures,
-  { isInterprovincial = false, isInterurban = false, preferSamePair = false, pairMap = null } = {}
+  { isInterprovincial = false, isInterurban = false, isShuttleLoop = false, preferSamePair = false, pairMap = null } = {}
 ) {
   const n = arrivals.length;
   const m = departures.length;
@@ -1037,25 +1037,29 @@ function alignTerminalFIFO(
   const typicalLay = estimateTypicalTerminalLayover(arrivals, departures, longMode);
   const isImmediate = typicalLay <= 150;
 
-  const minLay = isInterurban ? -60 : isImmediate ? -120 : -30;
+  const minLay = isInterurban ? -60 : isImmediate || isShuttleLoop ? -120 : -30;
   const isSparseLongRoute = (isInterurban || isInterprovincial) && n <= 8 && m <= 8;
-  const maxLay = isSparseLongRoute
-    ? Math.max(90 * 60, typicalLay + 45 * 60)
-    : isInterurban
-      ? Math.max(60 * 60, typicalLay + 35 * 60)
-      : isInterprovincial
-        ? Math.max(36 * 60, typicalLay + 22 * 60)
-        : isImmediate
-          ? 11 * 60
-          : Math.max(20 * 60, Math.min(28 * 60, typicalLay + 11 * 60));
+  const maxLay = isShuttleLoop
+    ? Math.max(38 * 60, typicalLay + 16 * 60)
+    : isSparseLongRoute
+      ? Math.max(90 * 60, typicalLay + 45 * 60)
+      : isInterurban
+        ? Math.max(60 * 60, typicalLay + 35 * 60)
+        : isInterprovincial
+          ? Math.max(36 * 60, typicalLay + 22 * 60)
+          : isImmediate
+            ? 11 * 60
+            : Math.max(20 * 60, Math.min(28 * 60, typicalLay + 11 * 60));
 
-  const skipCost = isInterurban
-    ? 2600
-    : isInterprovincial
-      ? 1900
-      : isImmediate
-        ? 480
-        : Math.max(460, Math.min(720, typicalLay * 0.9));
+  const skipCost = isShuttleLoop
+    ? 3600
+    : isInterurban
+      ? 2600
+      : isInterprovincial
+        ? 1900
+        : isImmediate
+          ? 480
+          : Math.max(460, Math.min(720, typicalLay * 0.9));
 
   const INF = 1e12;
   const dp = Array.from({ length: n + 1 }, () => new Float64Array(m + 1).fill(INF));
@@ -1243,9 +1247,34 @@ export function buildLineScheduleModel(codLinea, branches = [], horariosFile = n
       .flatMap((b) => branchTrips.get(getBranchKey(b)) || [])
       .sort((a, c) => a.startSec - c.startSec);
 
+    let isShuttleLoop = Boolean(
+      term.inBranches.length === 1 &&
+        term.outBranches.length === 1 &&
+        (shuttleIsolated.has(term.outBranches[0]) || shuttleIsolated.has(term.inBranches[0]))
+    );
+    if (!isShuttleLoop && term.inBranches.length === 1 && term.outBranches.length === 1 && arrivals.length >= 6 && departures.length >= 6) {
+      const avgDurIn = arrivals.reduce((acc, t) => acc + Math.max(0, t.endSec - t.startSec), 0) / arrivals.length;
+      const avgDurOut = departures.reduce((acc, t) => acc + Math.max(0, t.endSec - t.startSec), 0) / departures.length;
+      if (avgDurIn <= 20 * 60 && avgDurOut <= 20 * 60) {
+        // Verify zero simultaneous overlap across arrivals+departures (strict 1-bus feeder loop)
+        const ev = [];
+        for (const t of arrivals) { ev.push([t.startSec, 1]); ev.push([Math.max(t.startSec + 30, t.endSec - 60), -1]); }
+        for (const t of departures) { ev.push([t.startSec, 1]); ev.push([Math.max(t.startSec + 30, t.endSec - 60), -1]); }
+        ev.sort((a, c) => a[0] - c[0] || a[1] - c[1]);
+        let active = 0;
+        let maxSim = 0;
+        for (const [, d] of ev) {
+          active += d;
+          if (active > maxSim) maxSim = active;
+        }
+        if (maxSim <= 1) isShuttleLoop = true;
+      }
+    }
+
     const aligned = alignTerminalFIFO(arrivals, departures, {
       isInterprovincial,
       isInterurban,
+      isShuttleLoop,
       preferSamePair: term.preferSamePair,
       pairMap
     });
@@ -1394,7 +1423,9 @@ export function buildLineScheduleModel(codLinea, branches = [], horariosFile = n
             if (!sameTerminalPair(arrB.branch, depNext.branch)) continue;
 
             const headDurA = arrA.endSec - sA;
-            if (Math.abs(k - targetLegsA) > 2 || headDurA < minHeadDurA || headDurA > maxHeadDurA) continue;
+            const effMaxHeadDurA =
+              isSingleShiftA && durA > 9.5 * 3600 ? Math.max(maxHeadDurA, durA - 3600) : maxHeadDurA;
+            if (Math.abs(k - targetLegsA) > 2 || headDurA < minHeadDurA || headDurA > effMaxHeadDurA) continue;
 
             const tailLegs = A.length - k;
             const newLegsB = B.length + tailLegs;
@@ -1472,6 +1503,119 @@ export function buildLineScheduleModel(codLinea, branches = [], horariosFile = n
       bestMidSwap.depNext.prevTrip = bestMidSwap.arrB;
       bestMidSwap.depNext.layoverFromPrevSec = bestMidSwap.layB;
       bestMidSwap.depNext.linkConfidence = 'rebalanced';
+    }
+
+    // Pass D: Mid-second-shift completion handoff (e.g. 904B Vacaciones S3/S4):
+    // When an early chain B is stranded mid-way through its 2nd shift (typicalLegs + 1..1.65*typicalLegs, 8.4h..13.5h)
+    // while another chain A (typicalLegs + 2..2*typicalLegs - 1) has just finished 1 clean ~8h shift at k = typicalLegs
+    // and grabbed a partial 2nd-shift tail, transfer A[k..] to B so B completes 2 full ~8h shifts and A becomes 1 clean shift.
+    for (let iter = 0; iter < 4; iter++) {
+      const chains = extractChains();
+      let bestSwapD = null;
+      for (const B of chains) {
+        const sB = B[0].startSec;
+        const arrB = B[B.length - 1];
+        const durB = arrB.endSec - sB;
+        if (sB >= 9.5 * 3600) continue;
+        if (B.length < typicalLegs + 1 || B.length > Math.floor(1.65 * typicalLegs)) continue;
+        if (durB < 8.35 * 3600 || durB > 13.5 * 3600) continue;
+
+        for (const A of chains) {
+          if (A === B) continue;
+          const sA = A[0].startSec;
+          if (sA >= 9.5 * 3600) continue;
+          if (A.length <= typicalLegs + 1 || A.length >= 2 * typicalLegs) continue;
+
+          const k = typicalLegs;
+          if (k >= A.length) continue;
+          const arrA = A[k - 1];
+          const depNext = A[k];
+          const headDurA = arrA.endSec - sA;
+          if (headDurA < 6.5 * 3600 || headDurA > 8.35 * 3600) continue;
+          if (!sameTerminalPair(arrB.branch, depNext.branch)) continue;
+
+          const layB = depNext.startSec - arrB.endSec;
+          if (layB < -120 || layB > 40 * 60) continue;
+
+          const tailLegs = A.length - k;
+          const newLegsB = B.length + tailLegs;
+          const newDurB = A[A.length - 1].endSec - sB;
+          if (newLegsB < 2 * typicalLegs - 1 || newLegsB > 2 * typicalLegs + 1) continue;
+          if (newDurB > 16.5 * 3600) continue;
+
+          const score = Math.abs(newLegsB - 2 * typicalLegs) * 1200 + Math.abs(layB);
+          if (!bestSwapD || score < bestSwapD.score) {
+            bestSwapD = { arrA, arrB, depNext, layB, score };
+          }
+        }
+      }
+      if (!bestSwapD) break;
+      bestSwapD.arrA.nextTrip = null;
+      bestSwapD.arrB.nextTrip = bestSwapD.depNext;
+      bestSwapD.depNext.prevTrip = bestSwapD.arrB;
+      bestSwapD.depNext.layoverFromPrevSec = bestSwapD.layB;
+      bestSwapD.depNext.linkConfidence = 'rebalanced';
+    }
+  }
+
+  // Pass E: Post-2-shift tail detach (works for urban & interurban lines, e.g. 109C S1 05:00-23:17):
+  // If a continuous chain exceeds 2 full ~8h shifts (> 16.8h) and another short afternoon/evening chain exists
+  // on the same line that can absorb the late-night tail into its Turno 2, detach the post-2-shift tail cleanly
+  // so Service 1 ends at 2 full ~8h turnos and Service 2 completes its Turno 2 instead of creating 3-turno services.
+  if (allTrips.length >= 8) {
+    const extractAllChains = () => {
+      const list = [];
+      for (const t of allTrips) {
+        if (t.prevTrip) continue;
+        const c = [];
+        let cur = t;
+        const v = new Set();
+        while (cur && !v.has(cur)) {
+          v.add(cur);
+          c.push(cur);
+          cur = cur.nextTrip;
+        }
+        list.push(c);
+      }
+      return list;
+    };
+    const chainsE = extractAllChains();
+    for (const A of chainsE) {
+      const sA = A[0].startSec;
+      const eA = A[A.length - 1].endSec;
+      const durA = eA - sA;
+      if (durA <= 16.8 * 3600 || A.length < 8) continue;
+
+      let bestCut = -1;
+      let bestCutScore = Infinity;
+      for (let k = 4; k <= A.length - 2; k++) {
+        const headDur = A[k - 1].endSec - sA;
+        const tailDur = eA - A[k].startSec;
+        const tailLegs = A.length - k;
+        if (headDur < 14.0 * 3600 || headDur > 16.65 * 3600) continue;
+        if (tailDur > 4.5 * 3600 || tailLegs > 6) continue;
+        // Require a short afternoon/evening receiver chain that finishes before A[k] starts
+        const hasReceiver = chainsE.some(
+          (B) =>
+            B !== A &&
+            B[0].startSec >= 13.5 * 3600 &&
+            B[B.length - 1].endSec <= A[k].startSec + 120 &&
+            B[B.length - 1].endSec - B[0].startSec < 5.2 * 3600 &&
+            eA - B[0].startSec <= 8.6 * 3600 &&
+            sameTerminalPair(B[B.length - 1].branch, A[k].branch)
+        );
+        if (!hasReceiver) continue;
+        const sc = Math.abs(headDur - 15.8 * 3600) + (A[k].branch === A[0].branch ? -600 : 0);
+        if (sc < bestCutScore) {
+          bestCutScore = sc;
+          bestCut = k;
+        }
+      }
+      if (bestCut > 0) {
+        A[bestCut - 1].nextTrip = null;
+        A[bestCut].prevTrip = null;
+        A[bestCut].layoverFromPrevSec = null;
+      }
     }
   }
 
@@ -1811,95 +1955,126 @@ export function buildLineScheduleModel(codLinea, branches = [], horariosFile = n
     : null;
   const isWholeLapLine = !typicalShiftLegs || typicalShiftLegs % 2 === 0;
 
-  const splitContinuousShift = (p) => {
-    const out = [];
-    let curTrips = p.trips;
+  const makeSinglePart = (p) => {
+    const trips = p.trips;
+    const durSec = Math.max(0, trips[trips.length - 1].endSec - trips[0].startSec);
+    return {
+      trips,
+      startSec: trips[0].startSec,
+      endSec: trips[trips.length - 1].endSec,
+      durSec,
+      isCortado: allowsCortado && durSec < 5.5 * 3600,
+      isRelevoEnLinea: false,
+      relevoFromPrev: false,
+      relevoToNext: false,
+      isPeak: peakServiceBms.has(p)
+    };
+  };
+
+  // Strict domain invariant: EVERY service (urban, interurban, interprovincial) has AT MOST 2 turnos (T1 & T2),
+  // each around ~8h (never 3+ turnos and never chopping an ~8.4h 3-lap interurban shift into a 2h stub).
+  const splitContinuousShift = (p, { allowSplit = true } = {}) => {
+    const curTrips = p.trips;
+    if (!allowSplit || curTrips.length < 4) {
+      return [makeSinglePart(p)];
+    }
+
     const isPeak = peakServiceBms.has(p);
+    const s0 = curTrips[0].startSec;
+    const eLast = curTrips[curTrips.length - 1].endSec;
+    const remDur = eLast - s0;
+    const isLongLap = isInterurban || isInterprovincial || curTrips.length <= 6;
+    const effMaxSingle = isLongLap ? 8.75 * 3600 : MAX_SINGLE_SHIFT_SEC;
+    if (remDur <= effMaxSingle) {
+      return [makeSinglePart(p)];
+    }
 
-    while (curTrips.length >= 4) {
-      const s0 = curTrips[0].startSec;
-      const eLast = curTrips[curTrips.length - 1].endSec;
-      const remDur = eLast - s0;
-      const effMaxSingle = curTrips.length <= 5 ? 8.50 * 3600 : MAX_SINGLE_SHIFT_SEC;
-      if (remDur <= effMaxSingle) break;
+    const isOverTwoStd = remDur > 16.8 * 3600;
+    const isDoubleRun = remDur >= 11.2 * 3600;
+    const targetDur = isOverTwoStd ? remDur * 0.5 : typicalShiftSec;
+    const minRightLegs = isDoubleRun && curTrips.length >= 8 ? 4 : curTrips.length >= 6 ? 2 : 1;
+    let bestIdx = -1;
+    let bestScore = Infinity;
 
-      const targetDur = typicalShiftSec;
-      const isDoubleRun = remDur >= 11.2 * 3600;
-      const minRightLegs = isDoubleRun && curTrips.length >= 8 ? 4 : curTrips.length >= 6 ? 2 : 1;
-      let bestIdx = -1;
-      let bestScore = Infinity;
+    for (let i = 2; i <= curTrips.length - minRightLegs; i++) {
+      const nextTrip = curTrips[i];
+      const t1End = curTrips[i - 1].endSec;
+      const t2Start = nextTrip.startSec;
+      const t1Dur = t1End - s0;
+      const t2Dur = eLast - t2Start;
 
-      for (let i = 2; i <= curTrips.length - minRightLegs; i++) {
-        const nextTrip = curTrips[i];
-        const t1End = curTrips[i - 1].endSec;
-        const t2Start = nextTrip.startSec;
-        const t1Dur = t1End - s0;
-        const t2Dur = eLast - t2Start;
+      if (isOverTwoStd) {
+        // Extended single-vehicle shuttle (e.g. 103C Dr. Montaña 04:40-00:10): split into 2 balanced turnos (never 3!)
+        if (t1Dur < remDur * 0.35 || t1Dur > remDur * 0.65) continue;
+        if (t2Dur < remDur * 0.35 || t2Dur > remDur * 0.65) continue;
+      } else if (isDoubleRun) {
+        if (t1Dur < 5.0 * 3600 || t1Dur > 8.6 * 3600) continue;
+        if (t2Dur < 3.5 * 3600) continue;
+      } else {
+        // 8.3h - 11.2h continuous run (single-block service): keep T1 <= ~8.25h and avoid tiny <2h stubs
+        if (t1Dur < 4.5 * 3600 || t1Dur > 8.35 * 3600) continue;
+        if (t2Dur < 1.5 * 3600) continue;
+      }
 
-        if (isDoubleRun) {
-          if (t1Dur < 5.0 * 3600 || t1Dur > 8.6 * 3600) continue;
-          if (t2Dur < 3.5 * 3600) continue;
-        } else {
-          // 8.3h - 11.2h continuous run: first shift must stay within <= ~8.25h, tail is a shorter relief shift
-          if (t1Dur < 4.5 * 3600 || t1Dur > 8.35 * 3600) continue;
-          if (t2Dur < 0.7 * 3600) continue;
-        }
-
-        const midElapsed = (t1End + t2Start) * 0.5 - s0;
-        let score = Math.abs(midElapsed - targetDur);
+      const midElapsed = (t1End + t2Start) * 0.5 - s0;
+      let score = Math.abs(midElapsed - targetDur);
+      if (!isOverTwoStd) {
         // Strongly penalize shifts exceeding ~8h 09m so we always stay <= ~8h when a clean cut exists
         if (t1Dur > IDEAL_MAX_SHIFT_SEC) {
           score += (t1Dur - IDEAL_MAX_SHIFT_SEC) * 14;
         }
         // When splitting a 2-shift run, also penalize leaving T2 > 8h 09m
-        if (isDoubleRun && remDur <= 16.8 * 3600 && t2Dur > IDEAL_MAX_SHIFT_SEC) {
+        if (isDoubleRun && t2Dur > IDEAL_MAX_SHIFT_SEC) {
           score += (t2Dur - IDEAL_MAX_SHIFT_SEC) * 10;
         }
         if (typicalShiftLegs && i === typicalShiftLegs && t1Dur <= MAX_SINGLE_SHIFT_SEC) score -= 2000;
         if (isWholeLapLine && nextTrip.branch === curTrips[0].branch && t1Dur <= MAX_SINGLE_SHIFT_SEC) score -= 1200;
-        if (isDoubleRun && remDur <= 16.8 * 3600 && i === Math.floor(curTrips.length / 2) && t1Dur <= MAX_SINGLE_SHIFT_SEC) {
+        if (isDoubleRun && i === Math.floor(curTrips.length / 2) && t1Dur <= MAX_SINGLE_SHIFT_SEC) {
           score -= 300;
         }
-        if (score < bestScore) {
-          bestScore = score;
-          bestIdx = i;
-        }
+      } else {
+        score += Math.abs(t1Dur - t2Dur) * 0.6;
+        if (nextTrip.branch === curTrips[0].branch) score -= 1200;
       }
-      if (bestIdx < 0) break;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
 
-      const head = curTrips.slice(0, bestIdx);
-      out.push({
+    if (bestIdx < 0) {
+      return [makeSinglePart(p)];
+    }
+
+    const head = curTrips.slice(0, bestIdx);
+    const tail = curTrips.slice(bestIdx);
+    return [
+      {
         trips: head,
         startSec: head[0].startSec,
         endSec: head[head.length - 1].endSec,
         durSec: Math.max(0, head[head.length - 1].endSec - head[0].startSec),
         isCortado: false,
         isRelevoEnLinea: true,
-        relevoFromPrev: out.length > 0,
+        relevoFromPrev: false,
         relevoToNext: true,
         isPeak
-      });
-      curTrips = curTrips.slice(bestIdx);
-    }
-
-    const tailDur = Math.max(0, curTrips[curTrips.length - 1].endSec - curTrips[0].startSec);
-    const cameFromRelevo = out.length > 0;
-    out.push({
-      trips: curTrips,
-      startSec: curTrips[0].startSec,
-      endSec: curTrips[curTrips.length - 1].endSec,
-      durSec: tailDur,
-      // A trailing night relief right after a relevo en línea is a continuation shift, NOT a morning cortado
-      isCortado: cameFromRelevo ? false : allowsCortado && tailDur < 5.5 * 3600,
-      isRelevoEnLinea: cameFromRelevo,
-      relevoFromPrev: cameFromRelevo,
-      relevoToNext: false,
-      isPeak
-    });
-    return out;
+      },
+      {
+        trips: tail,
+        startSec: tail[0].startSec,
+        endSec: tail[tail.length - 1].endSec,
+        durSec: Math.max(0, tail[tail.length - 1].endSec - tail[0].startSec),
+        isCortado: false,
+        isRelevoEnLinea: true,
+        relevoFromPrev: true,
+        relevoToNext: false,
+        isPeak
+      }
+    ];
   };
 
-  // 3e) Finalize blockInfo objects with true serviceNumber (1..N), per-shift turnoIndex, and per-shift laps
+  // 3e) Finalize blockInfo objects with true serviceNumber (1..N), per-shift turnoIndex (max 2!), and per-shift laps
   const blockInfos = [];
   const blockInfoById = new Map();
   const fleetServices = [];
@@ -1908,10 +2083,59 @@ export function buildLineScheduleModel(codLinea, branches = [], horariosFile = n
   let relevoEnLineaCount = 0;
 
   for (let s = 1; s <= totalServices; s++) {
-    const rawParts = (serviceBlocksMap.get(s) || []).sort((a, b) => a.startSec - b.startSec);
+    let rawParts = (serviceBlocksMap.get(s) || []).sort((a, b) => a.startSec - b.startSec);
     if (!rawParts.length) continue;
 
-    const parts = rawParts.flatMap((p) => splitContinuousShift(p));
+    // Hard domain invariant: a service NEVER has >2 turnos (merge closest disjoint sub-windows if rawParts > 2
+    // without inventing fake nextTrip links across large garage breaks).
+    if (rawParts.length > 2) {
+      const merged = rawParts.map((p) => ({
+        ...p,
+        trips: [...p.trips],
+        activeDurSec: p.durSec
+      }));
+      while (merged.length > 2) {
+        let bestMergeIdx = 0;
+        let bestMergeCost = Infinity;
+        for (let i = 0; i < merged.length - 1; i++) {
+          const a = merged[i];
+          const b = merged[i + 1];
+          const spanSec = Math.max(0, b.endSec - a.startSec);
+          const activeSum = (a.activeDurSec || a.durSec) + (b.activeDurSec || b.durSec);
+          const over8h = Math.max(0, spanSec - 8.5 * 3600);
+          const cost = over8h * 4 + spanSec + activeSum * 0.25;
+          if (cost < bestMergeCost) {
+            bestMergeCost = cost;
+            bestMergeIdx = i;
+          }
+        }
+        const a = merged[bestMergeIdx];
+        const b = merged[bestMergeIdx + 1];
+        const combinedTrips = [...a.trips, ...b.trips].sort((x, y) => x.startSec - y.startSec);
+        const startSec = combinedTrips[0].startSec;
+        const endSec = combinedTrips[combinedTrips.length - 1].endSec;
+        const mergedItem = {
+          ...a,
+          trips: combinedTrips,
+          startSec,
+          endSec,
+          durSec: Math.max(0, endSec - startSec),
+          activeDurSec: (a.activeDurSec || a.durSec) + (b.activeDurSec || b.durSec),
+          isCortado: allowsCortado && Math.max(0, endSec - startSec) < 5.5 * 3600
+        };
+        if (peakServiceBms.has(a) || peakServiceBms.has(b)) peakServiceBms.add(mergedItem);
+        merged.splice(bestMergeIdx, 2, mergedItem);
+      }
+      rawParts = merged;
+    }
+
+    // Only allow splitting a continuous run into T1+T2 when the service has 1 raw block;
+    // when a service already has 2 distinct blocks, keep them strictly as T1 and T2 (never 3 turnos!).
+    const parts =
+      rawParts.length === 1
+        ? splitContinuousShift(rawParts[0], { allowSplit: true })
+        : rawParts.map((p) => splitContinuousShift(p, { allowSplit: false })[0]);
+
     parts.forEach((p) => {
       const firstTrip = p.trips[0] || null;
       const lastTrip = p.trips[p.trips.length - 1] || null;
@@ -6076,8 +6300,10 @@ export function buildTurnoCabeceraSchedule(turnoBlock, branches = []) {
     const firstLeg = legs[0];
     const lastLeg = legs[legs.length - 1];
     const activeSpanSec = Math.max(0, lastLeg.endSec - firstLeg.startSec);
-    const endWaitSec = nextGrpFirst ? Math.max(0, (Number(nextGrpFirst.startSec) || 0) - lastLeg.endSec) : 0;
-    const fullLapSec = nextGrpFirst ? Math.max(activeSpanSec, (Number(nextGrpFirst.startSec) || 0) - firstLeg.startSec) : activeSpanSec;
+    const rawEndWaitSec = nextGrpFirst ? Math.max(0, (Number(nextGrpFirst.startSec) || 0) - lastLeg.endSec) : 0;
+    const isLongBreakAfter = rawEndWaitSec > 45 * 60;
+    const endWaitSec = isLongBreakAfter ? 0 : rawEndWaitSec;
+    const fullLapSec = activeSpanSec + endWaitSec;
     const isCompleteLap = isSingleBranchLoop || legs.length >= 2;
 
     return {

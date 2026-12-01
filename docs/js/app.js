@@ -454,6 +454,14 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.3.2',
+    date: '01/12/2026 · 11:20 hs',
+    items: [
+      '<strong>Máximo 2 turnos por servicio en todas las líneas (urbanas, interurbanas e interprovinciales):</strong> se eliminaron todos los falsos servicios de 3 turnos (incluidos <strong>904B</strong>, <strong>109C</strong>, <strong>103C</strong>, <strong>104B</strong> y días hábiles), asegurando turnos prolijos cercanos a las 8 horas (o algo menos) sin fragmentar recorridos en turnos fantasma de 1–2 horas.',
+      '<strong>Cero cortados en Vacaciones en toda la app:</strong> se blindó también la telemetría de fin de servicio e insignias en vivo (<code>classifyBusEndingBadge</code> y <code>evaluateServiceCompletionStatus</code>) para que nunca marquen <em>Corta al llegar</em> ni <em>En corte</em> durante <strong>Vacaciones</strong>, fines de semana ni líneas <strong>904</strong>.'
+    ]
+  },
+  {
     version: 'v3.3.1',
     date: '01/12/2026 · 10:35 hs',
     items: [

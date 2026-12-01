@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v126') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v126, direct-gps-data-v8 & text-format.js');
+    assert.ok(sw.includes('direct-gps-v127') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v127, direct-gps-data-v8 & text-format.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2272,7 +2272,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v3.3.1'
+      'v3.3.2'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.3.1'",
+      "version: 'v3.3.2'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2733,4 +2733,114 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
 
   console.log('  ✓ Verified v3.3.1 (Vueltas y cabeceras full 2-half-lap compact modal, cabecera arrivals in Grilla/Paradas/export, Radar & global pretty banderas)');
 }
+
+{
+  // v3.3.2 Strict <=2 turnos per service (~8h shifts) across ALL 26 lines x 4 day types + zero cortados in Vacaciones
+  const pred332 = await import('../docs/js/predictor.js');
+  const traj332 = await import('../docs/js/trajectory.js');
+  const tel332 = await import('../docs/js/telemetry.js');
+
+  let checkedModels = 0;
+  let checkedServices = 0;
+  for (const l of catalogo.lineas) {
+    const rp = path.join(DATA_DIR, 'recorridos', `${l.codigo}.json`);
+    const hp = path.join(DATA_DIR, 'horarios', `${l.codigo}.json`);
+    const rec = JSON.parse(await fs.readFile(rp, 'utf8'));
+    const hor = JSON.parse(await fs.readFile(hp, 'utf8'));
+    const brs = traj332.parseRouteBranches(rec.data || rec);
+    for (const tipo of ['vacaciones', 'habil', 'sabado', 'domingo']) {
+      const m = pred332.buildLineScheduleModel(l.codigo, brs, hor, tipo);
+      if (!m || !m.exactTipo || !m.blocks?.length) continue;
+      checkedModels++;
+      const bySrv = new Map();
+      for (const b of m.blocks) {
+        if (!bySrv.has(b.serviceNumber)) bySrv.set(b.serviceNumber, []);
+        bySrv.get(b.serviceNumber).push(b);
+      }
+      for (const [srv, blks] of bySrv.entries()) {
+        checkedServices++;
+        assert.ok(
+          blks.length <= 2,
+          `${l.descripcion}(${l.codigo}) [${tipo}] S${srv} must have <= 2 turnos (got ${blks.length})`
+        );
+        for (const b of blks) {
+          assert.ok(b.turnoIndex <= 2 && b.serviceTurnosCount <= 2, `${b.blockId} turnoIndex/count must be <= 2`);
+          if (tipo === 'vacaciones' || tipo === 'sabado' || tipo === 'domingo' || m.isInterprovincial) {
+            assert.strictEqual(b.isCortado, false, `${b.blockId} [${tipo}] must NOT be isCortado`);
+            assert.strictEqual(b.resumesFromCortado, false, `${b.blockId} [${tipo}] must NOT have resumesFromCortado`);
+          }
+        }
+      }
+      if (tipo === 'vacaciones') {
+        assert.strictEqual(m.fleetSummary.cortadosCount, 0, `${l.descripcion} [vacaciones] cortadosCount must be 0`);
+      }
+    }
+  }
+  assert.ok(checkedModels >= 80 && checkedServices >= 350, `Expected full network check (models=${checkedModels}, srvs=${checkedServices})`);
+
+  // Verify specific previously-broken 3-turno lines are now cleanly 2 turnos (~7-8h)
+  const loadModel = async (code, tipo) => {
+    const rec = JSON.parse(await fs.readFile(path.join(DATA_DIR, 'recorridos', `${code}.json`), 'utf8'));
+    const hor = JSON.parse(await fs.readFile(path.join(DATA_DIR, 'horarios', `${code}.json`), 'utf8'));
+    const brs = traj332.parseRouteBranches(rec.data || rec);
+    return { brs, m: pred332.buildLineScheduleModel(code, brs, hor, tipo) };
+  };
+
+  const { m: m904Bv } = await loadModel(1038, 'vacaciones');
+  assert.strictEqual(m904Bv.fleetSummary.services.length, 4, '904B vacaciones must have 4 services');
+  for (const s of m904Bv.fleetSummary.services) {
+    assert.strictEqual(s.turnos.length, 2, `904B vacaciones S${s.serviceNumber} must have exactly 2 turnos`);
+    for (const t of s.turnos) {
+      const h = (t.endSec - t.startSec) / 3600;
+      assert.ok(h >= 7.0 && h <= 8.4, `904B vacaciones S${s.serviceNumber} T${t.turnoIndex} must be ~7-8h (got ${h.toFixed(2)}h)`);
+    }
+  }
+
+  const { brs: br109C, m: m109Cv } = await loadModel(705, 'vacaciones');
+  for (const s of m109Cv.fleetSummary.services) {
+    assert.strictEqual(s.turnos.length, 2, `109C vacaciones S${s.serviceNumber} must have exactly 2 turnos`);
+  }
+  const s2t2_109C = m109Cv.blocks.find((b) => b.serviceNumber === 2 && b.turnoIndex === 2);
+  const lapSched109C = pred332.buildTurnoCabeceraSchedule(s2t2_109C, br109C);
+  assert.ok(lapSched109C.laps[0].fullLapSec <= 165 * 60, '109C S2 T2 Vuelta 1 must not include multi-hour break in fullLapSec');
+
+  const { brs: br104B, m: m104Bv } = await loadModel(115, 'vacaciones');
+  const s1t1_104B = m104Bv.blocks.find((b) => b.serviceNumber === 1 && b.turnoIndex === 1);
+  const lapSched104B = pred332.buildTurnoCabeceraSchedule(s1t1_104B, br104B);
+  assert.ok(lapSched104B.laps.every((lp) => lp.fullLapSec <= 85 * 60), '104B S1 T1 laps must not include 3h20m garage break');
+
+  const { m: m103Cv } = await loadModel(134, 'vacaciones');
+  assert.strictEqual(m103Cv.fleetSummary.services.length, 3, '103C vacaciones must have 3 services (no phantom 0.99h stub)');
+  for (const s of m103Cv.fleetSummary.services) {
+    assert.strictEqual(s.turnos.length, 2, `103C vacaciones S${s.serviceNumber} must have exactly 2 turnos`);
+  }
+
+  // Telemetry guard: non-cortado Vacaciones T1 with a midday garage gap (106B S4) MUST NOT be labeled cortado / En corte!
+  const { m: m106Bv } = await loadModel(351, 'vacaciones');
+  const s4t1_106Bv = m106Bv.blocks.find((b) => b.serviceNumber === 4 && b.turnoIndex === 1);
+  assert.ok(s4t1_106Bv && !s4t1_106Bv.isCortado, '106B vacaciones S4 T1 must not be isCortado');
+  const s4LastTripV = s4t1_106Bv.trips[s4t1_106Bv.trips.length - 1];
+  const badgeVac = tel332.classifyBusEndingBadge({ _matchedTrip: s4LastTripV }, m106Bv);
+  assert.strictEqual(badgeVac?.kind, 'ending', '106B vacaciones S4 T1 ending badge must be ending, NEVER cortado');
+  const compVac = tel332.evaluateServiceCompletionStatus(
+    {
+      identificadorCoche: '2999',
+      lat: s4LastTripV.branch.pts[s4LastTripV.branch.pts.length - 1][0],
+      lng: s4LastTripV.branch.pts[s4LastTripV.branch.pts.length - 1][1],
+      ultimaFechaHoraGPS: '01/12/2026 13:45:00',
+      serviceNumber: 4,
+      turnoIndex: 1,
+      _matchedTrip: s4LastTripV
+    },
+    m106Bv,
+    s4t1_106Bv.endSec + 600,
+    { entityType: 'coche', blockInfo: s4t1_106Bv }
+  );
+  assert.strictEqual(compVac.finished, true, '106B vacaciones S4 T1 past end must finish');
+  assert.strictEqual(compVac.reason, 'service_ended', '106B vacaciones S4 T1 must be service_ended, NEVER cortado_ended');
+  assert.notStrictEqual(compVac.label, 'En corte', '106B vacaciones S4 T1 must NEVER say En corte');
+
+  console.log(`  ✓ Verified v3.3.2 (<=2 turnos across ALL ${checkedModels} line-day models / ${checkedServices} services, 904B/109C/103C/104B ~8h shifts & zero Vacaciones cortado labels)`);
+}
+
 
