@@ -1,7 +1,7 @@
 import { isNative, getDirectGpsNativePlugin } from './native.js';
 
-export const APP_VERSION = '3.2.5';
-export const APP_VERSION_CODE = 325;
+export const APP_VERSION = '3.2.6';
+export const APP_VERSION_CODE = 326;
 export const VERSION_MANIFEST_URL = 'https://titomassa.github.io/DIRECT-GPS/version.json';
 
 const STORAGE_DISMISSED_KEY = 'directgps_update_dismissed_v1';

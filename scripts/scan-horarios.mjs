@@ -368,11 +368,12 @@ function hasNearSec(list = [], targetSec, tolSec = 90) {
 }
 
 /**
- * Protects canonical 'habil' and 'sabado' archives from being overwritten by provincial/municipal/university
+ * Protects canonical 'habil', 'vacaciones' and 'sabado' archives from being overwritten by provincial/municipal/university
  * holidays (e.g. UNNE asuetos on 904A/904B), local strikes, or reduced-service weekdays not listed in national feriados.
  */
 function detectReducedScheduleAnomaly(tipo, storedMap, stagedMergedByStop, freshRawByStop) {
-  if (tipo !== 'habil' && tipo !== 'sabado') return { anomalous: false, reason: '' };
+  if (tipo !== 'habil' && tipo !== 'vacaciones' && tipo !== 'sabado') return { anomalous: false, reason: '' };
+  const isWeekdayTipo = tipo === 'habil' || tipo === 'vacaciones';
 
   let prevTotal = 0;
   let mergedTotal = 0;
@@ -380,7 +381,7 @@ function detectReducedScheduleAnomaly(tipo, storedMap, stagedMergedByStop, fresh
   let domTotal = 0;
   let freshCount = 0;
   let weekendMatches = 0;
-  let habilMatches = 0;
+  let prevMatches = 0;
 
   for (const [stopId, mergedList] of stagedMergedByStop.entries()) {
     const prevObj = storedMap.get(stopId) || {};
@@ -393,31 +394,32 @@ function detectReducedScheduleAnomaly(tipo, storedMap, stagedMergedByStop, fresh
     sabTotal += sabList.length;
     domTotal += domList.length;
 
-    if (tipo === 'habil') {
+    if (isWeekdayTipo) {
       const freshItems = freshRawByStop.get(stopId) || [];
       for (const it of freshItems) {
         const sec = horaToSec(it.hora);
         if (sec < 0) continue;
         freshCount++;
         if (hasNearSec(sabList, sec, 90) || hasNearSec(domList, sec, 90)) weekendMatches++;
-        if (hasNearSec(prevTipoList, sec, 90)) habilMatches++;
+        if (hasNearSec(prevTipoList, sec, 90)) prevMatches++;
       }
     }
   }
 
-  if (tipo === 'habil' && prevTotal >= 60) {
-    // Día hábil con diagrama especial (asueto/paro/horario distinto): si la grilla nueva casi no coincide
-    // con la archivada, NO se mezcla con ella (mezclar ventanas parciales rompe el diagrama de los días normales).
-    if (freshCount >= 20 && habilMatches / freshCount < 0.6 && !process.env.FORCE_HABIL) {
+  if (isWeekdayTipo && prevTotal >= 60) {
+    const forceEnv = tipo === 'vacaciones' ? process.env.FORCE_VACACIONES : process.env.FORCE_HABIL;
+    // Día hábil/vacaciones con diagrama especial (asueto/paro/horario distinto): si la grilla nueva casi no coincide
+    // con la archivada, NO se mezcla con ella (mezclar ventanas parciales rompe el diagrama habitual).
+    if (freshCount >= 20 && prevMatches / freshCount < 0.6 && !forceEnv) {
       return {
         anomalous: true,
-        reason: `diagrama especial distinto al hábil habitual (solo ${Math.round((habilMatches / freshCount) * 100)}% coincide)`
+        reason: `diagrama especial distinto al ${tipo} habitual (solo ${Math.round((prevMatches / freshCount) * 100)}% coincide)`
       };
     }
     if (mergedTotal < prevTotal * 0.85) {
       return {
         anomalous: true,
-        reason: `caída de frecuencia (${mergedTotal} vs ${prevTotal} pasos habituales en día hábil)`
+        reason: `caída de frecuencia (${mergedTotal} vs ${prevTotal} pasos habituales en ${tipo})`
       };
     }
     const wkndTotal = Math.max(sabTotal, domTotal);
@@ -426,7 +428,7 @@ function detectReducedScheduleAnomaly(tipo, storedMap, stagedMergedByStop, fresh
       prevTotal > wkndTotal * 1.12 &&
       freshCount >= 20 &&
       weekendMatches / freshCount >= 0.78 &&
-      weekendMatches > habilMatches * 1.15
+      weekendMatches > prevMatches * 1.15
     ) {
       return {
         anomalous: true,

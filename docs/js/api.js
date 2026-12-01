@@ -314,6 +314,8 @@ async function ensureOtaHorariosIndex() {
         const savedMeta = await readIdbValue('ota_horarios_meta');
         if (savedMeta?.updatedAt && savedMeta.updatedAt > localHorariosUpdatedAt) {
           remoteHorariosUpdatedAt = String(savedMeta.updatedAt);
+        } else {
+          remoteHorariosUpdatedAt = '';
         }
 
         if (!isBrowserOffline()) {
@@ -325,11 +327,15 @@ async function ensureOtaHorariosIndex() {
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
           const remAt = String(remoteIdx?.updatedAt || '');
-          if (remAt && remAt > localHorariosUpdatedAt && remAt >= remoteHorariosUpdatedAt) {
+          if (remAt && remAt > localHorariosUpdatedAt) {
             const changed = remAt !== remoteHorariosUpdatedAt;
             remoteHorariosUpdatedAt = remAt;
             await saveIdbValue('ota_horarios_meta', { updatedAt: remAt, syncedAt: Date.now() });
             if (changed) archiveHorariosByLine.clear();
+          } else if (remAt && remAt <= localHorariosUpdatedAt && remoteHorariosUpdatedAt) {
+            remoteHorariosUpdatedAt = '';
+            await saveIdbValue('ota_horarios_meta', { updatedAt: localHorariosUpdatedAt, syncedAt: Date.now() });
+            archiveHorariosByLine.clear();
           }
         }
       } catch {
@@ -775,7 +781,7 @@ export const api = {
   horarios: async (idParada, codLinea, tipoDia = 'auto', { resolvedFile = null, resolvedTipoOverride = null } = {}) => {
     const cleanStop = String(idParada).toUpperCase();
     const resolvedTipo = resolvedTipoOverride || (tipoDia === 'auto' ? getArgentinaTodayTipo() : tipoDia);
-    const cacheKey = `dgps_hor_v2_${cleanStop}_${codLinea}_${resolvedTipo}`;
+    const cacheKey = `dgps_hor_v3_${cleanStop}_${codLinea}_${resolvedTipo}`;
 
     // 0) If caller resolved a live-SOAP timetable file (e.g. holiday or custom schedule), use it first
     if (resolvedFile) {

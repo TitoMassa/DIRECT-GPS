@@ -1,10 +1,12 @@
 {
-  "version": "3.2.5",
-  "versionCode": 325,
-  "releaseDate": "2026-11-29",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.5/DIRECT-GPS-v3.2.5-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.5",
+  "version": "3.2.6",
+  "versionCode": 326,
+  "releaseDate": "2026-12-01",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.6/DIRECT-GPS-v3.2.6-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.6",
   "notes": [
-    "Nuevo tipo de horario «Vacaciones» (Lun–Vie desde el 1/12) en todas las líneas; hoy lunes sigue el hábil típico"
+    "Horarios programados de Vacaciones corregidos en todas las líneas: el motor en vivo ahora reconoce Vacaciones y usa la grilla completa 24 h sin cortados",
+    "Barra de 4 pestañas (Lun–Vie, Vacaciones, Sábado, Domingo) en una sola fila y limpieza de caché local/OTA de horarios",
+    "Protección anti-feriados para Vacaciones en el escáner y unificación de etiquetas de historial a 3 días"
   ]
 }

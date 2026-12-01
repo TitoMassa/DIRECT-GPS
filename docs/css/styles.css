@@ -1468,7 +1468,7 @@ input:focus-visible,
 
 .day-type-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
   padding: 3px;
   border-radius: var(--radius-md);
@@ -1478,10 +1478,14 @@ input:focus-visible,
 
 .day-tab-btn {
   height: 30px;
+  padding: 0 4px;
   border-radius: 9px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .day-tab-btn:hover {

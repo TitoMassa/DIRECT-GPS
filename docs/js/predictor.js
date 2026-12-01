@@ -578,8 +578,8 @@ export function resolveLiveHorariosForDay(archiveFile, liveLineData, fallbackTip
     return { ...baseResult, lastScanAt };
   }
 
-  // Score each archived diagram ('habil' | 'sabado' | 'domingo') against live SOAP observations
-  const candidates = ['habil', 'sabado', 'domingo'];
+  // Score each archived diagram ('habil' | 'vacaciones' | 'sabado' | 'domingo') against live SOAP observations
+  const candidates = ['habil', 'vacaciones', 'sabado', 'domingo'];
   const scores = {};
   const inScannedWindows = (sec) => {
     if (windowHours.length === 0) return false;
@@ -662,7 +662,7 @@ export function resolveLiveHorariosForDay(archiveFile, liveLineData, fallbackTip
     bestTipo = fallbackTipo;
     bestScore = scores[fallbackTipo] || 0;
   } else if (
-    fallbackTipo === 'habil' &&
+    (fallbackTipo === 'habil' || fallbackTipo === 'vacaciones') &&
     bestTipo === 'sabado' &&
     Math.abs((scores.domingo || 0) - bestScore) <= 0.025
   ) {
@@ -690,7 +690,7 @@ export function resolveLiveHorariosForDay(archiveFile, liveLineData, fallbackTip
     };
   }
 
-  // Case 2: Custom live SOAP timetable (doesn't match habil/sabado/domingo) -> project across all stops
+  // Case 2: Custom live SOAP timetable (doesn't match habil/vacaciones/sabado/domingo) -> project across all stops
   if (totalLiveItems >= 4 || windowsScanned >= 4) {
     const customTipo = `live_${dayKey || 'hoy'}`;
     const synthParadas = {};
@@ -709,9 +709,9 @@ export function resolveLiveHorariosForDay(archiveFile, liveLineData, fallbackTip
       }
       if (!anchorId || anchorItems.length === 0) continue;
 
-      // Pick the richest archived diagram at anchorId to measure median travel-time deltas to every stop
-      let refTipo = 'habil';
-      let refAnchorSecs = [];
+      // Pick the richest archived diagram at anchorId (preferring fallbackTipo) to measure median travel-time deltas
+      let refTipo = fallbackTipo;
+      let refAnchorSecs = extractArchiveStopSecs(paradasMap[anchorId]?.[fallbackTipo], bi);
       for (const t of candidates) {
         const s = extractArchiveStopSecs(paradasMap[anchorId]?.[t], bi);
         if (s.length > refAnchorSecs.length) {

@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v121') && sw.includes('direct-gps-data-v7'), 'sw.js should have direct-gps-v121 & direct-gps-data-v7');
+    assert.ok(sw.includes('direct-gps-v122') && sw.includes('direct-gps-data-v8'), 'sw.js should have direct-gps-v122 & direct-gps-data-v8');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2271,7 +2271,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-rotate"',
       'id="btn-led-map"',
       'id="btn-led-alight"',
-      'v3.2.5'
+      'v3.2.6'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2291,7 +2291,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.2.5'",
+      "version: 'v3.2.6'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2336,7 +2336,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     }
   }
 
-  console.log('  ✓ Verified v3.2.5 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
+  console.log('  ✓ Verified v3.2.6 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
@@ -2348,8 +2348,8 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   const html = fs3.readFileSync('docs/index.html','utf8');
   const pred = fs3.readFileSync('docs/js/predictor.js','utf8');
   const java = fs3.readFileSync('android/app/src/main/java/ar/corrientes/directgps/RouteDistanceCalculator.java','utf8');
-  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.5 hooks missing');
-  console.log('  ✓ Verified v3.2.5 offline boarding, windowed polyline desvío, LED stops list');
+  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.6 hooks missing');
+  console.log('  ✓ Verified v3.2.6 offline boarding, windowed polyline desvío, LED stops list');
 }
 
 {
@@ -2359,4 +2359,80 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.equal(h.getCalendarTipoDiaWithHolidays('2026-12-05').tipo, 'sabado');
   assert.equal(h.getCalendarTipoDiaWithHolidays('2026-12-06').tipo, 'domingo');
   console.log('  ✓ Verified Vacaciones day type from 2026-12-01 (Mon 30/11 stays habil)');
+}
+
+{
+  // v3.2.6: Full 25-line verification of Vacaciones + Hábil live resolution, zero cortados in Vacaciones,
+  // scanner anomaly protection for Vacaciones, 4-tab CSS layout & system day label
+  const idx = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', 'index.json'), 'utf8'));
+  const scanMod = await import('../scripts/scan-horarios.mjs');
+  const { resolveLiveHorariosForDay } = await import('../docs/js/predictor.js');
+  let checkedLines = 0;
+  for (const [codStr, meta] of Object.entries(idx.lineas)) {
+    const cod = Number(codStr);
+    if (!meta.paradas) continue;
+    const hor = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', `${cod}.json`), 'utf8'));
+    const rec = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'recorridos', `${cod}.json`), 'utf8'));
+    const branches = parseRouteBranches(rec);
+    const mV = buildLineScheduleModel(cod, branches, hor, 'vacaciones');
+    assert.ok(mV && mV.tipoDia === 'vacaciones' && mV.exactTipo, `${meta.descripcion} must have exact vacaciones archive`);
+    assert.equal(mV.fleetSummary?.cortadosCount || 0, 0, `${meta.descripcion} must have 0 cortados in vacaciones`);
+
+    const firstStop = Object.keys(hor.paradas)[0];
+    const makeLive = (tipo) => ({
+      stops: {
+        [firstStop]: (hor.paradas[firstStop]?.[tipo] || [])
+          .filter((s) => {
+            const hh = Number(s.slice(0, 2));
+            return hh >= 4 && hh < 10;
+          })
+          .map((s) => {
+            const [t, bi = '0'] = s.split('|');
+            return `${t}|${hor.banderas[Number(bi)] || ''}`;
+          })
+      },
+      windowHours: [4, 6, 8],
+      windowsScanned: 3,
+      lastScanAt: Date.now()
+    });
+    const rV = resolveLiveHorariosForDay(hor, makeLive('vacaciones'), 'vacaciones', '2026-12-01');
+    assert.equal(rV.tipoDia, 'vacaciones', `${meta.descripcion} live 2026-12-01 must resolve to vacaciones (got ${rV.tipoDia})`);
+    assert.equal(rV.isLiveOverride, false, `${meta.descripcion} live 2026-12-01 must not trigger override`);
+    const rH = resolveLiveHorariosForDay(hor, makeLive('habil'), 'habil', '2026-11-30');
+    assert.equal(rH.tipoDia, 'habil', `${meta.descripcion} live 2026-11-30 must resolve to habil (got ${rH.tipoDia})`);
+    assert.equal(rH.isLiveOverride, false, `${meta.descripcion} live 2026-11-30 must not trigger override`);
+    checkedLines++;
+  }
+  assert.equal(checkedLines, 25, 'Must verify all 25 active lines');
+
+  // Verify holiday during Vacaciones (e.g. 102A running domingo on a weekday) still triggers Domingo override
+  const hor94 = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', '94.json'), 'utf8'));
+  const stop94 = Object.keys(hor94.paradas)[0];
+  const domLive94 = {
+    stops: {
+      [stop94]: (hor94.paradas[stop94].domingo || []).map((s) => {
+        const [t, bi = '0'] = s.split('|');
+        return `${t}|${hor94.banderas[Number(bi)] || ''}`;
+      })
+    },
+    windowHours: [6, 8, 10, 12, 14, 16, 18, 20],
+    windowsScanned: 8,
+    lastScanAt: Date.now()
+  };
+  const rHol = resolveLiveHorariosForDay(hor94, domLive94, 'vacaciones', '2026-12-08');
+  assert.equal(rHol.tipoDia, 'domingo', 'Holiday during vacaciones must resolve to domingo');
+  assert.equal(rHol.isLiveOverride, true, 'Holiday during vacaciones must mark live override');
+
+  // Verify scan-horarios.mjs protects 'vacaciones' against reduced/weekend schedule overwrite
+  const stored94 = scanMod.decodeLineFile(hor94);
+  const domAsVac = new Map();
+  for (const [sid, tipos] of stored94.entries()) domAsVac.set(sid, tipos.domingo || []);
+  const anomVac = scanMod.detectReducedScheduleAnomaly('vacaciones', stored94, domAsVac, domAsVac);
+  assert.equal(anomVac.anomalous, true, 'detectReducedScheduleAnomaly must protect vacaciones from domingo/asueto overwrite');
+
+  const css326 = await fs.readFile(path.join(ROOT, 'docs', 'css', 'styles.css'), 'utf8');
+  assert.ok(css326.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'), '.day-type-tabs must use 4 columns');
+  const app326 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
+  assert.ok(app326.includes("bestBucket === 'vacaciones'"), 'resolveSystemDayTipo must handle vacaciones override label');
+  console.log('  ✓ Verified v3.2.6 25/25 Vacaciones+Hábil live resolution, 0 cortados, holiday override, scanner guard & 4-tab layout');
 }

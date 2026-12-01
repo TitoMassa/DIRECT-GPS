@@ -438,6 +438,15 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.2.6',
+    date: '01/12/2026 · 05:05 hs',
+    items: [
+      '<strong>Horarios programados de Vacaciones corregidos en todas las líneas:</strong> se corrigió el motor de detección en vivo (<code>resolveLiveHorariosForDay</code>) que no incluía <code>vacaciones</code> entre los diagramas candidatos y reemplazaba las 25 líneas por un horario parcial o volvía al hábil con cortados. Ahora todas las líneas toman la grilla completa 24 h de <strong>Vacaciones</strong> sin cortados, manteniendo intacto el diagrama <strong>Lun–Vie</strong> habitual.',
+      '<strong>Pestañas y caché de horarios corregidas:</strong> barra de 4 pestañas (<code>Lun–Vie</code>, <code>Vacaciones</code>, <code>Sábado</code>, <code>Domingo</code>) en una sola fila sin desbordes, renovación limpia de caché local/OTA y protección anti-feriados para el escáner de Vacaciones.',
+      '<strong>Consistencia de historial de 3 días:</strong> se unificaron todas las etiquetas y valores de respaldo de fichas e historial a 3 días (<code>Ficha 3d</code> / <code>3 días</code>).'
+    ]
+  },
+  {
     version: 'v3.2.5',
     date: '30/11/2026 · 12:30 hs',
     items: [
@@ -2626,7 +2635,7 @@ function renderFavorites() {
                 <div class="fav-entity-actions">
                   <button type="button" class="seg-btn seg-btn-xs btn-fav-ent-live ${liveOn ? 'active' : ''}" data-idx="${idx}" aria-pressed="${liveOn ? 'true' : 'false'}" title="${liveOn ? 'Desactivar notificación en tiempo real' : 'Activar notificación en tiempo real en Android'}">${liveOn ? '🔔' : '🔕'}</button>
                   ${live ? `<button type="button" class="seg-btn seg-btn-xs active btn-fav-ent-locate" data-idx="${idx}">Mapa</button>` : ''}
-                  <button type="button" class="seg-btn seg-btn-xs btn-fav-ent-profile" data-idx="${idx}" title="Ficha histórica de 7 días">7d</button>
+                  <button type="button" class="seg-btn seg-btn-xs btn-fav-ent-profile" data-idx="${idx}" title="Ficha histórica de 3 días">3d</button>
                   <button type="button" class="mini-action-btn btn-fav-ent-del" data-idx="${idx}" title="Quitar de favoritos" aria-label="Quitar ${escapeHtml(ent.label || ent.id)} de favoritos">✕</button>
                 </div>
               </div>
@@ -3576,9 +3585,11 @@ function resolveSystemDayTipo(dayKey) {
             ? holiday
               ? `Sábado · ${holiday.name}`
               : 'Sábado / Feriado'
-            : bestBucket === 'custom'
-              ? 'Horario especial'
-              : 'Lun–Vie';
+            : bestBucket === 'vacaciones'
+              ? 'Vacaciones'
+              : bestBucket === 'custom'
+                ? 'Horario especial'
+                : 'Lun–Vie';
       result = { tipo: bestBucket, tipoLabel: label, isOverride: true, holiday };
     }
   }
@@ -5536,7 +5547,7 @@ function renderAllFleetRoster() {
               ${
                 carId
                   ? `<div class="fleet-roster-actions-inline">
-                      <button type="button" class="mini-pill-btn btn-roster-profile" data-ent-type="coche" data-ent-id="${escapeHtml(carId)}" data-ent-line="${escapeHtml(b.descripcionLinea || '')}" data-ent-cod="${b.codigoLinea || 0}" title="Ficha histórica 7 días">7d</button>
+                      <button type="button" class="mini-pill-btn btn-roster-profile" data-ent-type="coche" data-ent-id="${escapeHtml(carId)}" data-ent-line="${escapeHtml(b.descripcionLinea || '')}" data-ent-cod="${b.codigoLinea || 0}" title="Ficha histórica 3 días">3d</button>
                       <button type="button" class="mini-pill-btn btn-roster-fav ${isFav ? 'is-active' : ''}" data-ent-type="coche" data-ent-id="${escapeHtml(carId)}" data-ent-label="Coche #${escapeHtml(carId)}" data-ent-line="${escapeHtml(b.descripcionLinea || '')}" data-ent-cod="${b.codigoLinea || 0}" title="${isFav ? 'Quitar de favoritos' : 'Seguir en Favoritos'}">${isFav ? '★' : '☆'}</button>
                     </div>`
                   : ''
@@ -5610,7 +5621,7 @@ function renderAllFleetRoster() {
             ${
               drvId
                 ? `<div class="fleet-roster-actions-inline">
-                    <button type="button" class="mini-pill-btn btn-roster-profile" data-ent-type="chofer" data-ent-id="${escapeHtml(drvId)}" data-ent-line="${escapeHtml(b.descripcionLinea || '')}" data-ent-cod="${b.codigoLinea || 0}" title="Ficha histórica 7 días">7d</button>
+                    <button type="button" class="mini-pill-btn btn-roster-profile" data-ent-type="chofer" data-ent-id="${escapeHtml(drvId)}" data-ent-line="${escapeHtml(b.descripcionLinea || '')}" data-ent-cod="${b.codigoLinea || 0}" title="Ficha histórica 3 días">3d</button>
                     <button type="button" class="mini-pill-btn btn-roster-fav ${isFav ? 'is-active' : ''}" data-ent-type="chofer" data-ent-id="${escapeHtml(drvId)}" data-ent-label="${escapeHtml(b.choferNombre || drvId)}" data-ent-sub="${b.choferLegajo ? `Legajo ${escapeHtml(b.choferLegajo)}` : ''}" data-ent-line="${escapeHtml(b.descripcionLinea || '')}" data-ent-cod="${b.codigoLinea || 0}" title="${isFav ? 'Quitar de favoritos' : 'Seguir en Favoritos'}">${isFav ? '★' : '☆'}</button>
                   </div>`
                 : ''
@@ -10830,9 +10841,9 @@ function renderLineFlotaView() {
     return;
   }
 
-  const data = fv.data || { coches: [], choferes: [], todayTrips: [], dayObs: [], dayKey: getArgentinaDayKey(), retentionDays: 7, meta: {} };
+  const data = fv.data || { coches: [], choferes: [], todayTrips: [], dayObs: [], dayKey: getArgentinaDayKey(), retentionDays: 3, meta: {} };
   const todayKey = data.dayKey || getArgentinaDayKey();
-  const retentionDays = data.retentionDays || 7;
+  const retentionDays = data.retentionDays || 3;
   const meta = data.meta || {};
   const model = fv.model || null;
   const nowSec = getArgentinaSecOfDay();
@@ -11684,7 +11695,7 @@ function renderLineFlotaView() {
                     </div>
                   </button>
                   <div class="fleet-roster-actions-inline" style="padding:0 12px 8px;justify-content:flex-end">
-                    <button type="button" class="mini-pill-btn btn-flota-profile" data-ent-type="coche" data-ent-id="${escapeHtml(c.coche)}" data-ent-line="${escapeHtml(linea.descripcion)}" data-ent-cod="${linea.codigo}" title="Ver ficha histórica de 7 días en todas las líneas">Ficha 7d</button>
+                    <button type="button" class="mini-pill-btn btn-flota-profile" data-ent-type="coche" data-ent-id="${escapeHtml(c.coche)}" data-ent-line="${escapeHtml(linea.descripcion)}" data-ent-cod="${linea.codigo}" title="Ver ficha histórica de 3 días en todas las líneas">Ficha 3d</button>
                     <button type="button" class="mini-pill-btn btn-flota-fav ${isCarFav ? 'is-active' : ''}" data-ent-type="coche" data-ent-id="${escapeHtml(c.coche)}" data-ent-label="Coche #${escapeHtml(c.coche)}" data-ent-line="${escapeHtml(linea.descripcion)}" data-ent-cod="${linea.codigo}" title="${isCarFav ? 'Quitar de favoritos' : 'Seguir en Favoritos'}">${isCarFav ? '★ Favorito' : '☆ Seguir'}</button>
                   </div>
                 </li>
@@ -11826,7 +11837,7 @@ function renderLineFlotaView() {
                   ${
                     drvId
                       ? `<div class="fleet-roster-actions-inline" style="padding:0 12px 8px;justify-content:flex-end">
-                          <button type="button" class="mini-pill-btn btn-flota-profile" data-ent-type="chofer" data-ent-id="${escapeHtml(drvId)}" data-ent-line="${escapeHtml(linea.descripcion)}" data-ent-cod="${linea.codigo}" title="Ver ficha histórica de 7 días en todas las líneas">Ficha 7d</button>
+                          <button type="button" class="mini-pill-btn btn-flota-profile" data-ent-type="chofer" data-ent-id="${escapeHtml(drvId)}" data-ent-line="${escapeHtml(linea.descripcion)}" data-ent-cod="${linea.codigo}" title="Ver ficha histórica de 3 días en todas las líneas">Ficha 3d</button>
                           <button type="button" class="mini-pill-btn btn-flota-fav ${isDrvFav ? 'is-active' : ''}" data-ent-type="chofer" data-ent-id="${escapeHtml(drvId)}" data-ent-label="${escapeHtml(d.choferNombre || drvId)}" data-ent-sub="${d.choferLegajo ? `Legajo ${escapeHtml(d.choferLegajo)}` : ''}" data-ent-line="${escapeHtml(linea.descripcion)}" data-ent-cod="${linea.codigo}" title="${isDrvFav ? 'Quitar de favoritos' : 'Seguir en Favoritos'}">${isDrvFav ? '★ Favorito' : '☆ Seguir'}</button>
                         </div>`
                       : ''
@@ -12536,7 +12547,7 @@ async function computeLineScheduledFleetSummary(codLinea, tipoDiaOverride = null
 async function loadServiceHistoryDay(linea, dayOffset, { force = false } = {}) {
   const fv = state.flotaView;
   if (!linea || state.drill.step !== 'flota' || state.drill.linea?.codigo !== linea.codigo) return;
-  const retentionDays = fv.data?.retentionDays || 7;
+  const retentionDays = fv.data?.retentionDays || 3;
   const maxOffset = Math.max(0, retentionDays - 1);
   const minOffset = -EVENTS_MAX_FUTURE_DAYS;
   const clamped = Math.max(minOffset, Math.min(maxOffset, Number(dayOffset) || 0));
@@ -12669,7 +12680,7 @@ async function openLineFlota(linea, { force = true, announceLoad = true, initial
     ]);
     const data = res?.data;
     if (state.drill.step !== 'flota' || state.drill.linea?.codigo !== linea.codigo) return;
-    state.flotaView.data = data || { coches: [], choferes: [], todayTrips: [], dayObs: [], retentionDays: 7, meta: {} };
+    state.flotaView.data = data || { coches: [], choferes: [], todayTrips: [], dayObs: [], retentionDays: 3, meta: {} };
     state.flotaView.schedSummary = schedSummary;
     state.flotaView.model = schedSummary?._model || null;
     state.flotaView.lastSyncAt = Number(res?.savedAt) || Date.now();
@@ -12804,7 +12815,7 @@ async function openLineRecorrido(linea, { tipoDia = null, drawOnMap = true } = {
   el.lineasFilterInput.value = '';
   const sameLine = state.drill.step === 'recorrido' && state.drill.linea?.codigo === linea.codigo;
   state.drill = { step: 'recorrido', linea, calle: null, interseccion: null, items: [] };
-  const targetTipo = tipoDia || (sameLine ? state.recorridoView.tipoDia : getArgentinaTodayTipo());
+  const targetTipo = tipoDia || (sameLine ? state.recorridoView.tipoDia : getTipoDiaForDayKey(getArgentinaDayKey()));
   state.recorridoView = {
     tipoDia: targetTipo,
     branchIdx: sameLine ? state.recorridoView.branchIdx : 0,
@@ -12847,13 +12858,19 @@ async function openLineRecorrido(linea, { tipoDia = null, drawOnMap = true } = {
       state.routesVisible = true;
     }
 
-    // Keep `horFile` strictly as the canonical archive so Lun–Vie / Sábado / Domingo tabs ALWAYS show
-    // their true diagram; only pre-select the holiday tab on initial open if live SOAP matched Sábado/Domingo.
+    // Keep `horFile` strictly as the canonical archive so Lun–Vie / Vacaciones / Sábado / Domingo tabs ALWAYS show
+    // their true diagram; only pre-select the matched tab on initial open if live SOAP detected a day-type override.
     let effTipo = targetTipo;
     let liveNote = '';
     if (!tipoDia && !sameLine && horFile) {
       const resolved = resolveEffectiveLineHorarios(num, getArgentinaDayKey());
-      if (resolved.isLiveOverride && (resolved.matchedTipo === 'sabado' || resolved.matchedTipo === 'domingo')) {
+      if (
+        resolved.isLiveOverride &&
+        (resolved.matchedTipo === 'sabado' ||
+          resolved.matchedTipo === 'domingo' ||
+          resolved.matchedTipo === 'vacaciones' ||
+          resolved.matchedTipo === 'habil')
+      ) {
         effTipo = resolved.matchedTipo;
         state.recorridoView.tipoDia = effTipo;
         if (resolved.labelOverride) {
@@ -13484,7 +13501,7 @@ function renderDrilldown() {
                       : '';
                   const countBadge =
                     sum && sum.cochesSemana > 0
-                      ? `<span class="line-tile-count" aria-hidden="true" title="${activeNote}Pico simultáneo hoy: ${peakOrHoy}${swapsNote} · ${sum.cochesSemana} en 7 días · ${sum.choferesSemana} choferes">${peakOrHoy > 0 ? `${peakOrHoy} hoy` : `${sum.cochesSemana} sem.`}</span>`
+                      ? `<span class="line-tile-count" aria-hidden="true" title="${activeNote}Pico simultáneo hoy: ${peakOrHoy}${swapsNote} · ${sum.cochesSemana} en 3 días · ${sum.choferesSemana} choferes">${peakOrHoy > 0 ? `${peakOrHoy} hoy` : `${sum.cochesSemana} sem.`}</span>`
                       : '';
                   const flotaAria =
                     sum && sum.cochesSemana > 0

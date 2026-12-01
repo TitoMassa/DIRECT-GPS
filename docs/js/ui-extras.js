@@ -985,7 +985,7 @@ export function createUiExtras(ctx) {
       const liveTxt = profile.liveNow
         ? `● En línea ahora (${profile.liveNow.descripcionLinea || ''})`
         : profile.lines.length > 0
-          ? `${profile.subtitle && !profile.subtitle.startsWith('Unidad ') && profile.subtitle !== 'Chofer registrado' ? `${profile.subtitle} · ` : ''}Líneas 7d: ${profile.lines.join(', ')}`
+          ? `${profile.subtitle && !profile.subtitle.startsWith('Unidad ') && profile.subtitle !== 'Chofer registrado' ? `${profile.subtitle} · ` : ''}Líneas 3d: ${profile.lines.join(', ')}`
           : profile.subtitle;
       profileSub.textContent = liveTxt;
     }
@@ -1007,7 +1007,7 @@ export function createUiExtras(ctx) {
       profile.companions.length > 0
         ? `
           <div class="profile-section">
-            <div class="profile-section-title">${type === 'coche' ? 'Choferes en los últimos 7 días' : 'Coches manejados en los últimos 7 días'}</div>
+            <div class="profile-section-title">${type === 'coche' ? 'Choferes en los últimos 3 días' : 'Coches manejados en los últimos 3 días'}</div>
             <div class="profile-chips">
               ${profile.companions
                 .slice(0, 12)
@@ -1099,7 +1099,7 @@ export function createUiExtras(ctx) {
             </div>
           </div>
         `
-        : `<div class="fleet-roster-empty">Aún no hay observaciones históricas en los últimos 7 días para esta unidad.</div>`;
+        : `<div class="fleet-roster-empty">Aún no hay observaciones históricas en los últimos 3 días para esta unidad.</div>`;
 
     const lp = profile.lastPosition;
     const lpHasCoords =
@@ -1228,8 +1228,8 @@ export function createUiExtras(ctx) {
     // Memory bundle not hydrated yet (e.g. cold boot or IndexedDB cache hit): open modal with loading state and hydrate immediately!
     const fallbackTitle = type === 'coche' ? `Coche #${String(id || '').trim()}` : String(meta.label || id || '').trim();
     if (profileTitle) profileTitle.textContent = fallbackTitle;
-    if (profileSub) profileSub.textContent = 'Sincronizando historial de 7 días…';
-    profileBody.innerHTML = `<div class="fleet-roster-empty">Cargando historial completo de 7 días…</div>`;
+    if (profileSub) profileSub.textContent = 'Sincronizando historial de 3 días…';
+    profileBody.innerHTML = `<div class="fleet-roster-empty">Cargando historial completo de 3 días…</div>`;
     profileModal.classList.remove('hidden');
 
     let loadedBundle = null;
@@ -2278,7 +2278,7 @@ export function createUiExtras(ctx) {
     diagEl.innerHTML = `
       ${nativeRows}
       <div class="diag-row"><span>Servidor Worker</span><strong class="mono">${health?.ok ? `v${esc(health.version || '?')} · Online` : 'Sin conexión'}</strong></div>
-      <div class="diag-row"><span>Retención historial</span><strong>${health?.autoFleetScan?.retentionDays || 7} días</strong></div>
+      <div class="diag-row"><span>Retención historial</span><strong>${health?.autoFleetScan?.retentionDays || 3} días</strong></div>
       <div class="diag-row"><span>Escáner horarios</span><strong>${esc(schedWin)}</strong></div>
       <div class="diag-row"><span>Almacenamiento offline</span><strong class="mono">${esc(storageTxt)}</strong></div>
     `;

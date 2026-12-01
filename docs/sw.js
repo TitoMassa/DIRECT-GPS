@@ -1,5 +1,5 @@
-const CACHE_NAME = 'direct-gps-v121';
-const DATA_CACHE = 'direct-gps-data-v7';
+const CACHE_NAME = 'direct-gps-v122';
+const DATA_CACHE = 'direct-gps-data-v8';
 const TILE_CACHE = 'direct-gps-tiles-v2';
 const MAX_TILES = 2500;
 
