@@ -1,6 +1,7 @@
 import { distanceMeters, formatDistance, formatBlocks, getApiBase } from './api.js';
 import { playArrivalChime } from './audio.js';
 import { projectOnPolyline, sampleBranchAtAlong } from './trajectory.js';
+import { formatStopName, formatBanderaName } from './text-format.js';
 import {
   getDirectGpsNativePlugin,
   haptic,
@@ -162,8 +163,10 @@ export function buildUberNotificationPayload(snap) {
 
   if (snap.phase === 'onboard') {
     const isDriver = snap.rideRole === 'driver';
-    const nextStopClean = snap.nextStop?.cleanName || 'Fin de bandera';
-    const nextStopShort = shortStopLabel(nextStopClean, 22);
+    const nextStopClean = formatStopName(snap.nextStop?.nombre || snap.nextStop?.cleanName || '') || 'Fin de bandera';
+    const nextStopShort = shortStopLabel(nextStopClean, 24);
+    const prettyBandera = snap.bandera ? formatBanderaName(snap.bandera) : '';
+    const prettyFinalStop = snap.finalStopName ? formatStopName(snap.finalStopName) : '';
     const distPart =
       Number.isFinite(snap.distToNextM) && snap.distToNextM !== null
         ? ` · ${formatDistance(snap.distToNextM)}`
@@ -180,7 +183,7 @@ export function buildUberNotificationPayload(snap) {
     const lines = isDriver
       ? [
           `Próx: ${nextStopClean}${distPart}`,
-          `${snap.bandera ? `${snap.bandera} · ` : ''}GPS celular${desvioPart}`,
+          `${prettyBandera ? `${prettyBandera} · ` : ''}GPS celular${desvioPart}`,
           remCount > 0
             ? `${remCount} ${remCount === 1 ? 'parada' : 'paradas'} en bandera`
             : 'Fin de bandera · continúa siguiente'
@@ -189,7 +192,7 @@ export function buildUberNotificationPayload(snap) {
           `Próxima parada: ${nextStopClean}${distPart}`,
           `Chofer: ${driverTxt} · Coche ${cocheTxt} · Prog. real: ${schedTxt}`,
           remCount > 0
-            ? `${remCount} ${remCount === 1 ? 'parada restante' : 'paradas restantes'}${snap.finalStopName ? ` · Fin: ${shortStopLabel(snap.finalStopName, 18)}` : ''}`
+            ? `${remCount} ${remCount === 1 ? 'parada restante' : 'paradas restantes'}${prettyFinalStop ? ` · Fin: ${shortStopLabel(prettyFinalStop, 18)}` : ''}`
             : 'Fin de bandera · continúa automáticamente'
         ];
 
@@ -209,7 +212,7 @@ export function buildUberNotificationPayload(snap) {
   }
 
   // Waiting or Boarding-Armed phase
-  const stopShort = shortStopLabel(snap.originStop?.nombre || snap.originStop?.id || 'Tu parada', 20);
+  const stopShort = shortStopLabel(formatStopName(snap.originStop?.nombre || '') || snap.originStop?.id || 'Tu parada', 24);
   const hasEta = Number.isFinite(snap.etaMin) && snap.etaMin !== null;
   const etaCompact = !hasEta ? 'En camino' : snap.etaMin <= 0 ? 'ARRIBANDO' : `${snap.etaMin} min`;
   const title =

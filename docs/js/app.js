@@ -58,8 +58,19 @@ import {
   measureTripPaceFactor,
   computeDriverRealTimeDesvio,
   serializeDriverTripLegs,
-  buildExactDesvioObj
+  buildExactDesvioObj,
+  buildTurnoCabeceraSchedule
 } from './predictor.js';
+import {
+  formatStopName,
+  formatBanderaName,
+  formatStreetName,
+  formatPlaceName,
+  formatScheduledSec,
+  formatScheduledRaw,
+  formatDurationSpanish,
+  getScheduleTimePrecision
+} from './text-format.js';
 import { BusSimulator, parseGpsTimestampMs } from './simulator.js';
 import { TransitMap } from './map.js';
 import { playArrivalChime, playSubtleTick } from './audio.js';
@@ -355,7 +366,6 @@ const el = {
   ledSrvPill: document.getElementById('led-srv-pill'),
   ledClock: document.getElementById('led-clock'),
   ledDesvioValue: document.getElementById('led-desvio-value'),
-  ledDesvioState: document.getElementById('led-desvio-state'),
   ledBanderaDot: document.getElementById('led-bandera-dot'),
   ledBanderaName: document.getElementById('led-bandera-name'),
   ledNextStopBox: document.getElementById('led-next-stop-box'),
@@ -365,8 +375,6 @@ const el = {
   ledGpsTag: document.getElementById('led-gps-tag'),
   ledSched: document.getElementById('led-sched'),
   ledShiftSpan: document.getElementById('led-shift-span'),
-  btnLedStops: document.getElementById('btn-led-stops'),
-  btnLedRotate: document.getElementById('btn-led-rotate'),
   btnLedMap: document.getElementById('btn-led-map'),
   btnLedAlight: document.getElementById('btn-led-alight'),
   ledStopsPanel: document.getElementById('led-stops-panel'),
@@ -374,6 +382,12 @@ const el = {
   ledStopsSub: document.getElementById('led-stops-sub'),
   ledStopsList: document.getElementById('led-stops-list'),
   btnLedStopsClose: document.getElementById('btn-led-stops-close'),
+
+  turnoLapsModal: document.getElementById('turno-laps-modal'),
+  turnoLapsTitle: document.getElementById('turno-laps-title'),
+  turnoLapsSub: document.getElementById('turno-laps-sub'),
+  turnoLapsBody: document.getElementById('turno-laps-body'),
+  btnTurnoLapsClose: document.getElementById('btn-turno-laps-close'),
 
   btnOppositeStop: document.getElementById('btn-opposite-stop'),
   bunchingBanner: document.getElementById('bunching-banner'),
@@ -437,6 +451,17 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v3.3.0',
+    date: '01/12/2026 · 08:30 hs',
+    items: [
+      '<strong>Nueva tipografía sobria en toda la app:</strong> se reemplazó por completo la fuente tipo consola/máquina en todas las pantallas (incluido el <strong>Modo LED de Chofer</strong> y las imágenes exportadas) por la fuente sans-serif <strong>Inter</strong> con números tabulares.',
+      '<strong>Modo Chofer blindado (adiós al +60:00 pegado) y LED renovado:</strong> se corrigió el salto de tramo en la notificación Android que podía dejar el desvío trabado en <code>+60:00</code>. En el tablero LED se quitó la leyenda redundante debajo del desvío y los botones sobrantes (<code>Paradas</code> y <code>Horizontal</code>), y al tocar la próxima parada ahora se muestra la <strong>vuelta completa</strong> hasta la última parada de la siguiente bandera.',
+      '<strong>Horarios de llegada a cabecera y nueva sección "Vueltas y cabeceras":</strong> en los horarios por parada de puntas de línea ahora se muestra también el horario exacto de <strong>llegada</strong> (<code>Lleg.</code>), y cada turno incluye el botón <strong>Vueltas</strong> para ver salidas y llegadas de cada cabecera, duración de cada media vuelta, esperas y duración total de cada vuelta completa (ej. <em>1 hora 40 minutos</em>).',
+      '<strong>Nombres prolijos de calles, paradas y banderas:</strong> reforma integral en toda la app y notificaciones (ej. <em>Tucumán y Carlos Pellegrini</em>, <em>B° Nuevo - Puerto</em>), manteniendo intactos los nombres de los choferes en mayúsculas sin comas.',
+      '<strong>Ajuste de precisión horaria:</strong> nuevo selector en Ajustes para elegir entre horarios programados redondeados (<code>HH:MM</code>) o exactos con segundos originales (<code>HH:MM:SS</code>).'
+    ]
+  },
   {
     version: 'v3.2.8',
     date: '01/12/2026 · 05:55 hs',
@@ -1340,12 +1365,9 @@ function applyDriverOverrideAcrossAllPools({ updateUi = true, moveMap = true, fo
 
 function cleanLedStopName(st) {
   const raw = String(st?.name || st?.descripcion || st?.nombre || '').trim();
-  const stripped = raw
-    .replace(/^(?:CT|P|ST)\d+\s*[-:–·]?\s*/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (stripped && !/^(?:CT|P|ST)?\d+$/i.test(stripped)) {
-    return stripped;
+  const formatted = formatStopName(raw);
+  if (formatted && !/^(?:CT|CH|P|ST)?\d+$/i.test(formatted)) {
+    return formatted;
   }
   return 'Parada sobre recorrido';
 }
@@ -1356,14 +1378,17 @@ function getDriverUpcomingStops() {
   if (Array.isArray(dm.lastEval?.upcomingStops) && dm.lastEval.upcomingStops.length > 0) {
     return dm.lastEval.upcomingStops;
   }
-  // Respaldo inmediato desde el trazado en caché local (incluso antes del primer fix GPS u offline)
+  // Respaldo inmediato desde el trazado en caché local (vuelta completa, incluso offline o antes del primer fix GPS)
   const branches = state.routeBranchesCache.get(dm.codLinea) || [];
-  const activeBranch = branches[dm.branchIdx] || branches[0] || null;
+  const safeIdx = dm.branchIdx >= 0 && dm.branchIdx < branches.length ? dm.branchIdx : 0;
+  const activeBranch = branches[safeIdx] || branches[0] || null;
   if (!activeBranch?.orderedStops?.length) return [];
   const curAlong = Number.isFinite(Number(dm.previousAlong)) ? Number(dm.previousAlong) : 0;
   const seen = new Set();
   const out = [];
-  for (const st of activeBranch.orderedStops) {
+  const activeOrdered = activeBranch.orderedStops;
+  for (let i = 0; i < activeOrdered.length; i += 1) {
+    const st = activeOrdered[i];
     if (st.along < curAlong - 10) continue;
     const sid = String(st.id || '').toUpperCase();
     if (sid && seen.has(sid)) continue;
@@ -1373,10 +1398,38 @@ function getDriverUpcomingStops() {
       name: cleanLedStopName(st),
       along: st.along,
       distM: curAlong > 0 ? Math.max(0, Math.round(st.along - curAlong)) : null,
+      schedSec: null,
       schedHHMM: '',
       isNextBandera: false,
-      bandera: activeBranch.bandera || ''
+      isCabecera: i === activeOrdered.length - 1,
+      bandera: activeBranch.bandera || '',
+      banderaDisplay: formatBanderaName(activeBranch.bandera || '')
     });
+  }
+  if (branches.length >= 2) {
+    const nextIdx = (safeIdx + 1) % branches.length;
+    const nextBranch = branches[nextIdx];
+    const nextOrdered = nextBranch?.orderedStops || [];
+    const remainingOnCur = Math.max(0, (Number(activeBranch.totalLen) || 0) - curAlong);
+    const seenNext = new Set();
+    for (let i = 0; i < nextOrdered.length; i += 1) {
+      const st = nextOrdered[i];
+      const sid = String(st.id || '').toUpperCase();
+      if (sid && seenNext.has(sid)) continue;
+      if (sid) seenNext.add(sid);
+      out.push({
+        id: sid,
+        name: cleanLedStopName(st),
+        along: st.along,
+        distM: curAlong > 0 ? Math.max(0, Math.round(remainingOnCur + (Number(st.along) || 0))) : null,
+        schedSec: null,
+        schedHHMM: '',
+        isNextBandera: true,
+        isCabecera: i === 0 || i === nextOrdered.length - 1,
+        bandera: nextBranch.bandera || '',
+        banderaDisplay: formatBanderaName(nextBranch.bandera || '')
+      });
+    }
   }
   return out;
 }
@@ -1386,10 +1439,16 @@ function renderDriverLedStopsList() {
   if (!dm?.active || !dm.ledStopsOpen || !el.ledStopsList) return;
   const stops = getDriverUpcomingStops();
   const ev = dm.lastEval;
-  const bandLabel = ev?.bandera || state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.bandera || dm.lineName || '';
+  const bandLabel = formatBanderaName(
+    ev?.bandera || state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.bandera || dm.lineName || ''
+  );
+  const curCount = stops.filter((s) => !s.isNextBandera).length;
+  const nextCount = stops.filter((s) => s.isNextBandera).length;
 
   if (el.ledStopsTitle) {
-    el.ledStopsTitle.textContent = `Próximas paradas (${stops.filter((s) => !s.isNextBandera).length})`;
+    el.ledStopsTitle.textContent = nextCount > 0
+      ? `Vuelta completa (${curCount} + ${nextCount})`
+      : `Próximas paradas (${curCount})`;
   }
   if (el.ledStopsSub) {
     el.ledStopsSub.textContent = `${dm.lineName || ''}${dm.coche ? ` · #${dm.coche}` : ''}${bandLabel ? ` · ${bandLabel}` : ''}`;
@@ -1408,8 +1467,9 @@ function renderDriverLedStopsList() {
     if (st.isNextBandera && !nextBanderaHeaderShown) {
       nextBanderaHeaderShown = true;
       orderNum = 0;
+      const nextBandDisp = formatBanderaName(st.banderaDisplay || st.bandera || 'Continuación');
       rows.push(
-        `<div class="led-stop-divider">Siguiente bandera · ${escapeHtml(st.bandera || 'Continuación')}</div>`
+        `<div class="led-stop-divider">Siguiente bandera · ${escapeHtml(nextBandDisp)}</div>`
       );
     }
     orderNum += 1;
@@ -1419,7 +1479,16 @@ function renderDriverLedStopsList() {
       Number.isFinite(st.distM) && st.distM !== null
         ? formatDistance(st.distM)
         : '—';
-    const schedTxt = st.schedHHMM ? `Prog. ${st.schedHHMM}` : '';
+    const schedFmt = Number.isFinite(st.schedSec)
+      ? formatScheduledSec(st.schedSec)
+      : st.schedHHMM
+        ? formatScheduledRaw(st.schedHHMM)
+        : '';
+    const isLastCur = !st.isNextBandera && st.isCabecera;
+    const isFirstNext = st.isNextBandera && orderNum === 1;
+    const isLastNext = st.isNextBandera && i === stops.length - 1;
+    const schedPrefix = isLastCur || isLastNext ? 'Lleg.' : isFirstNext ? 'Sal.' : 'Prog.';
+    const schedTxt = schedFmt ? `${schedPrefix} ${schedFmt}` : '';
     rows.push(`
       <div class="led-stop-item ${isFirst ? 'is-first' : ''}">
         <div class="led-stop-left">
@@ -1490,35 +1559,22 @@ function renderDriverLedOverlay() {
     });
   }
 
-  if (el.ledDesvioValue && el.ledDesvioState) {
+  if (el.ledDesvioValue) {
     if (ev?.desvio) {
       el.ledDesvioValue.textContent = ev.desvio.raw;
       el.ledDesvioValue.className = `led-desvio-value${
         ev.desvio.status === 'ahead' ? ' is-ahead' : ev.desvio.status === 'late' ? ' is-late' : ''
       }`;
-      const sec = Number(ev.desvioSec) || 0;
-      el.ledDesvioState.textContent =
-        sec > 180
-          ? 'ADELANTADO'
-          : sec < -180
-            ? 'ATRASADO'
-            : sec > 20
-              ? 'EN HORA · LEVE ADELANTO'
-              : sec < -20
-                ? 'EN HORA · LEVE ATRASO'
-                : 'EN HORA · PUNTUAL';
     } else {
       el.ledDesvioValue.textContent = Number.isFinite(dm.phoneLat) ? '00:00' : 'GPS…';
       el.ledDesvioValue.className = 'led-desvio-value is-waiting';
-      el.ledDesvioState.textContent = Number.isFinite(dm.phoneLat)
-        ? 'UBICADO · SIN HORARIO ACTIVO'
-        : 'ESPERANDO GPS CELULAR';
     }
   }
 
   if (el.ledBanderaName) {
     const cachedBand = state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.bandera || '';
-    el.ledBanderaName.textContent = ev?.bandera || cachedBand || 'GPS celular en vivo';
+    const prettyBand = formatBanderaName(ev?.banderaDisplay || ev?.bandera || cachedBand || '');
+    el.ledBanderaName.textContent = prettyBand || 'GPS celular en vivo';
   }
   if (el.ledBanderaDot) {
     const cachedColor = state.routeBranchesCache.get(dm.codLinea)?.[dm.branchIdx]?.color || '';
@@ -1534,10 +1590,11 @@ function renderDriverLedOverlay() {
         : Number.isFinite(ns.distM)
           ? ns.distM
           : null;
+      const schedPart = Number.isFinite(ns.schedSec) ? ` · ${formatScheduledSec(ns.schedSec)}` : '';
       el.ledNextDist.textContent =
         distVal !== null
-          ? `A ${formatDistance(distVal)} por recorrido (${formatBlocks(distVal)} c.)`
-          : 'Tocá para ver paradas siguientes';
+          ? `A ${formatDistance(distVal)} (${formatBlocks(distVal)} c.)${schedPart}`
+          : 'Tocá para ver vuelta completa';
     } else {
       el.ledNextStop.textContent = 'Fin de bandera';
       el.ledNextDist.textContent = 'Continúa siguiente bandera';
@@ -1554,50 +1611,24 @@ function renderDriverLedOverlay() {
   }
 
   if (el.ledSched && el.ledShiftSpan) {
-    el.ledSched.textContent = Number.isFinite(ev?.schedSecAtPos) ? formatSecHHMM(ev.schedSecAtPos) : '—';
+    el.ledSched.textContent = Number.isFinite(ev?.schedSecAtPos) ? formatScheduledSec(ev.schedSecAtPos) : '—';
+    const startFmt = Number.isFinite(ev?.startSec)
+      ? formatScheduledSec(ev.startSec)
+      : ev?.startHHMM
+        ? formatScheduledRaw(ev.startHHMM)
+        : '';
+    const endFmt = Number.isFinite(ev?.endSec)
+      ? formatScheduledSec(ev.endSec)
+      : ev?.endHHMM
+        ? formatScheduledRaw(ev.endHHMM)
+        : '';
     el.ledShiftSpan.textContent =
-      ev?.startHHMM && ev?.endHHMM ? `Tramo ${ev.startHHMM}–${ev.endHHMM}` : 'Horario programado';
-  }
-
-  if (el.btnLedRotate) {
-    const isNativeLandscape = window.innerWidth > window.innerHeight;
-    const isVisualLandscape = dm.ledLandscape || isNativeLandscape;
-    el.btnLedRotate.textContent = isVisualLandscape ? '📱 Vertical' : '📺 Horizontal';
+      startFmt && endFmt ? `Turno ${startFmt}–${endFmt}` : 'Horario programado';
   }
 
   if (dm.ledStopsOpen) {
     renderDriverLedStopsList();
   }
-}
-
-function syncDriverLedOrientationCss() {
-  if (!el.driverLedOverlay) return;
-  const dm = state.driverMode;
-  const wantLandscape = Boolean(dm.ledLandscape);
-  const viewportIsPortrait = window.innerHeight > window.innerWidth;
-  el.driverLedOverlay.classList.toggle('is-rotated-landscape', wantLandscape && viewportIsPortrait);
-  if (el.btnLedRotate) {
-    const isVisualLandscape = wantLandscape || !viewportIsPortrait;
-    el.btnLedRotate.textContent = isVisualLandscape ? '📱 Vertical' : '📺 Horizontal';
-  }
-}
-
-async function toggleDriverLedOrientation() {
-  const dm = state.driverMode;
-  if (!dm.ledOpen) return;
-  dm.ledLandscape = !dm.ledLandscape;
-  haptic('light');
-  try {
-    if (dm.ledLandscape) {
-      await screen.orientation?.lock?.('landscape');
-    } else {
-      screen.orientation?.unlock?.();
-    }
-  } catch {
-    // Fallback CSS 90deg rotation handles devices where orientation.lock is unavailable
-  }
-  syncDriverLedOrientationCss();
-  renderDriverLedOverlay();
 }
 
 function openDriverLedMode() {
@@ -1608,7 +1639,6 @@ function openDriverLedMode() {
   el.ledStopsPanel?.classList.add('hidden');
   el.driverLedOverlay.classList.remove('hidden');
   setKeepAwake(true);
-  syncDriverLedOrientationCss();
   renderDriverLedOverlay();
 }
 
@@ -1616,15 +1646,183 @@ function closeDriverLedMode() {
   const dm = state.driverMode;
   if (!dm) return;
   dm.ledOpen = false;
-  dm.ledLandscape = false;
   dm.ledStopsOpen = false;
   el.ledStopsPanel?.classList.add('hidden');
   el.driverLedOverlay?.classList.add('hidden');
-  el.driverLedOverlay?.classList.remove('is-rotated-landscape');
-  try {
-    screen.orientation?.unlock?.();
-  } catch {
-    // ignore
+}
+
+// ============================================================================
+// Sección "Vueltas y cabeceras" de un Turno (Salidas, llegadas y duraciones)
+// ============================================================================
+let activeTurnoLapsCtx = null;
+
+function renderTurnoCabeceraModalBody() {
+  if (!activeTurnoLapsCtx || !el.turnoLapsBody) return;
+  const { lineName, tipoLabel, turnoBlock, branches } = activeTurnoLapsCtx;
+  const sched = buildTurnoCabeceraSchedule(turnoBlock, branches);
+  const srvTxt = sched.serviceNumber ? `Servicio ${sched.serviceNumber}` : 'Servicio';
+  const turnoTxt = sched.turnoIndex ? `Turno ${sched.turnoIndex}` : 'Turno';
+
+  if (el.turnoLapsTitle) {
+    el.turnoLapsTitle.textContent = `Línea ${lineName} · ${srvTxt} · ${turnoTxt}`;
+  }
+  if (el.turnoLapsSub) {
+    el.turnoLapsSub.textContent = [
+      tipoLabel || '',
+      sched.startSec !== null && sched.endSec !== null
+        ? `${formatScheduledSec(sched.startSec)} – ${formatScheduledSec(sched.endSec)}`
+        : '',
+      `${sched.laps.length} ${sched.laps.length === 1 ? 'vuelta' : 'vueltas'}`
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
+  if (!sched.laps.length) {
+    el.turnoLapsBody.innerHTML = `<div class="empty-state"><h3>Sin vueltas detalladas</h3><p>No se encontraron horarios de cabeceras para este turno.</p></div>`;
+    return;
+  }
+
+  const summaryHtml = `
+    <div class="turno-laps-summary">
+      <div class="turno-laps-stat">
+        <span class="turno-laps-stat-label">Inicio</span>
+        <span class="turno-laps-stat-val">${escapeHtml(formatScheduledSec(sched.startSec))}</span>
+      </div>
+      <div class="turno-laps-stat">
+        <span class="turno-laps-stat-label">Fin</span>
+        <span class="turno-laps-stat-val">${escapeHtml(formatScheduledSec(sched.endSec))}</span>
+      </div>
+      <div class="turno-laps-stat">
+        <span class="turno-laps-stat-label">Duración turno</span>
+        <span class="turno-laps-stat-val">${escapeHtml(sched.totalDurationText)}</span>
+      </div>
+    </div>
+  `;
+
+  const lapsHtml = sched.laps
+    .map((lap) => {
+      const lapTitle = lap.isCompleteLap ? `Vuelta ${lap.lapIndex}` : `Media vuelta ${lap.lapIndex}`;
+      const lapTotalLabel = lap.isCompleteLap ? `Vuelta: ${lap.fullLapText}` : `Tramo: ${lap.fullLapText}`;
+      const legsHtml = lap.legs
+        .map((leg, lIdx) => {
+          const midWaitHtml =
+            leg.isMidLapWait && leg.waitAfterText
+              ? `<div class="turno-wait-row">⏳ Espera en ${escapeHtml(leg.destName)}: <strong>${escapeHtml(leg.waitAfterText)}</strong></div>`
+              : '';
+          const halfTag = lap.legs.length >= 2 ? `Media vuelta ${lIdx + 1} · ` : '';
+          return `
+            <div class="turno-leg-row">
+              <div class="turno-leg-head">
+                <span class="turno-leg-bandera">${escapeHtml(halfTag + leg.banderaDisplay)}</span>
+                <span class="turno-leg-dur">${escapeHtml(leg.legDurationText)}</span>
+              </div>
+              <div class="turno-leg-times">
+                <div class="turno-leg-point">
+                  <span class="turno-leg-tag is-sal">Salida</span>
+                  <span class="turno-leg-time">${escapeHtml(formatScheduledSec(leg.startSec))}</span>
+                  <span class="turno-leg-place">${escapeHtml(leg.originName)}</span>
+                </div>
+                <span class="turno-leg-arrow" aria-hidden="true">→</span>
+                <div class="turno-leg-point is-end">
+                  <span class="turno-leg-tag is-lleg">Llegada</span>
+                  <span class="turno-leg-time">${escapeHtml(formatScheduledSec(leg.endSec))}</span>
+                  <span class="turno-leg-place">${escapeHtml(leg.destName)}</span>
+                </div>
+              </div>
+            </div>
+            ${midWaitHtml}
+          `;
+        })
+        .join('');
+
+      const lastLeg = lap.legs[lap.legs.length - 1];
+      const endWaitHtml =
+        lap.endWaitText
+          ? `<div class="turno-wait-row">⏳ Espera en ${escapeHtml(lastLeg?.destName || 'cabecera')} hasta Vuelta ${lap.lapIndex + 1}: <strong>${escapeHtml(lap.endWaitText)}</strong></div>`
+          : '';
+
+      return `
+        <article class="turno-lap-card">
+          <div class="turno-lap-head">
+            <span class="turno-lap-title">${escapeHtml(lapTitle)}</span>
+            <span class="turno-lap-total-pill" title="Duración total de la vuelta completa contando esperas en cabecera">${escapeHtml(lapTotalLabel)}</span>
+          </div>
+          <div class="turno-lap-legs">
+            ${legsHtml}
+            ${endWaitHtml}
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  el.turnoLapsBody.innerHTML = summaryHtml + lapsHtml;
+}
+
+function openTurnoCabeceraModal({ codLinea, lineName, tipoLabel = '', model = null, blockId = '', serviceNumber = null, turnoIndex = null }) {
+  if (!el.turnoLapsModal) return;
+  const branches = state.routeBranchesCache.get(Number(codLinea)) || [];
+  let turnoBlock = null;
+  if (model?.blocks?.length) {
+    if (blockId) {
+      turnoBlock = model.blocks.find((b) => b.blockId === blockId) || null;
+    }
+    if (!turnoBlock && serviceNumber) {
+      turnoBlock =
+        model.blocks.find(
+          (b) => Number(b.serviceNumber) === Number(serviceNumber) && (!turnoIndex || Number(b.turnoIndex) === Number(turnoIndex))
+        ) ||
+        model.blocks.find((b) => Number(b.serviceNumber) === Number(serviceNumber)) ||
+        null;
+    }
+  }
+  if (!turnoBlock) {
+    showToast('No hay diagrama de vueltas cargado para este turno todavía.', 'info', 2600);
+    return;
+  }
+  activeTurnoLapsCtx = {
+    codLinea: Number(codLinea),
+    lineName: lineName || String(codLinea),
+    tipoLabel,
+    turnoBlock,
+    branches
+  };
+  renderTurnoCabeceraModalBody();
+  el.turnoLapsModal.classList.remove('hidden');
+  haptic('light');
+}
+
+function closeTurnoCabeceraModal() {
+  activeTurnoLapsCtx = null;
+  el.turnoLapsModal?.classList.add('hidden');
+}
+
+function rerenderActiveScheduleViews() {
+  if (state.horariosOpen && state.activeStop && state.horariosLineCode) {
+    loadAndRenderHorarios(state.horariosLineCode, state.horariosTipoDia);
+  }
+  if (state.drill?.step === 'flota') {
+    renderLineFlotaView();
+  } else if (state.drill?.step === 'recorrido') {
+    renderLineRecorridoView();
+  }
+  if (state.inspectorOpen && state.selectedBusKey) {
+    const bus =
+      state.arribos.find((b) => b.key === state.selectedBusKey) ||
+      state.trackedUnit?.bus ||
+      state.allFleetBuses.find((b) => b.key === state.selectedBusKey) ||
+      null;
+    if (bus) updateInspectorFields(bus);
+  }
+  if (state.driverMode?.ledOpen) {
+    renderDriverLedOverlay();
+  }
+  if (activeTurnoLapsCtx && el.turnoLapsModal && !el.turnoLapsModal.classList.contains('hidden')) {
+    renderTurnoCabeceraModalBody();
+  }
+  if (state.eventsModalOpen) {
+    renderEventsTimeline({ preserveScroll: true });
   }
 }
 
@@ -1933,7 +2131,8 @@ const uiExtras = createUiExtras({
     if (cur && state.inspectorOpen) updateInspectorFields(cur);
   },
   prepareDriverBoardContext: (bus) => prepareDriverBoardContext(bus),
-  startDriverModeForBus: (bus, driverCtx) => startDriverModeForBus(bus, driverCtx)
+  startDriverModeForBus: (bus, driverCtx) => startDriverModeForBus(bus, driverCtx),
+  onScheduleTimeFormatChanged: () => rerenderActiveScheduleViews()
 });
 
 function getCurrentlySelectedBus() {
@@ -1987,9 +2186,9 @@ function describeTurnoPlaces(t, totalTurnos = 1) {
   const isRetomaStart = idx > 1 && !isRelFromPrev && Boolean(t.resumesFromCortado);
 
   const startVerb = idx > 1 ? (isRelFromPrev ? 'Releva en' : isRetomaStart ? 'Retoma en' : 'Inicia en') : 'Inicia en';
-  const startLoc = (isRelFromPrev ? t.prevRelevoPlace : '') || t.startPlace || '';
+  const startLoc = formatPlaceName((isRelFromPrev ? t.prevRelevoPlace : '') || t.startPlace || '');
   const endVerb = isRelToNext ? 'Relevo en' : isCortadoEnd ? 'Corta en' : 'Finaliza en';
-  const endLoc = (isRelToNext ? t.relevoPlace : '') || t.endPlace || '';
+  const endLoc = formatPlaceName((isRelToNext ? t.relevoPlace : '') || t.endPlace || '');
 
   if (!startLoc && !endLoc) {
     return { startVerb, startLoc: '', endVerb, endLoc: '', textPlain: '', textHtml: '', spoken: '' };
@@ -2033,7 +2232,7 @@ function buildServiceTurnosLineHtml(serviceNumber, turnos = [], activeBlockId = 
   if (!Array.isArray(turnos) || turnos.length === 0) return '';
   const pieces = [];
   turnos.forEach((tr, idx) => {
-    const span = `${formatSecHHMM(tr.startSec)}–${formatSecHHMM(tr.endSec)}`;
+    const span = `${formatScheduledSec(tr.startSec)}–${formatScheduledSec(tr.endSec)}`;
     const lapsTxt = tr.shiftLaps ? formatShiftLaps(tr.shiftLaps) : '';
     const detail = [lapsTxt, tr.isCortado ? 'cortado' : null].filter(Boolean).join(', ');
     const label = `T${tr.turnoIndex} ${span}${detail ? ` (${detail})` : ''}`;
@@ -2060,8 +2259,8 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
     const activeCls = activeBlockId && firstT.blockId === activeBlockId ? 'is-active-step' : '';
     chips.push(
       `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot is-inicio" aria-hidden="true"></span><span>Inicia: <strong>${escapeHtml(
-        firstT.startPlace
-      )}</strong> (${escapeHtml(formatSecHHMM(firstT.startSec))})</span></span>`
+        formatPlaceName(firstT.startPlace)
+      )}</strong> (${escapeHtml(formatScheduledSec(firstT.startSec))})</span></span>`
     );
   }
 
@@ -2070,7 +2269,7 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
     const next = turnos[i + 1];
     const isRel = cur.relevoToNext || (!cur.isCortado && next.startSec - cur.endSec <= 45 * 60);
     if (isRel) {
-      const relLoc = cur.relevoPlace || next.startPlace || cur.endPlace || '';
+      const relLoc = formatPlaceName(cur.relevoPlace || next.startPlace || cur.endPlace || '');
       if (relLoc) {
         const activeCls =
           activeBlockId && (cur.blockId === activeBlockId || next.blockId === activeBlockId) ? 'is-active-step' : '';
@@ -2078,7 +2277,7 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
         chips.push(
           `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot is-relevo" aria-hidden="true"></span><span>${escapeHtml(
             relTitle
-          )}: <strong>${escapeHtml(relLoc)}</strong> (${escapeHtml(formatSecHHMM(next.startSec))})</span></span>`
+          )}: <strong>${escapeHtml(relLoc)}</strong> (${escapeHtml(formatScheduledSec(next.startSec))})</span></span>`
         );
       }
     } else if (cur.isCortado) {
@@ -2087,7 +2286,7 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
         chips.push(
           `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot is-corte" aria-hidden="true"></span><span>Corta T${
             cur.turnoIndex
-          }: <strong>${escapeHtml(cur.endPlace)}</strong> (${escapeHtml(formatSecHHMM(cur.endSec))})</span></span>`
+          }: <strong>${escapeHtml(formatPlaceName(cur.endPlace))}</strong> (${escapeHtml(formatScheduledSec(cur.endSec))})</span></span>`
         );
       }
       if (next.startPlace) {
@@ -2095,7 +2294,7 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
         chips.push(
           `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot is-inicio" aria-hidden="true"></span><span>Retoma T${
             next.turnoIndex
-          }: <strong>${escapeHtml(next.startPlace)}</strong> (${escapeHtml(formatSecHHMM(next.startSec))})</span></span>`
+          }: <strong>${escapeHtml(formatPlaceName(next.startPlace))}</strong> (${escapeHtml(formatScheduledSec(next.startSec))})</span></span>`
         );
       }
     } else {
@@ -2104,7 +2303,7 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
         chips.push(
           `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot is-fin" aria-hidden="true"></span><span>Fin T${
             cur.turnoIndex
-          }: <strong>${escapeHtml(cur.endPlace)}</strong> (${escapeHtml(formatSecHHMM(cur.endSec))})</span></span>`
+          }: <strong>${escapeHtml(formatPlaceName(cur.endPlace))}</strong> (${escapeHtml(formatScheduledSec(cur.endSec))})</span></span>`
         );
       }
       if (next.startPlace) {
@@ -2112,7 +2311,7 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
         chips.push(
           `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot is-inicio" aria-hidden="true"></span><span>Inicia T${
             next.turnoIndex
-          }: <strong>${escapeHtml(next.startPlace)}</strong> (${escapeHtml(formatSecHHMM(next.startSec))})</span></span>`
+          }: <strong>${escapeHtml(formatPlaceName(next.startPlace))}</strong> (${escapeHtml(formatScheduledSec(next.startSec))})</span></span>`
         );
       }
     }
@@ -2125,8 +2324,8 @@ function buildServiceMilestonesHtml(turnos = [], activeBlockId = '') {
     const endTitle = isLastCortado ? 'Corta' : 'Finaliza';
     chips.push(
       `<span class="rot-place-chip ${activeCls}"><span class="rot-place-dot ${endKindCls}" aria-hidden="true"></span><span>${endTitle}: <strong>${escapeHtml(
-        lastT.endPlace
-      )}</strong> (${escapeHtml(formatSecHHMM(lastT.endSec))})</span></span>`
+        formatPlaceName(lastT.endPlace)
+      )}</strong> (${escapeHtml(formatScheduledSec(lastT.endSec))})</span></span>`
     );
   }
 
@@ -2673,7 +2872,8 @@ function renderFavorites() {
         ${favEntities.length > 0 ? `<div class="fav-section-title">Paradas favoritas (${state.favorites.length})</div>` : ''}
         ${state.favorites
           .map((f) => {
-            const displayLabel = f.alias ? `${f.alias}, ${f.nombre || f.id}` : f.nombre || f.id;
+            const prettyStop = formatStopName(f.nombre || f.id);
+            const displayLabel = f.alias ? `${f.alias}, ${prettyStop}` : prettyStop;
             return `
           <div class="stop-list-card is-card-clickable" data-fav-id="${escapeHtml(f.id)}">
             <div class="stop-card-top">
@@ -2686,7 +2886,7 @@ function renderFavorites() {
                 <button type="button" class="mini-action-btn btn-del-fav" data-id="${escapeHtml(f.id)}" title="Eliminar" aria-label="Eliminar parada ${escapeHtml(f.id)}, ${escapeHtml(displayLabel)} de favoritas">✕</button>
               </div>
             </div>
-            <div class="stop-card-name">${escapeHtml(f.nombre)}</div>
+            <div class="stop-card-name">${escapeHtml(prettyStop)}</div>
             <div class="stop-card-foot">
               <span class="mono-meta" aria-hidden="true">${f.lat ? `${f.lat.toFixed(4)}, ${f.lng.toFixed(4)}` : 'Corrientes Capital'}</span>
               <button type="button" class="seg-btn seg-btn-xs active btn-open-fav" data-id="${escapeHtml(f.id)}" aria-label="Abrir radar de parada ${escapeHtml(f.id)}, ${escapeHtml(displayLabel)}">Abrir radar →</button>
@@ -2718,7 +2918,7 @@ function renderFavorites() {
           .map(({ ent, idx, live }) => {
             const liveLine = live?.descripcionLinea || ent.lineName || '';
             const badgeColor = liveLine ? getLineColor(liveLine) : '#334155';
-            const bandTxt = live ? live.realBandera || live.descripcionBandera || '' : '';
+            const bandTxt = live ? formatBanderaName(live.realBandera || live.descripcionBandera || '') : '';
             const partnerTxt = live
               ? ent.type === 'chofer'
                 ? live.identificadorCoche || live.coche
@@ -3391,7 +3591,7 @@ function updateStopHeaderUI() {
   const s = state.activeStop;
   const isAll = !state.codLineaQuery || state.codLineaQuery === '0' || state.codLineaQuery === '000';
   el.stopCodeBadge.textContent = s.id;
-  el.stopTitle.textContent = s.nombre || `Parada ${s.id}`;
+  el.stopTitle.textContent = formatStopName(s.nombre || '') || `Parada ${s.id}`;
   const focusedLineName = !isAll
     ? state.stopLinesList.find((l) => String(l.codigo) === String(state.codLineaQuery))?.descripcion ||
       state.lineas.find((l) => String(l.codigo) === String(state.codLineaQuery))?.descripcion ||
@@ -4586,7 +4786,7 @@ function patchArrivalRow(row, bus) {
     r.linePlate.textContent = bus.descripcionLinea;
   }
 
-  const currentBandera = bus.realBandera || bus.descripcionBandera;
+  const currentBandera = formatBanderaName(bus.realBandera || bus.descripcionBandera || '');
   const dirColor = bus.realBanderaColor || color;
   if (r.banderaTxt.textContent !== currentBandera) {
     r.banderaTxt.textContent = currentBandera;
@@ -5061,7 +5261,7 @@ function checkProximityAlerts() {
 
 function updateInspectorFields(bus) {
   const color = getLineColor(bus.descripcionLinea);
-  const currentBandera = bus.realBandera || bus.descripcionBandera;
+  const currentBandera = formatBanderaName(bus.realBandera || bus.descripcionBandera || '');
   const dirColor = bus.realBanderaColor || color;
 
   el.inspLineBadge.textContent = bus.descripcionLinea;
@@ -5089,7 +5289,7 @@ function updateInspectorFields(bus) {
   }
 
   if (bus.turnoProgramado) {
-    el.inspTurnoPill.textContent = bus.turnoProgramado;
+    el.inspTurnoPill.textContent = formatScheduledRaw(bus.turnoProgramado);
     el.inspTurnoPill.classList.remove('hidden');
   } else {
     el.inspTurnoPill.classList.add('hidden');
@@ -5097,13 +5297,9 @@ function updateInspectorFields(bus) {
 
   const inspBi = bus.scheduledTrip?.blockInfo || bus._matchedTrip?.blockInfo || null;
   const inspPlaces = bus.serviceNumber ? describeTurnoPlaces(inspBi || bus, bus.serviceTurnosCount || 1) : null;
-  const inspSpan =
-    bus.serviceSpan ||
-    (bus.turnoStart && bus.turnoEnd
-      ? `${bus.turnoStart}–${bus.turnoEnd}`
-      : inspBi
-        ? `${formatSecHHMM(inspBi.startSec)}–${formatSecHHMM(inspBi.endSec)}`
-        : '');
+  const inspSpan = inspBi
+    ? `${formatScheduledSec(inspBi.startSec)}–${formatScheduledSec(inspBi.endSec)}`
+    : bus.serviceSpan || (bus.turnoStart && bus.turnoEnd ? `${bus.turnoStart}–${bus.turnoEnd}` : '');
 
   if (el.inspServicePill) {
     if (bus.serviceNumber) {
@@ -5136,8 +5332,29 @@ function updateInspectorFields(bus) {
     if (bus.serviceNumber && (inspPlaces?.textHtml || inspSpan)) {
       const tTag = bus.serviceTurnosCount > 1 ? ` · T${bus.turnoIndex || 1}/${bus.serviceTurnosCount}` : '';
       const headHtml = `<strong>Srv ${bus.serviceNumber}${escapeHtml(tTag)}${inspSpan ? ` (${escapeHtml(inspSpan)})` : ''}</strong>`;
-      el.inspServiceRoute.innerHTML = inspPlaces?.textHtml ? `${headHtml} · ${inspPlaces.textHtml}` : headHtml;
+      const lapsBtnHtml = ` <button type="button" class="btn-turno-laps" id="btn-insp-turno-laps" title="Ver salidas, llegadas de cabecera y duración de cada vuelta">⏱ Vueltas</button>`;
+      el.inspServiceRoute.innerHTML = (inspPlaces?.textHtml ? `${headHtml} · ${inspPlaces.textHtml}` : headHtml) + lapsBtnHtml;
       el.inspServiceRoute.classList.remove('hidden');
+      const lapsBtn = document.getElementById('btn-insp-turno-laps');
+      if (lapsBtn) {
+        lapsBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const cod = Number(bus.codigoLinea);
+          if (!cod) return;
+          await ensureScheduleAssetsLoaded([cod]);
+          const branches = state.routeBranchesCache.get(cod) || [];
+          const { model } = buildEffectiveLineScheduleModel(cod, branches, getArgentinaDayKey());
+          openTurnoCabeceraModal({
+            codLinea: cod,
+            lineName: bus.descripcionLinea || String(cod),
+            tipoLabel: 'Diagrama de hoy',
+            model,
+            blockId: inspBi?.blockId || bus.blockId || '',
+            serviceNumber: bus.serviceNumber,
+            turnoIndex: bus.turnoIndex || inspBi?.turnoIndex || 1
+          });
+        };
+      }
     } else {
       el.inspServiceRoute.innerHTML = '';
       el.inspServiceRoute.classList.add('hidden');
@@ -5152,7 +5369,7 @@ function updateInspectorFields(bus) {
   if (bus.isFreeTracked) {
     if (etaLabelEl) etaLabelEl.textContent = 'Horario servicio';
     if (distLabelEl) distLabelEl.textContent = 'Estado · Vuelta';
-    const schedSpan = bus.serviceSpan || (bus.turnoStart && bus.turnoEnd ? `${bus.turnoStart}–${bus.turnoEnd}` : '—');
+    const schedSpan = inspSpan || '—';
     el.inspEta.textContent = schedSpan;
     const lapPart = bus.lapNumber
       ? `Vta ${formatLapNumber(bus.lapNumber)}${bus.shiftLaps ? `/${formatLapNumber(bus.shiftLaps)}` : ''}`
@@ -5165,7 +5382,7 @@ function updateInspectorFields(bus) {
         ? 'En línea'
         : 'Últ. posición';
     el.inspBlocks.textContent = bus.serviceFinished
-      ? bus.finishedPlace || lapPart || 'Cabecera'
+      ? formatPlaceName(bus.finishedPlace || '') || lapPart || 'Cabecera'
       : lapPart || (bus.serviceNumber ? `Srv ${bus.serviceNumber}` : 'GPS');
   } else {
     if (etaLabelEl) etaLabelEl.textContent = 'Arribo';
@@ -5627,7 +5844,7 @@ function renderAllFleetRoster() {
     el.allFleetRosterBody.innerHTML = filtered
       .map((b) => {
         const lineColor = getLineColor(b.descripcionLinea);
-        const bandera = b.realBandera || b.descripcionBandera || '';
+        const bandera = formatBanderaName(b.realBandera || b.descripcionBandera || '');
         const driverText = b.choferNombre
           ? `${b.choferNombre}${b.choferLegajo ? ` (${b.choferLegajo})` : ''}`
           : 'Chofer sin informar';
@@ -5699,7 +5916,7 @@ function renderAllFleetRoster() {
   const rowsHtml = filteredDrivers
     .map((b) => {
       const lineColor = getLineColor(b.descripcionLinea);
-      const bandera = b.realBandera || b.descripcionBandera || '';
+      const bandera = formatBanderaName(b.realBandera || b.descripcionBandera || '');
       const desv = b.desvio && b.desvio.status !== 'none' && b.desvio.label ? b.desvio : null;
       const desvHtml = desv ? `<span class="desvio-pill desvio-${escapeHtml(desv.status)}">${escapeHtml(desv.label)}</span>` : '';
       const endBadge = getEndingBadge(b);
@@ -7683,7 +7900,7 @@ function renderEventsTimeline({ scrollToNow = false, preserveScroll = false } = 
 
     const color = getLineColor(ev.lineName);
     const phaseCls = ev.phase === 'now' ? 'is-now' : ev.phase === 'past' ? 'is-past' : 'is-upcoming';
-    const hhmm = formatSecHHMM(ev.eventSec);
+    const hhmm = formatScheduledSec(ev.eventSec);
 
     let actorsHtml = '';
     if (ev.kind === 'relevo') {
@@ -9934,7 +10151,7 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
     if (!state.activeStop || state.activeStop.id !== stopId || !state.horariosOpen) return;
 
     const data = res.data || {};
-    const horarios = Array.isArray(data.horarios) ? data.horarios : [];
+    const rawHorarios = Array.isArray(data.horarios) ? data.horarios : [];
 
     // Reconstruct vehicle rotation blocks for this line & day type (FIFO DP + horarios cortados)
     const branches = state.routeBranchesCache.get(state.horariosLineCode) || [];
@@ -9948,6 +10165,76 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
         ? buildLineScheduleModel(state.horariosLineCode, branches, horFile, activeTipoDia)
         : null;
     const blockData = model && stopCoords ? buildStopTimetableBlocks(model, stopId, stopCoords) : null;
+
+    // Si esta parada es cabecera / punta de línea de llegada de alguna bandera, anexar los horarios exactos de LLEGADA (tr.endSec)
+    const upperStopId = String(stopId || '').trim().toUpperCase();
+    const arrivalBranches = new Set();
+    for (const br of branches) {
+      const ord = br?.orderedStops || [];
+      const lastSt = ord.length > 0 ? ord[ord.length - 1] : null;
+      const lastId = String(lastSt?.id || '').trim().toUpperCase();
+      if (lastId && lastId === upperStopId) {
+        arrivalBranches.add(br);
+        continue;
+      }
+      if (stopCoords && br?.pts?.length > 0) {
+        const lastPt = br.pts[br.pts.length - 1];
+        if (lastPt && distanceMeters(stopCoords.lat, stopCoords.lng, lastPt[0], lastPt[1]) <= 180) {
+          arrivalBranches.add(br);
+        }
+      }
+    }
+
+    const cabeceraArrivals = [];
+    if (model?.blocks?.length && arrivalBranches.size > 0) {
+      const seenArr = new Set();
+      for (const blk of model.blocks) {
+        for (const tr of blk.trips || []) {
+          if (!tr || !Number.isFinite(tr.endSec)) continue;
+          const matchesBr =
+            arrivalBranches.has(tr.branch) ||
+            Array.from(arrivalBranches).some(
+              (ab) => normalizeBandera(ab.bandera || '') && normalizeBandera(ab.bandera || '') === normalizeBandera(tr.bandera || '')
+            );
+          if (!matchesBr) continue;
+          const normEndSec = ((Math.round(tr.endSec) % 86400) + 86400) % 86400;
+          const minuteOfDay = Math.floor(normEndSec / 60);
+          const hora = formatSecHHMM(tr.endSec);
+          const horaPaso = formatScheduledSec(tr.endSec, 'ss');
+          const normBand = normalizeBandera(tr.bandera || tr.branch?.bandera || '');
+          const dedupeKey = `${blk.blockId}|${normBand}|${Math.round(normEndSec / 60)}`;
+          if (seenArr.has(dedupeKey)) continue;
+          // Evitar duplicar si ya figura exactamente ese mismo paso + misma bandera en rawHorarios
+          const dupInRaw = rawHorarios.some(
+            (rh) =>
+              Math.abs((Number(rh.minuteOfDay) || 0) - minuteOfDay) <= 1 &&
+              normalizeBandera(rh.bandera || '') === normBand
+          );
+          if (dupInRaw) continue;
+          seenArr.add(dedupeKey);
+          cabeceraArrivals.push({
+            hora,
+            horaPaso,
+            minuteOfDay,
+            bandera: tr.bandera || tr.branch?.bandera || '',
+            isCabeceraArrival: true,
+            blockId: blk.blockId,
+            serviceNumber: blk.serviceNumber || null
+          });
+        }
+      }
+    }
+
+    const hasCabeceraArrivals = cabeceraArrivals.length > 0;
+    const hasRegularDepartures = rawHorarios.length > 0;
+    const horarios = [...rawHorarios, ...cabeceraArrivals].sort((a, b) => {
+      const diff = toServiceMinuteOfDay(a.minuteOfDay) - toServiceMinuteOfDay(b.minuteOfDay);
+      if (diff !== 0) return diff;
+      if (Boolean(a.isCabeceraArrival) !== Boolean(b.isCabeceraArrival)) {
+        return a.isCabeceraArrival ? -1 : 1;
+      }
+      return String(a.horaPaso || a.hora).localeCompare(String(b.horaPaso || b.hora));
+    });
 
     const ctx = {
       stopId,
@@ -9972,7 +10259,11 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
       { title: 'Noche y Madrugada (20:00 – 02:59)', items: horarios.filter((h) => h.minuteOfDay >= 1200 || h.minuteOfDay < 180) }
     ].filter((g) => g.items.length > 0);
 
-    const freqText = data.frecuenciaMin ? `Cada ~${data.frecuenciaMin} min` : `${horarios.length} pasos`;
+    const freqText = hasCabeceraArrivals && hasRegularDepartures
+      ? `${rawHorarios.length} sal. · ${cabeceraArrivals.length} lleg.`
+      : data.frecuenciaMin
+        ? `Cada ~${data.frecuenciaMin} min`
+        : `${horarios.length} pasos`;
     const fleetShort = formatFleetSummaryShort(model?.fleetSummary);
     const statusTag = res.archived
       ? 'Grilla completa'
@@ -9983,7 +10274,7 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
           : `Día completo (${data.fechaConsultada || '24h'})`;
 
     let bodyHtml;
-    if (!data.available || horarios.length === 0) {
+    if ((!data.available && horarios.length === 0) || horarios.length === 0) {
       bodyHtml = `
         <div class="empty-state">
           <h3>Programación aún no publicada</h3>
@@ -10008,20 +10299,27 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
               <div class="horarios-grid">
                 ${g.items
                   .map((h) => {
-                    const matchedBus = slotToBus.get(h.hora);
-                    const slotMeta = lookupSlotBlockMeta(blockData?.slotMetaByHora, h.hora, h.minuteOfDay, h.bandera || '');
-                    const bId = slotMeta?.blockId || '';
-                    const srvNum = slotMeta?.blockInfo?.serviceNumber || '';
+                    const matchedBus = h.isCabeceraArrival ? null : slotToBus.get(h.hora);
+                    const slotMeta = h.isCabeceraArrival
+                      ? { blockId: h.blockId, blockInfo: model?.blockInfoById?.get(h.blockId) || null }
+                      : lookupSlotBlockMeta(blockData?.slotMetaByHora, h.hora, h.minuteOfDay, h.bandera || '');
+                    const bId = h.blockId || slotMeta?.blockId || '';
+                    const srvNum = h.serviceNumber || slotMeta?.blockInfo?.serviceNumber || '';
                     const svcMin = toServiceMinuteOfDay(h.minuteOfDay);
-                    const isNext = !matchedBus && isTodayScheme && h.hora === nextHora;
+                    const isNext = !matchedBus && !h.isCabeceraArrival && isTodayScheme && h.hora === nextHora;
 
-                    const cls = matchedBus
-                      ? 'has-bus'
-                      : isNext
-                        ? 'is-next'
-                        : isTodayScheme && svcMin < nowSvcMin
-                          ? 'is-past'
-                          : '';
+                    const clsParts = [];
+                    if (h.isCabeceraArrival) clsParts.push('is-cabecera-arrival');
+                    if (matchedBus) clsParts.push('has-bus');
+                    else if (isNext) clsParts.push('is-next');
+                    else if (isTodayScheme && svcMin < nowSvcMin) clsParts.push('is-past');
+                    const cls = clsParts.join(' ');
+
+                    const cabTagHtml = h.isCabeceraArrival
+                      ? `<span class="hora-cab-tag" aria-hidden="true">Lleg.</span>`
+                      : hasCabeceraArrivals && hasRegularDepartures
+                        ? `<span class="hora-cab-tag is-dep" aria-hidden="true">Sal.</span>`
+                        : '';
 
                     const subHtml = matchedBus?.identificadorCoche
                       ? `<span class="hora-bus-tag" data-hora-sub aria-hidden="true">#${escapeHtml(matchedBus.identificadorCoche)}</span>`
@@ -10029,9 +10327,11 @@ async function loadAndRenderHorarios(codLinea, tipoDia = state.horariosTipoDia, 
                         ? `<span class="hora-srv-tag" data-hora-sub aria-hidden="true">S${srvNum}</span>`
                         : `<span class="hora-srv-tag" data-hora-sub aria-hidden="true"></span>`;
 
-                    const ariaLabel = buildHoraPillAriaLabel(h.hora, slotMeta, matchedBus, isNext);
-                    return `<button type="button" class="hora-pill ${cls}" data-hora="${escapeHtml(h.hora)}" data-min="${h.minuteOfDay}" data-bandera="${escapeHtml(h.bandera || '')}" data-block-id="${escapeHtml(bId)}" data-srv="${srvNum}" aria-pressed="false" aria-label="${escapeHtml(ariaLabel)}" title="${escapeHtml(ariaLabel)}"><span aria-hidden="true">${escapeHtml(
-                      h.hora
+                    const dispHora = formatScheduledRaw(h.horaPaso || h.hora);
+                    const baseAria = buildHoraPillAriaLabel(dispHora, slotMeta, matchedBus, isNext);
+                    const ariaLabel = h.isCabeceraArrival ? `Llegada a cabecera ${baseAria}` : baseAria;
+                    return `<button type="button" class="hora-pill ${cls}" data-hora="${escapeHtml(h.hora)}" data-min="${h.minuteOfDay}" data-bandera="${escapeHtml(h.bandera || '')}" data-block-id="${escapeHtml(bId)}" data-srv="${srvNum}" aria-pressed="false" aria-label="${escapeHtml(ariaLabel)}" title="${escapeHtml(ariaLabel)}">${cabTagHtml}<span aria-hidden="true">${escapeHtml(
+                      dispHora
                     )}</span>${subHtml}</button>`;
                   })
                   .join('')}
@@ -11799,7 +12099,7 @@ function renderLineFlotaView() {
                         <span>${multiDriversHtml}</span>
                       </div>
                       <div class="flota-row-foot">
-                        <span class="flota-bandera-txt">${escapeHtml(realBanderaTxt)}</span>
+                        <span class="flota-bandera-txt">${escapeHtml(formatBanderaName(realBanderaTxt))}</span>
                         <span class="flota-map-cue">${escapeHtml(seen.whenShort)} · Mapa ›</span>
                       </div>
                     </div>
@@ -11939,7 +12239,7 @@ function renderLineFlotaView() {
                         <span class="flota-last-coche">${carsLabelHtml}</span>
                       </div>
                       <div class="flota-row-foot">
-                        <span class="flota-bandera-txt">${escapeHtml(realBanderaTxt)}</span>
+                        <span class="flota-bandera-txt">${escapeHtml(formatBanderaName(realBanderaTxt))}</span>
                         <span class="flota-map-cue">${escapeHtml(seen.whenShort)} · Mapa ›</span>
                       </div>
                     </div>
@@ -11993,12 +12293,12 @@ function renderLineFlotaView() {
               const sTurnos = Array.isArray(s.turnos) ? s.turnos : [];
               const fullDaySpan =
                 sTurnos.length > 0
-                  ? `${formatSecHHMM(sTurnos[0].startSec)}–${formatSecHHMM(sTurnos[sTurnos.length - 1].endSec)}`
+                  ? `${formatScheduledSec(sTurnos[0].startSec)}–${formatScheduledSec(sTurnos[sTurnos.length - 1].endSec)}`
                   : '';
               const turnosHtml = sTurnos
                 .map((t) => {
-                  const startHH = formatSecHHMM(t.startSec);
-                  const endHH = formatSecHHMM(t.endSec);
+                  const startHH = formatScheduledSec(t.startSec);
+                  const endHH = formatScheduledSec(t.endSec);
                   const assign = activeSrvAssignMap.get(t.blockId) || null;
                   const turnoBlockInfo = activeSrvModel?.blockInfoById?.get(t.blockId) || t;
                   const turnoComp =
@@ -12110,17 +12410,26 @@ function renderLineFlotaView() {
                     }
                   }
 
+                  const lapsBtnHtml = `
+                    <div style="display:flex;justify-content:flex-end;margin-top:4px">
+                      <button type="button" class="btn-turno-laps" data-turno-block-id="${escapeHtml(t.blockId || '')}" data-turno-srv="${s.serviceNumber}" data-turno-idx="${t.turnoIndex}" title="Ver salidas, llegadas de cada cabecera y duración de cada vuelta">⏱ Vueltas y cabeceras T${t.turnoIndex}</button>
+                    </div>
+                  `;
+
                   return `
-                    ${btnOpen}
-                      <div class="srv-turno-top">
-                        <span class="srv-turno-time">T${t.turnoIndex} · <strong>${escapeHtml(startHH)} – ${escapeHtml(endHH)}</strong></span>
-                        <span class="srv-turno-meta">${escapeHtml([lapsTxt, regimeTxt].filter(Boolean).join(' · '))}</span>
-                      </div>
-                      ${placesRowHtml}
-                      <div class="srv-turno-bottom">
-                        ${assignHtml}
-                      </div>
-                    ${btnClose}
+                    <div class="srv-turno-entry">
+                      ${btnOpen}
+                        <div class="srv-turno-top">
+                          <span class="srv-turno-time">T${t.turnoIndex} · <strong>${escapeHtml(startHH)} – ${escapeHtml(endHH)}</strong></span>
+                          <span class="srv-turno-meta">${escapeHtml([lapsTxt, regimeTxt].filter(Boolean).join(' · '))}</span>
+                        </div>
+                        ${placesRowHtml}
+                        <div class="srv-turno-bottom">
+                          ${assignHtml}
+                        </div>
+                      ${btnClose}
+                      ${lapsBtnHtml}
+                    </div>
                   `;
                 })
                 .join('');
@@ -12601,6 +12910,21 @@ function renderLineFlotaView() {
         srvObj,
         blocks.length > 0 ? blocks : srvObj.turnos || []
       );
+    });
+  });
+
+  el.lineasContent.querySelectorAll('.btn-turno-laps').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openTurnoCabeceraModal({
+        codLinea: linea.codigo,
+        lineName: linea.descripcion,
+        tipoLabel: `${dayNavInfo.main} · ${dayNavInfo.tipoLabel}`,
+        model: activeSrvModel || model,
+        blockId: btn.dataset.turnoBlockId || '',
+        serviceNumber: Number(btn.dataset.turnoSrv) || null,
+        turnoIndex: Number(btn.dataset.turnoIdx) || null
+      });
     });
   });
 }
@@ -13129,7 +13453,7 @@ function renderLineRecorridoView() {
 
   const branchTabsHtml = branches
     .map((b, i) => {
-      const shortName = String(b.bandera || `Ramal ${i + 1}`).trim();
+      const shortName = formatBanderaName(b.bandera || `Ramal ${i + 1}`);
       return `
         <button type="button" class="rec-branch-pill ${i === rv.branchIdx ? 'active' : ''}" data-rec-branch="${i}" style="--branch-color:${b.color || color}" aria-pressed="${i === rv.branchIdx}" title="${escapeHtml(shortName)}">
           <span class="dir-dot" style="background:${b.color || color}" aria-hidden="true"></span>
@@ -13146,11 +13470,20 @@ function renderLineRecorridoView() {
     activeSrvNum && model?.fleetSummary?.services
       ? model.fleetSummary.services.find((s) => Number(s.serviceNumber) === activeSrvNum) || null
       : null;
+  const activeSrvLapsBtnsHtml = activeSrvObj?.turnos?.length
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${activeSrvObj.turnos
+        .map(
+          (t) =>
+            `<button type="button" class="btn-turno-laps" data-rec-turno-block-id="${escapeHtml(t.blockId || '')}" data-rec-turno-srv="${activeSrvObj.serviceNumber}" data-rec-turno-idx="${t.turnoIndex}">⏱ Vueltas T${t.turnoIndex}</button>`
+        )
+        .join('')}</div>`
+    : '';
   const activeSrvSummaryHtml = activeSrvObj?.turnos?.length
     ? `
       <div class="rec-srv-summary" role="status">
         <div class="rec-srv-summary-line">${buildServiceTurnosLineHtml(activeSrvObj.serviceNumber, activeSrvObj.turnos, '')}</div>
         ${buildServiceMilestonesHtml(activeSrvObj.turnos, '')}
+        ${activeSrvLapsBtnsHtml}
       </div>
     `
     : '';
@@ -13191,15 +13524,16 @@ function renderLineRecorridoView() {
         ${visibleStops
           .map((st, idx) => {
             const origIdx = orderedStops.indexOf(st) + 1;
+            const prettyStop = formatStopName(st.descripcion);
             return `
               <div class="rec-stop-item">
                 <div class="rec-stop-rail" aria-hidden="true">
                   <span class="rec-stop-dot ${origIdx === 1 || origIdx === orderedStops.length ? 'is-terminal' : ''}"></span>
                 </div>
-                <button type="button" class="rec-stop-card" data-open-stop="${escapeHtml(st.id)}" data-stop-name="${escapeHtml(st.descripcion)}" data-stop-lat="${st.lat}" data-stop-lng="${st.lng}">
+                <button type="button" class="rec-stop-card" data-open-stop="${escapeHtml(st.id)}" data-stop-name="${escapeHtml(prettyStop)}" data-stop-lat="${st.lat}" data-stop-lng="${st.lng}">
                   <div class="rec-stop-head">
                     <span class="rec-stop-num">#${origIdx}</span>
-                    <span class="rec-stop-name">${escapeHtml(st.descripcion)}</span>
+                    <span class="rec-stop-name">${escapeHtml(prettyStop)}</span>
                     <span class="code-badge">${escapeHtml(st.id)}</span>
                   </div>
                 </button>
@@ -13214,13 +13548,13 @@ function renderLineRecorridoView() {
     const headerCells = filteredTrips
       .map((tr, cIdx) => {
         const isCurrent = isTodayTipo && cIdx === currentTripIdx;
-        const depHH = formatSecHHMM(tr.startSec);
+        const depHH = formatScheduledSec(tr.startSec);
         const srvTag = tr.serviceNumber ? `S${tr.serviceNumber}` : `V${cIdx + 1}`;
         const lapTag = tr.lapNumber ? `·V${formatLapNumber(tr.lapNumber)}` : '';
         const bi = tr.blockInfo || null;
         const tPlaces = bi ? describeTurnoPlaces(bi, bi.serviceTurnosCount || 1) : null;
         const colTip = [
-          `Salida ${depHH}${tr.originPlace && tr.destPlace ? ` (${tr.originPlace} → ${tr.destPlace})` : ''}`,
+          `Salida ${depHH}${tr.originPlace && tr.destPlace ? ` (${formatPlaceName(tr.originPlace)} → ${formatPlaceName(tr.destPlace)})` : ''}`,
           `Servicio ${tr.serviceNumber || '—'}${bi && bi.serviceTurnosCount > 1 ? ` · T${bi.turnoIndex}/${bi.serviceTurnosCount}` : ''}${tr.lapNumber ? ` · Vuelta ${formatLapNumber(tr.lapNumber)}` : ''}`,
           tPlaces?.textPlain || null
         ]
@@ -13239,23 +13573,24 @@ function renderLineRecorridoView() {
       .map((st) => {
         const origIdx = orderedStops.indexOf(st) + 1;
         const isTerminal = origIdx === 1 || origIdx === orderedStops.length;
+        const prettyStop = formatStopName(st.descripcion);
         const cells = filteredTrips
           .map((tr, cIdx) => {
             const sec = getTripStopSec(tr, st.id, st.along);
             const isCurrent = isTodayTipo && cIdx === currentTripIdx;
             const isPassed = isTodayTipo && sec !== null && sec < nowSvcSec - 60;
             return `<td class="rec-td-time ${isCurrent ? 'is-now-col' : ''} ${isPassed ? 'is-passed' : ''}">${
-              sec !== null ? formatSecHHMM(sec) : '—'
+              sec !== null ? formatScheduledSec(sec) : '—'
             }</td>`;
           })
           .join('');
         return `
           <tr class="${isTerminal ? 'is-terminal-row' : ''}">
             <th scope="row" class="rec-td-stop">
-              <button type="button" class="rec-stop-inline-btn" data-open-stop="${escapeHtml(st.id)}" data-stop-name="${escapeHtml(st.descripcion)}" data-stop-lat="${st.lat}" data-stop-lng="${st.lng}" title="Abrir radar en vivo de ${escapeHtml(st.descripcion)} (${escapeHtml(st.id)})">
+              <button type="button" class="rec-stop-inline-btn" data-open-stop="${escapeHtml(st.id)}" data-stop-name="${escapeHtml(prettyStop)}" data-stop-lat="${st.lat}" data-stop-lng="${st.lng}" title="Abrir radar en vivo de ${escapeHtml(prettyStop)} (${escapeHtml(st.id)})">
                 <span class="rec-stop-seq ${isTerminal ? 'is-terminal' : ''}" style="--branch-color:${branchColor}">${origIdx}</span>
                 <span class="rec-stop-txt">
-                  <span class="rec-stop-label">${escapeHtml(st.descripcion)}</span>
+                  <span class="rec-stop-label">${escapeHtml(prettyStop)}</span>
                   <span class="rec-stop-code">${escapeHtml(st.id)}</span>
                 </span>
               </button>
@@ -13320,6 +13655,7 @@ function renderLineRecorridoView() {
           .map((st) => {
             const origIdx = orderedStops.indexOf(st) + 1;
             const isTerminal = origIdx === 1 || origIdx === orderedStops.length;
+            const prettyStop = formatStopName(st.descripcion);
             const passTimes = filteredTrips
               .map((tr) => ({
                 sec: getTripStopSec(tr, st.id, st.along),
@@ -13348,7 +13684,7 @@ function renderLineRecorridoView() {
                   : '';
                 return `<span class="rec-time-chip ${isNext ? 'is-next' : ''} ${passed ? 'is-passed' : ''}"${
                   isNext ? ' data-next-chip="1"' : ''
-                } title="${escapeHtml(chipTip)}">${formatSecHHMM(p.sec)}${metaTag}</span>`;
+                } title="${escapeHtml(chipTip)}">${formatScheduledSec(p.sec)}${metaTag}</span>`;
               })
               .join('');
 
@@ -13357,11 +13693,11 @@ function renderLineRecorridoView() {
                 <div class="rec-stop-rail" aria-hidden="true">
                   <span class="rec-stop-dot ${isTerminal ? 'is-terminal' : ''}"></span>
                 </div>
-                <button type="button" class="rec-stop-card" data-open-stop="${escapeHtml(st.id)}" data-stop-name="${escapeHtml(st.descripcion)}" data-stop-lat="${st.lat}" data-stop-lng="${st.lng}" aria-label="Abrir radar en parada ${escapeHtml(st.descripcion)} (${escapeHtml(st.id)})">
+                <button type="button" class="rec-stop-card" data-open-stop="${escapeHtml(st.id)}" data-stop-name="${escapeHtml(prettyStop)}" data-stop-lat="${st.lat}" data-stop-lng="${st.lng}" aria-label="Abrir radar en parada ${escapeHtml(prettyStop)} (${escapeHtml(st.id)})">
                   <div class="rec-stop-head">
                     <div class="rec-stop-title-row">
                       <span class="rec-stop-num">#${origIdx}</span>
-                      <span class="rec-stop-name">${escapeHtml(st.descripcion)}</span>
+                      <span class="rec-stop-name">${escapeHtml(prettyStop)}</span>
                     </div>
                     <span class="code-badge">${escapeHtml(st.id)}</span>
                   </div>
@@ -13445,6 +13781,22 @@ function renderLineRecorridoView() {
       state.recorridoView.serviceFilter = nextSrv;
       haptic('light');
       renderLineRecorridoView();
+    });
+  });
+
+  el.lineasContent.querySelectorAll('[data-rec-turno-block-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tipoTxt =
+        rv.tipoDia === 'domingo' ? 'Domingo' : rv.tipoDia === 'sabado' ? 'Sábado' : rv.tipoDia === 'vacaciones' ? 'Vacaciones' : 'Lun–Vie';
+      openTurnoCabeceraModal({
+        codLinea: linea.codigo,
+        lineName: linea.descripcion,
+        tipoLabel: tipoTxt,
+        model,
+        blockId: btn.dataset.recTurnoBlockId || '',
+        serviceNumber: Number(btn.dataset.recTurnoSrv) || null,
+        turnoIndex: Number(btn.dataset.recTurnoIdx) || null
+      });
     });
   });
 
@@ -13681,17 +14033,18 @@ function renderDrilldown() {
 
   if (step === 'calles') {
     el.lineasContent.innerHTML = filtered
-      .map(
-        (c) => `
-        <button type="button" class="list-row-btn" data-cod="${c.codigo}" data-desc="${escapeHtml(c.descripcion)}">
+      .map((c) => {
+        const prettyCalle = formatStreetName(c.descripcion);
+        return `
+        <button type="button" class="list-row-btn" data-cod="${c.codigo}" data-desc="${escapeHtml(prettyCalle)}">
           <div class="list-row-main">
-            <span class="list-row-title">${escapeHtml(c.descripcion.replace(/\s*-\s*CORRIENTES$/i, ''))}</span>
+            <span class="list-row-title">${escapeHtml(prettyCalle)}</span>
             <span class="list-row-sub">Seleccionar intersección</span>
           </div>
           <span class="row-chevron" aria-hidden="true">›</span>
         </button>
-      `
-      )
+      `;
+      })
       .join('');
     el.lineasContent.querySelectorAll('.list-row-btn').forEach((btn) => {
       btn.addEventListener('click', () => openCalleIntersecciones({ codigo: Number(btn.dataset.cod), descripcion: btn.dataset.desc }));
@@ -13701,17 +14054,18 @@ function renderDrilldown() {
 
   if (step === 'intersecciones') {
     el.lineasContent.innerHTML = filtered
-      .map(
-        (i) => `
-        <button type="button" class="list-row-btn" data-cod="${i.codigo}" data-desc="${escapeHtml(i.descripcion)}">
+      .map((i) => {
+        const prettyInter = formatStreetName(i.descripcion);
+        return `
+        <button type="button" class="list-row-btn" data-cod="${i.codigo}" data-desc="${escapeHtml(prettyInter)}">
           <div class="list-row-main">
-            <span class="list-row-title">${escapeHtml(i.descripcion.replace(/\s*-\s*CORRIENTES$/i, ''))}</span>
+            <span class="list-row-title">${escapeHtml(prettyInter)}</span>
             <span class="list-row-sub">Ver paradas en esta esquina</span>
           </div>
           <span class="row-chevron" aria-hidden="true">›</span>
         </button>
-      `
-      )
+      `;
+      })
       .join('');
     el.lineasContent.querySelectorAll('.list-row-btn').forEach((btn) => {
       btn.addEventListener('click', () => openInterseccionParadas({ codigo: Number(btn.dataset.cod), descripcion: btn.dataset.desc }));
@@ -13721,20 +14075,21 @@ function renderDrilldown() {
 
   if (step === 'paradas') {
     el.lineasContent.innerHTML = filtered
-      .map(
-        (p) => `
+      .map((p) => {
+        const prettyStop = formatStopName(p.descripcion);
+        return `
         <div class="stop-list-card">
           <div class="stop-card-top">
             <span class="code-badge">${escapeHtml(p.identificador)}</span>
           </div>
-          <div class="stop-card-name">${escapeHtml(p.descripcion)}</div>
+          <div class="stop-card-name">${escapeHtml(prettyStop)}</div>
           <div class="stop-card-foot">
-            <button type="button" class="seg-btn seg-btn-xs active btn-open-all" data-id="${escapeHtml(p.identificador)}" data-name="${escapeHtml(p.descripcion)}" aria-label="Abrir parada ${escapeHtml(p.identificador)}, ${escapeHtml(p.descripcion)}, todas las líneas">Todas las líneas</button>
-            <button type="button" class="seg-btn seg-btn-xs btn-open-only" data-id="${escapeHtml(p.identificador)}" data-name="${escapeHtml(p.descripcion)}" aria-label="Abrir parada ${escapeHtml(p.identificador)}, ${escapeHtml(p.descripcion)}, solo línea ${escapeHtml(state.drill.linea.descripcion)}">Solo ${escapeHtml(state.drill.linea.descripcion)}</button>
+            <button type="button" class="seg-btn seg-btn-xs active btn-open-all" data-id="${escapeHtml(p.identificador)}" data-name="${escapeHtml(prettyStop)}" aria-label="Abrir parada ${escapeHtml(p.identificador)}, ${escapeHtml(prettyStop)}, todas las líneas">Todas las líneas</button>
+            <button type="button" class="seg-btn seg-btn-xs btn-open-only" data-id="${escapeHtml(p.identificador)}" data-name="${escapeHtml(prettyStop)}" aria-label="Abrir parada ${escapeHtml(p.identificador)}, ${escapeHtml(prettyStop)}, solo línea ${escapeHtml(state.drill.linea.descripcion)}">Solo ${escapeHtml(state.drill.linea.descripcion)}</button>
           </div>
         </div>
-      `
-      )
+      `;
+      })
       .join('');
 
     el.lineasContent.querySelectorAll('.btn-open-all').forEach((btn) => {
@@ -13842,23 +14197,25 @@ async function searchNearbyStops(lat, lng, label = 'esta zona') {
         const sLat = parseFloat(s.latitud);
         const sLng = parseFloat(s.longitud);
         const dist = distanceMeters(lat, lng, sLat, sLng);
-        const openAria = `Abrir radar de parada ${s.identificador}, ${s.descripcion}, a ${formatDistance(dist)}${
+        const prettyStop = formatStopName(s.descripcion);
+        const prettyStreet = formatStreetName(s.callePrincipal || '');
+        const openAria = `Abrir radar de parada ${s.identificador}, ${prettyStop}, a ${formatDistance(dist)}${
           s.lineas ? `, líneas ${s.lineas}` : ''
         }`;
         return `
           <div class="stop-list-card is-card-clickable" data-nearby-id="${escapeHtml(s.identificador)}" data-nearby-name="${escapeHtml(
-            s.descripcion
+            prettyStop
           )}" data-nearby-lat="${sLat}" data-nearby-lng="${sLng}">
             <div class="stop-card-top">
               <span class="code-badge">${escapeHtml(s.identificador)}</span>
               <span class="mono-meta">${formatDistance(dist)} · ${formatWalkMin(dist)}</span>
             </div>
-            <div class="stop-card-name">${escapeHtml(s.descripcion)}</div>
+            <div class="stop-card-name">${escapeHtml(prettyStop)}</div>
             <div class="stop-card-lines">${escapeHtml(s.lineas || '')}</div>
             <div class="stop-card-foot">
-              <span class="mono-meta">${escapeHtml(s.callePrincipal || '')}</span>
+              <span class="mono-meta">${escapeHtml(prettyStreet)}</span>
               <button type="button" class="seg-btn seg-btn-xs active btn-nearby-open" data-id="${escapeHtml(s.identificador)}" data-name="${escapeHtml(
-                s.descripcion
+                prettyStop
               )}" data-lat="${sLat}" data-lng="${sLng}" aria-label="${escapeHtml(openAria)}">Abrir radar →</button>
             </div>
           </div>
@@ -13977,7 +14334,7 @@ function renderGlobalSearchResults(rawQuery) {
   if (/^CT\d{3,6}V?$/.test(upper)) {
     const catHit = state.catalogo?.stopById?.get(upper);
     baseResults.push({
-      title: catHit ? catHit.nombre : `Ir a parada ${upper}`,
+      title: catHit ? formatStopName(catHit.nombre) : `Ir a parada ${upper}`,
       sub: 'Consultar arribos de todas las líneas',
       badge: upper,
       action: () =>
@@ -13995,7 +14352,7 @@ function renderGlobalSearchResults(rawQuery) {
     if (`${s.id} ${s.nombre} ${s.alias || ''}`.toUpperCase().includes(upper)) {
       seenStop.add(s.id);
       baseResults.push({
-        title: s.nombre,
+        title: formatStopName(s.nombre),
         sub: s.alias ? `${s.alias} · Todas las líneas` : 'Parada · Todas las líneas',
         badge: s.id,
         action: () => openStopRadar(s, '000')
@@ -14379,10 +14736,6 @@ function bindEvents() {
     haptic('light');
     openDriverLedMode();
   });
-  el.btnLedStops?.addEventListener('click', () => {
-    haptic('light');
-    openDriverLedStopsList();
-  });
   el.ledNextStopBox?.addEventListener('click', () => {
     haptic('light');
     openDriverLedStopsList();
@@ -14390,9 +14743,6 @@ function bindEvents() {
   el.btnLedStopsClose?.addEventListener('click', () => {
     haptic('light');
     closeDriverLedStopsList();
-  });
-  el.btnLedRotate?.addEventListener('click', () => {
-    toggleDriverLedOrientation();
   });
   el.btnLedMap?.addEventListener('click', () => {
     haptic('light');
@@ -14402,8 +14752,12 @@ function bindEvents() {
     haptic('medium');
     uiExtras?.alightFromBus();
   });
-  window.addEventListener('resize', () => {
-    if (state.driverMode.ledOpen) syncDriverLedOrientationCss();
+  el.btnTurnoLapsClose?.addEventListener('click', () => {
+    haptic('light');
+    closeTurnoCabeceraModal();
+  });
+  el.turnoLapsModal?.addEventListener('click', (e) => {
+    if (e.target === el.turnoLapsModal) closeTurnoCabeceraModal();
   });
   el.btnInspFavCar?.addEventListener('click', () => {
     const carId = el.btnInspFavCar.dataset.carId;
@@ -15054,6 +15408,10 @@ async function handleNativeBack() {
   }
   if (state.driverMode?.ledOpen) {
     closeDriverLedMode();
+    return true;
+  }
+  if (el.turnoLapsModal && !el.turnoLapsModal.classList.contains('hidden')) {
+    closeTurnoCabeceraModal();
     return true;
   }
   const boardModeModalEl = document.getElementById('board-mode-modal');

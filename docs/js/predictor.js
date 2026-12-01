@@ -15,6 +15,13 @@ import {
 } from './api.js';
 import { getLineColor } from './config.js';
 import { tipoFromDayKeyAndDow } from './holidays.js';
+import {
+  formatStopName,
+  formatBanderaName,
+  formatPlaceName,
+  formatScheduledSec,
+  formatDurationSpanish
+} from './text-format.js';
 
 const modelCacheByBranches = new WeakMap(); // branches[] -> Map<`${codLinea}:${tipoDia}`, LineScheduleModel>
 
@@ -5507,12 +5514,9 @@ export function findNextConnectedBranchIndex(branches = [], currentIdx = 0) {
  */
 function cleanDriverStopName(st) {
   const raw = String(st?.descripcion || st?.nombre || st?.name || '').trim();
-  const stripped = raw
-    .replace(/^(?:CT|P|ST)\d+\s*[-:–·]?\s*/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (stripped && !/^(?:CT|P|ST)?\d+$/i.test(stripped)) {
-    return stripped;
+  const formatted = formatStopName(raw);
+  if (formatted && !/^(?:CT|CH|P|ST)?\d+$/i.test(formatted)) {
+    return formatted;
   }
   return 'Parada sobre recorrido';
 }
@@ -5731,12 +5735,19 @@ export function computeDriverRealTimeDesvio(
     return !normActiveBand || !tb || tb === normActiveBand;
   };
 
-  if (rolledOver && currentTrip?.nextTrip && tripMatchesBranch(currentTrip.nextTrip)) {
+  const tripFitsNowAtAlong = (tr) => {
+    if (!tripMatchesBranch(tr)) return false;
+    const sc = getTripSecAtAlong(tr, activeAlong);
+    if (sc === null || !Number.isFinite(sc)) return false;
+    let diff = Math.abs(sc - effNowBase);
+    if (diff > 43200) diff = 86400 - diff;
+    return diff <= 42 * 60;
+  };
+
+  if (rolledOver && currentTrip?.nextTrip && tripFitsNowAtAlong(currentTrip.nextTrip)) {
     activeTrip = currentTrip.nextTrip;
-  } else if (!rolledOver && currentTrip && tripMatchesBranch(currentTrip)) {
-    if (effNowBase >= currentTrip.startSec - 45 * 60 && effNowBase <= currentTrip.endSec + 75 * 60) {
-      activeTrip = currentTrip;
-    }
+  } else if (!rolledOver && currentTrip && tripFitsNowAtAlong(currentTrip)) {
+    activeTrip = currentTrip;
   }
 
   if (!activeTrip && model?.blocks?.length) {
@@ -5793,18 +5804,23 @@ export function computeDriverRealTimeDesvio(
   const displayLng = sampled ? sampled.lng : numLng;
   const headingDeg = sampled?.headingDeg ?? null;
 
-  // 5) Próxima parada y lista completa de paradas siguientes SOBRE EL TRAZADO (con nombre limpio, sin código)
+  // 5) Próxima parada y lista completa de paradas siguientes SOBRE EL TRAZADO (vuelta completa hasta la última parada de la siguiente bandera)
   const upcomingStops = [];
   const ordered = activeBranch.orderedStops || [];
   const seenUpcoming = new Set();
-  for (const st of ordered) {
+  for (let i = 0; i < ordered.length; i++) {
+    const st = ordered[i];
     if (st.along <= activeAlong + 20) continue;
     const sid = String(st.id || '').toUpperCase();
     if (sid && seenUpcoming.has(sid)) continue;
     if (sid) seenUpcoming.add(sid);
     const cleanName = cleanDriverStopName(st);
     const distAlongM = Math.max(0, Math.round(st.along - activeAlong));
-    const stSchedSec = activeTrip ? getTripSecAtAlong(activeTrip, st.along) : null;
+    const isLastOfCurrent = i === ordered.length - 1;
+    let stSchedSec = activeTrip ? getTripSecAtAlong(activeTrip, st.along) : null;
+    if (isLastOfCurrent && activeTrip && Number.isFinite(activeTrip.endSec)) {
+      stSchedSec = activeTrip.endSec;
+    }
     upcomingStops.push({
       id: sid,
       name: cleanName,
@@ -5813,13 +5829,15 @@ export function computeDriverRealTimeDesvio(
       along: st.along,
       distM: distAlongM,
       schedSec: stSchedSec,
-      schedHHMM: stSchedSec !== null && Number.isFinite(stSchedSec) ? formatSecHHMM(stSchedSec) : '',
+      schedHHMM: stSchedSec !== null && Number.isFinite(stSchedSec) ? formatScheduledSec(stSchedSec) : '',
       isNextBandera: false,
-      bandera: activeBranch.bandera || ''
+      isCabecera: isLastOfCurrent,
+      bandera: activeBranch.bandera || '',
+      banderaDisplay: formatBanderaName(activeBranch.bandera || '')
     });
   }
 
-  // Anexar las paradas iniciales de la siguiente bandera conectada (distancia acumulada por trazado)
+  // Anexar TODAS las paradas de la siguiente bandera conectada hasta su última cabecera (vuelta completa)
   if (branches.length >= 2) {
     const nextIdx = findNextConnectedBranchIndex(branches, activeIdx);
     const nextBranch = branches[nextIdx];
@@ -5827,15 +5845,21 @@ export function computeDriverRealTimeDesvio(
     const remainingOnCur = Math.max(0, activeTotalLen - activeAlong);
     const nextTripObj = activeTrip?.nextTrip || null;
     const seenNext = new Set();
-    let addedNext = 0;
-    for (const st of nextOrdered) {
-      if (addedNext >= 12) break;
+    for (let i = 0; i < nextOrdered.length; i++) {
+      const st = nextOrdered[i];
       const sid = String(st.id || '').toUpperCase();
       if (sid && seenNext.has(sid)) continue;
       if (sid) seenNext.add(sid);
       const cleanName = cleanDriverStopName(st);
       const distAlongM = Math.max(0, Math.round(remainingOnCur + (Number(st.along) || 0)));
-      const stSchedSec = nextTripObj ? getTripSecAtAlong(nextTripObj, st.along) : null;
+      const isFirstOfNext = i === 0;
+      const isLastOfNext = i === nextOrdered.length - 1;
+      let stSchedSec = nextTripObj ? getTripSecAtAlong(nextTripObj, st.along) : null;
+      if (isFirstOfNext && nextTripObj && Number.isFinite(nextTripObj.startSec)) {
+        stSchedSec = nextTripObj.startSec;
+      } else if (isLastOfNext && nextTripObj && Number.isFinite(nextTripObj.endSec)) {
+        stSchedSec = nextTripObj.endSec;
+      }
       upcomingStops.push({
         id: sid,
         name: cleanName,
@@ -5844,11 +5868,12 @@ export function computeDriverRealTimeDesvio(
         along: st.along,
         distM: distAlongM,
         schedSec: stSchedSec,
-        schedHHMM: stSchedSec !== null && Number.isFinite(stSchedSec) ? formatSecHHMM(stSchedSec) : '',
+        schedHHMM: stSchedSec !== null && Number.isFinite(stSchedSec) ? formatScheduledSec(stSchedSec) : '',
         isNextBandera: true,
-        bandera: nextBranch.bandera || ''
+        isCabecera: isFirstOfNext || isLastOfNext,
+        bandera: nextBranch.bandera || '',
+        banderaDisplay: formatBanderaName(nextBranch.bandera || '')
       });
-      addedNext += 1;
     }
   }
 
@@ -5858,6 +5883,7 @@ export function computeDriverRealTimeDesvio(
     const last = ordered[ordered.length - 1];
     const cleanName = cleanDriverStopName(last);
     distToNextStopM = Math.max(0, Math.round(Math.max(0, last.along - activeAlong)));
+    const endSec = activeTrip && Number.isFinite(activeTrip.endSec) ? activeTrip.endSec : null;
     nextStop = {
       id: String(last.id || '').toUpperCase(),
       name: cleanName,
@@ -5865,10 +5891,12 @@ export function computeDriverRealTimeDesvio(
       descripcion: cleanName,
       along: last.along,
       distM: distToNextStopM,
-      schedSec: null,
-      schedHHMM: '',
+      schedSec: endSec,
+      schedHHMM: endSec !== null ? formatScheduledSec(endSec) : '',
       isNextBandera: false,
-      bandera: activeBranch.bandera || ''
+      isCabecera: true,
+      bandera: activeBranch.bandera || '',
+      banderaDisplay: formatBanderaName(activeBranch.bandera || '')
     };
   }
 
@@ -5878,6 +5906,7 @@ export function computeDriverRealTimeDesvio(
     branch: activeBranch,
     branchIdx: activeIdx,
     bandera: activeBranch.bandera || '',
+    banderaDisplay: formatBanderaName(activeBranch.bandera || ''),
     banderaColor: activeBranch.color || '',
     along: activeAlong,
     totalLen: activeTotalLen,
@@ -5900,8 +5929,10 @@ export function computeDriverRealTimeDesvio(
     turnoIndex: bi?.turnoIndex || null,
     lapNumber: activeTrip?.lapNumber || null,
     shiftLaps: bi?.shiftLaps || activeTrip?.shiftLaps || null,
-    startHHMM: bi ? formatSecHHMM(bi.startSec) : '',
-    endHHMM: bi ? formatSecHHMM(bi.endSec) : ''
+    startSec: bi ? bi.startSec : null,
+    endSec: bi ? bi.endSec : null,
+    startHHMM: bi ? formatScheduledSec(bi.startSec) : '',
+    endHHMM: bi ? formatScheduledSec(bi.endSec) : ''
   };
 }
 
@@ -5948,6 +5979,139 @@ export function serializeDriverTripLegs(model, currentTrip = null, serviceNumber
     lapNum: Number(tr.lapNumber) || 0,
     points: (tr.points || []).map((p) => [Math.round(Number(p.along) || 0), Math.round(Number(p.sec) || 0)])
   }));
+}
+
+function extractCabeceraNamesForTrip(tr) {
+  const banderaDisplay = formatBanderaName(tr?.bandera || tr?.branch?.bandera || '');
+  const parts = banderaDisplay.split(/\s+-\s+/).map((p) => p.trim()).filter(Boolean);
+  const ordered = tr?.branch?.orderedStops || [];
+  const firstStop = ordered.length > 0 ? formatStopName(ordered[0].descripcion || ordered[0].nombre || '') : '';
+  const lastStop = ordered.length > 0 ? formatStopName(ordered[ordered.length - 1].descripcion || ordered[ordered.length - 1].nombre || '') : '';
+
+  const originName = parts.length >= 2 ? formatPlaceName(parts[0]) : (firstStop || banderaDisplay || 'Cabecera de salida');
+  const destName = parts.length >= 2 ? formatPlaceName(parts[parts.length - 1]) : (lastStop || banderaDisplay || 'Cabecera de llegada');
+  return {
+    banderaDisplay: banderaDisplay || `${originName} - ${destName}`,
+    originName,
+    destName,
+    firstStopName: firstStop,
+    lastStopName: lastStop
+  };
+}
+
+/**
+ * Construye el desglose completo de cabeceras (salida y llegada exactas de cada punta de línea),
+ * duración de cada media vuelta, tiempos de espera en cabecera y duración de cada vuelta completa
+ * (contando las esperas) en formato español "H hora MM minutos" para un turno dado.
+ */
+export function buildTurnoCabeceraSchedule(turnoBlock, branches = []) {
+  const trips = Array.isArray(turnoBlock?.trips) ? turnoBlock.trips : [];
+  if (trips.length === 0) {
+    return {
+      blockId: turnoBlock?.blockId || '',
+      serviceNumber: turnoBlock?.serviceNumber || null,
+      turnoIndex: turnoBlock?.turnoIndex || 1,
+      startSec: turnoBlock?.startSec ?? null,
+      endSec: turnoBlock?.endSec ?? null,
+      totalDurationSec: 0,
+      totalDurationText: '—',
+      laps: []
+    };
+  }
+
+  const isSingleBranchLoop = Array.isArray(branches) && branches.length === 1;
+  const rawGroups = [];
+
+  if (isSingleBranchLoop) {
+    for (let i = 0; i < trips.length; i++) {
+      rawGroups.push([trips[i]]);
+    }
+  } else {
+    let i = 0;
+    while (i < trips.length) {
+      const t1 = trips[i];
+      const t2 = i + 1 < trips.length ? trips[i + 1] : null;
+      const b1 = normalizeBandera(t1?.bandera || t1?.branch?.bandera || '');
+      const b2 = t2 ? normalizeBandera(t2?.bandera || t2?.branch?.bandera || '') : '';
+      if (t2 && (!b1 || !b2 || b1 !== b2)) {
+        rawGroups.push([t1, t2]);
+        i += 2;
+      } else {
+        rawGroups.push([t1]);
+        i += 1;
+      }
+    }
+  }
+
+  const laps = rawGroups.map((grp, gIdx) => {
+    const nextGrpFirst = gIdx + 1 < rawGroups.length ? rawGroups[gIdx + 1][0] : null;
+    const legs = grp.map((tr, lIdx) => {
+      const nextTr = lIdx + 1 < grp.length ? grp[lIdx + 1] : nextGrpFirst;
+      const startSec = Number(tr.startSec) || 0;
+      const endSec = Number(tr.endSec) || startSec;
+      const legDurationSec = Math.max(0, endSec - startSec);
+      const waitAfterSec = nextTr ? Math.max(0, (Number(nextTr.startSec) || 0) - endSec) : 0;
+      const names = extractCabeceraNamesForTrip(tr);
+      return {
+        trip: tr,
+        legIndex: lIdx + 1,
+        bandera: tr.bandera || tr.branch?.bandera || '',
+        banderaDisplay: names.banderaDisplay,
+        originName: names.originName,
+        destName: names.destName,
+        firstStopName: names.firstStopName,
+        lastStopName: names.lastStopName,
+        startSec,
+        endSec,
+        startDisplay: formatScheduledSec(startSec),
+        endDisplay: formatScheduledSec(endSec),
+        legDurationSec,
+        legDurationText: formatDurationSpanish(legDurationSec),
+        waitAfterSec,
+        waitAfterText: waitAfterSec >= 30 ? formatDurationSpanish(waitAfterSec) : '',
+        isMidLapWait: lIdx + 1 < grp.length
+      };
+    });
+
+    const firstLeg = legs[0];
+    const lastLeg = legs[legs.length - 1];
+    const activeSpanSec = Math.max(0, lastLeg.endSec - firstLeg.startSec);
+    const endWaitSec = nextGrpFirst ? Math.max(0, (Number(nextGrpFirst.startSec) || 0) - lastLeg.endSec) : 0;
+    const fullLapSec = nextGrpFirst ? Math.max(activeSpanSec, (Number(nextGrpFirst.startSec) || 0) - firstLeg.startSec) : activeSpanSec;
+    const isCompleteLap = isSingleBranchLoop || legs.length >= 2;
+
+    return {
+      lapIndex: gIdx + 1,
+      isCompleteLap,
+      startSec: firstLeg.startSec,
+      endSec: lastLeg.endSec,
+      nextLapStartSec: nextGrpFirst ? (Number(nextGrpFirst.startSec) || null) : null,
+      activeSpanSec,
+      activeSpanText: formatDurationSpanish(activeSpanSec),
+      endWaitSec,
+      endWaitText: endWaitSec >= 30 ? formatDurationSpanish(endWaitSec) : '',
+      fullLapSec,
+      fullLapText: formatDurationSpanish(fullLapSec),
+      legs
+    };
+  });
+
+  const firstStart = Number(trips[0].startSec) || 0;
+  const lastEnd = Number(trips[trips.length - 1].endSec) || firstStart;
+  const totalDurationSec = Math.max(0, lastEnd - firstStart);
+
+  return {
+    blockId: turnoBlock?.blockId || '',
+    serviceNumber: turnoBlock?.serviceNumber || null,
+    turnoIndex: turnoBlock?.turnoIndex || 1,
+    startSec: firstStart,
+    endSec: lastEnd,
+    startDisplay: formatScheduledSec(firstStart),
+    endDisplay: formatScheduledSec(lastEnd),
+    totalDurationSec,
+    totalDurationText: formatDurationSpanish(totalDurationSec),
+    laps
+  };
 }
 
 

@@ -1,11 +1,13 @@
 {
-  "version": "3.2.8",
-  "versionCode": 328,
+  "version": "3.3.0",
+  "versionCode": 330,
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.2.8/DIRECT-GPS-v3.2.8-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.2.8",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.0/DIRECT-GPS-v3.3.0-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.0",
   "notes": [
-    "Bandera real corregida en Favoritas y en notificaciones en tiempo real de favoritos: deduce la dirección por trazado + estela GPS + horario programado (igual que el Inspector del mapa)",
-    "Soporte nativo de Vacaciones en Android offline y botón de ficha histórica del Inspector actualizado a 3d"
+    "Tipografía sobria Inter en toda la aplicación (incluido Modo LED e imágenes exportadas), sin fuentes tipo consola",
+    "Corregido el +60:00 pegado en la notificación de Modo Chofer Android; LED depurado y lista de próximas paradas con vuelta completa",
+    "Horarios de llegada a cabecera visibles en Horarios por parada y nueva sección Vueltas y cabeceras con duración de cada media vuelta y vuelta completa (ej. 1 hora 40 minutos)",
+    "Nombres prolijos de calles, paradas y banderas en toda la app y notificaciones (choferes intactos en MAYÚSCULAS sin comas) + ajuste de precisión horaria HH:MM vs HH:MM:SS"
   ]
 }

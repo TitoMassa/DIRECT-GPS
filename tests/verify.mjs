@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v124') && sw.includes('direct-gps-data-v8'), 'sw.js should have direct-gps-v124 & direct-gps-data-v8');
+    assert.ok(sw.includes('direct-gps-v125') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v125, direct-gps-data-v8 & text-format.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2268,10 +2268,11 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'board-mode-option-btn',
       'id="btn-insp-led"',
       'id="driver-led-overlay"',
-      'id="btn-led-rotate"',
       'id="btn-led-map"',
       'id="btn-led-alight"',
-      'v3.2.8'
+      'id="turno-laps-modal"',
+      'data-sched-time-fmt="ss"',
+      'v3.3.0'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2281,8 +2282,8 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       '.board-mode-option-btn',
       '.fav-online-pill',
       '.driver-led-overlay',
-      '.is-rotated-landscape',
-      '.led-desvio-value'
+      '.led-desvio-value',
+      '.turno-lap-card'
     ]) {
       assert.ok(stylesCss322.includes(tok), `docs/css/styles.css must include ${tok}`);
     }
@@ -2291,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.2.8'",
+      "version: 'v3.3.0'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2305,7 +2306,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'buildFavoritesLivePool',
       'openDriverLedMode',
       'closeDriverLedMode',
-      'toggleDriverLedOrientation',
+      'openTurnoCabeceraModal',
       'renderDriverLedOverlay',
       'isStationaryJitter'
     ]) {
@@ -2553,4 +2554,91 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.ok(svc328.includes('resolveScheduledLegBanderaForTime') && svc328.includes('projectUnitOnRouteWithContext'), 'DirectGpsTripService FavWatch must use trail + schedule + geometry bandera deduction');
   assert.ok(sched328.includes('"vacaciones"'), 'NativeScheduleLookup must support vacaciones day type');
   console.log('  ✓ Verified v3.2.8 Favorites + Android FavWatch true bandera deduction & native Vacaciones lookup');
+}
+
+{
+  // v3.3.0 Mega Actualización: Typography, LED cleanup, Full-lap upcoming stops, Cabecera arrivals,
+  // Turno Cabeceras & Lap Durations, Corrientes text normalization, HH:MM vs HH:MM:SS & Android +60:00 fix
+  const [idx330, css330, imgJs330, app330, javaSvc330, javaPos330] = await Promise.all([
+    fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'css', 'styles.css'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'js', 'schedule-image.js'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'NativePositionFormatter.java'), 'utf8')
+  ]);
+
+  // 1) Typography: Inter everywhere, zero JetBrains Mono / monospace
+  assert.ok(idx330.includes('family=Inter'), 'index.html must load Inter font');
+  assert.ok(!idx330.includes('JetBrains'), 'index.html must not load JetBrains Mono');
+  assert.ok(!css330.includes('JetBrains') && !css330.includes('monospace'), 'styles.css must not use JetBrains Mono or monospace');
+  assert.ok(!imgJs330.includes('JetBrains') && !imgJs330.includes('monospace'), 'schedule-image.js must not use JetBrains Mono or monospace');
+
+  // 2) LED cleanup: no redundant status legend, no Paradas/Horizontal buttons
+  assert.ok(!idx330.includes('id="led-desvio-state"'), 'LED overlay must not contain redundant #led-desvio-state');
+  assert.ok(!idx330.includes('id="btn-led-stops"'), 'LED overlay must not contain redundant #btn-led-stops');
+  assert.ok(!idx330.includes('id="btn-led-rotate"'), 'LED overlay must not contain redundant #btn-led-rotate');
+
+  // 3) Text normalization & duration & schedule precision behavioral checks
+  const tf = await import('../docs/js/text-format.js');
+  assert.strictEqual(tf.formatStopName('TUCUMAN - PELLEGRINI'), 'Tucumán y Carlos Pellegrini', 'Stop formatting must expand Tucumán y Carlos Pellegrini');
+  assert.strictEqual(tf.formatStopName('AV. 3 DE ABRIL - IRIGOYEN IDA'), 'Av. 3 de Abril e Hipólito Yrigoyen', 'Stop formatting must use e connector before Hi-');
+  assert.strictEqual(tf.formatBanderaName('B°NUEVO-PUERTO'), 'B° Nuevo - Puerto', 'Bandera formatting must normalize B° Nuevo - Puerto');
+  assert.strictEqual(tf.formatBanderaName('PUERTO-BARRIO NUEVO'), 'Puerto - B° Nuevo', 'Bandera formatting must normalize Puerto - B° Nuevo');
+  assert.strictEqual(tf.formatDurationSpanish(6000), '1 hora 40 minutos', '6000s must format as 1 hora 40 minutos');
+  assert.strictEqual(tf.formatDurationSpanish(7500), '2 horas 05 minutos', '7500s must format as 2 horas 05 minutos');
+  assert.strictEqual(tf.formatDurationSpanish(3600), '1 hora', '3600s must format as 1 hora');
+  assert.strictEqual(tf.formatDurationSpanish(2100), '35 minutos', '2100s must format as 35 minutos');
+  tf.setScheduleTimePrecision('ss');
+  assert.strictEqual(tf.formatScheduledSec(6 * 3600 + 12 * 60 + 35), '06:12:35', 'ss precision must show HH:MM:SS');
+  assert.strictEqual(tf.formatScheduledRaw('06:12:35'), '06:12:35', 'formatScheduledRaw ss must preserve seconds');
+  tf.setScheduleTimePrecision('mm');
+  assert.strictEqual(tf.formatScheduledSec(6 * 3600 + 12 * 60 + 35), '06:12', 'mm precision must show HH:MM');
+  assert.strictEqual(tf.formatScheduledRaw('06:12:35'), '06:12', 'formatScheduledRaw mm must round/trim to HH:MM');
+
+  // 4) buildTurnoCabeceraSchedule & Full-lap LED upcomingStops on real line 106B (vacaciones)
+  const predMod = await import('../docs/js/predictor.js');
+  const trajMod = await import('../docs/js/trajectory.js');
+  const rec106B = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'recorridos', '351.json'), 'utf8'));
+  const hor106B = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', '351.json'), 'utf8'));
+  const branches106B = trajMod.parseRouteBranches(rec106B.data || rec106B);
+  const model106B = predMod.buildLineScheduleModel(351, branches106B, hor106B, 'vacaciones');
+  assert.ok(model106B?.blocks?.length > 0, '106B vacaciones must build schedule blocks');
+
+  const firstTurno = model106B.blocks[0];
+  const lapSched = predMod.buildTurnoCabeceraSchedule(firstTurno, branches106B);
+  assert.ok(lapSched.laps.length >= 2, '106B turno 1 must have multiple laps');
+  const lap1 = lapSched.laps[0];
+  assert.strictEqual(lap1.legs.length, 2, '106B lap 1 must have 2 half-laps (Ida + Vuelta)');
+  assert.ok(lap1.legs[0].endSec > lap1.legs[0].startSec, 'Half-lap 1 must have exact cabecera arrival > departure');
+  assert.ok(lap1.fullLapSec >= lap1.activeSpanSec, 'Full lap duration must include cabecera waits');
+  assert.ok(/hora|minuto/.test(lap1.fullLapText), `Full lap text must be natural Spanish duration (got "${lap1.fullLapText}")`);
+
+  // Verify full-lap upcomingStops includes ALL stops of the next connected bandera (no 12-stop cap)
+  const br0 = branches106B[0];
+  const br1 = branches106B[1];
+  const midPt = trajMod.sampleBranchAtAlong(br0, br0.totalLen * 0.4);
+  const firstTrip0 = firstTurno.trips[0];
+  const drvEval = predMod.computeDriverRealTimeDesvio(model106B, {
+    branches: branches106B,
+    currentBranchIdx: 0,
+    currentTrip: firstTrip0,
+    serviceNumber: firstTurno.serviceNumber,
+    blockId: firstTurno.blockId,
+    lat: midPt.lat,
+    lng: midPt.lng,
+    nowSec: firstTrip0.startSec + 900,
+    previousAlong: br0.totalLen * 0.35
+  });
+  const nextBandStops = (drvEval?.upcomingStops || []).filter((s) => s.isNextBandera);
+  const uniqueBr1Stops = new Set((br1?.orderedStops || []).map((s) => String(s.id || '').toUpperCase()).filter(Boolean)).size;
+  assert.ok(nextBandStops.length >= uniqueBr1Stops && nextBandStops.length > 12, `LED upcomingStops must include ALL stops of next bandera (got ${nextBandStops.length}, expected >= ${uniqueBr1Stops})`);
+
+  // 5) Cabecera arrivals in Horarios por parada + Android +60:00 fix + Native pretty formatters
+  assert.ok(app330.includes('isCabeceraArrival') && app330.includes('hora-cab-tag'), 'Horarios por parada must display cabecera arrival times (Lleg.)');
+  assert.ok(javaSvc330.includes('interpolateLegSchedSec') && javaSvc330.includes('continuityBonus'), 'DirectGpsTripService must evaluate all matching-bandera legs to prevent +60:00 stuck bug');
+  assert.ok(javaSvc330.includes('NativePositionFormatter.formatPrettyBandera') && javaSvc330.includes('NativePositionFormatter.formatPrettyStopName'), 'DirectGpsTripService must format banderas and stops cleanly in notifications');
+  assert.ok(javaPos330.includes('CANONICAL_STREETS') && javaPos330.includes('formatPrettyBandera'), 'NativePositionFormatter must include Corrientes canonical streets and pretty bandera formatter');
+
+  console.log('  ✓ Verified v3.3.0 Mega Actualización (Inter typography, LED cleanup, full-lap stops, cabecera arrivals, Vueltas y cabeceras, Corrientes names, HH:MM:SS & Android +60:00 fix)');
 }

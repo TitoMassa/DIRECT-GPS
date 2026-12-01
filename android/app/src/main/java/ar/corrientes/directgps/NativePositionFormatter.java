@@ -352,6 +352,190 @@ public final class NativePositionFormatter {
         return s.isEmpty() || GENERIC_STOP_PATTERN.matcher(s).matches();
     }
 
+    private static final Map<String, String> WORD_ACCENTS = new HashMap<>();
+    private static final Map<String, String> CANONICAL_STREETS = new HashMap<>();
+    static {
+        WORD_ACCENTS.put("tucuman", "Tucumán");
+        WORD_ACCENTS.put("junin", "Junín");
+        WORD_ACCENTS.put("ferre", "Ferré");
+        WORD_ACCENTS.put("cordoba", "Córdoba");
+        WORD_ACCENTS.put("san martin", "San Martín");
+        WORD_ACCENTS.put("martin", "Martín");
+        WORD_ACCENTS.put("bolivar", "Bolívar");
+        WORD_ACCENTS.put("colon", "Colón");
+        WORD_ACCENTS.put("maipu", "Maipú");
+        WORD_ACCENTS.put("peron", "Perón");
+        WORD_ACCENTS.put("chacabuco", "Chacabuco");
+        WORD_ACCENTS.put("independencia", "Independencia");
+        WORD_ACCENTS.put("belgrano", "Belgrano");
+        WORD_ACCENTS.put("ayacucho", "Ayacucho");
+        WORD_ACCENTS.put("cazadores", "Cazadores");
+        WORD_ACCENTS.put("pellegrini", "Pellegrini");
+        WORD_ACCENTS.put("yrigoyen", "Yrigoyen");
+        WORD_ACCENTS.put("irigoyen", "Yrigoyen");
+        WORD_ACCENTS.put("hipolito", "Hipólito");
+        WORD_ACCENTS.put("juan", "Juan");
+        WORD_ACCENTS.put("jose", "José");
+        WORD_ACCENTS.put("ramon", "Ramón");
+        WORD_ACCENTS.put("nicolas", "Nicolás");
+        WORD_ACCENTS.put("andres", "Andrés");
+        WORD_ACCENTS.put("tomas", "Tomás");
+        WORD_ACCENTS.put("agustin", "Agustín");
+        WORD_ACCENTS.put("simón", "Simón");
+        WORD_ACCENTS.put("simon", "Simón");
+        WORD_ACCENTS.put("angel", "Ángel");
+        WORD_ACCENTS.put("alvaro", "Álvaro");
+        WORD_ACCENTS.put("maria", "María");
+        WORD_ACCENTS.put("santa", "Santa");
+        WORD_ACCENTS.put("fe", "Fe");
+        WORD_ACCENTS.put("rioja", "Rioja");
+        WORD_ACCENTS.put("mendoza", "Mendoza");
+        WORD_ACCENTS.put("salta", "Salta");
+        WORD_ACCENTS.put("catamarca", "Catamarca");
+        WORD_ACCENTS.put("parana", "Paraná");
+        WORD_ACCENTS.put("ituzango", "Ituzaingó");
+        WORD_ACCENTS.put("ituzaingo", "Ituzaingó");
+        WORD_ACCENTS.put("montana", "Montaña");
+        WORD_ACCENTS.put("montaña", "Montaña");
+        WORD_ACCENTS.put("estacion", "Estación");
+        WORD_ACCENTS.put("terminal", "Terminal");
+        WORD_ACCENTS.put("puerto", "Puerto");
+        WORD_ACCENTS.put("centro", "Centro");
+        WORD_ACCENTS.put("campus", "Campus");
+        WORD_ACCENTS.put("unne", "UNNE");
+        WORD_ACCENTS.put("jardin", "Jardín");
+        WORD_ACCENTS.put("concepcion", "Concepción");
+        WORD_ACCENTS.put("asuncion", "Asunción");
+        WORD_ACCENTS.put("constitucion", "Constitución");
+        WORD_ACCENTS.put("republica", "República");
+        WORD_ACCENTS.put("america", "América");
+        WORD_ACCENTS.put("alemania", "Alemania");
+        WORD_ACCENTS.put("espana", "España");
+        WORD_ACCENTS.put("españa", "España");
+        WORD_ACCENTS.put("francia", "Francia");
+        WORD_ACCENTS.put("italia", "Italia");
+        WORD_ACCENTS.put("brasil", "Brasil");
+        WORD_ACCENTS.put("paraguay", "Paraguay");
+        WORD_ACCENTS.put("uruguay", "Uruguay");
+        WORD_ACCENTS.put("peru", "Perú");
+        WORD_ACCENTS.put("mexico", "México");
+        WORD_ACCENTS.put("panama", "Panamá");
+        WORD_ACCENTS.put("patagonia", "Patagonia");
+        WORD_ACCENTS.put("iberá", "Iberá");
+        WORD_ACCENTS.put("ibera", "Iberá");
+        WORD_ACCENTS.put("yacyreta", "Yacyretá");
+        WORD_ACCENTS.put("taragui", "Taragüí");
+        WORD_ACCENTS.put("ponce", "Ponce");
+        WORD_ACCENTS.put("laguna", "Laguna");
+        WORD_ACCENTS.put("brava", "Brava");
+        WORD_ACCENTS.put("riachuelo", "Riachuelo");
+        WORD_ACCENTS.put("molina", "Molina");
+        WORD_ACCENTS.put("punta", "Punta");
+        WORD_ACCENTS.put("piragine", "Piragine");
+        WORD_ACCENTS.put("niveyro", "Niveyro");
+        WORD_ACCENTS.put("cuba", "Cuba");
+        WORD_ACCENTS.put("armenia", "Armenia");
+        WORD_ACCENTS.put("libertad", "Libertad");
+        WORD_ACCENTS.put("artigas", "Artigas");
+        WORD_ACCENTS.put("laprida", "Laprida");
+        WORD_ACCENTS.put("medrano", "Medrano");
+        WORD_ACCENTS.put("cazadores correntinos", "Cazadores Correntinos");
+        WORD_ACCENTS.put("sarmiento", "Sarmiento");
+        WORD_ACCENTS.put("teniente", "Teniente");
+        WORD_ACCENTS.put("ibanez", "Ibáñez");
+        WORD_ACCENTS.put("ibáñez", "Ibáñez");
+        WORD_ACCENTS.put("gomez", "Gómez");
+        WORD_ACCENTS.put("lopez", "López");
+        WORD_ACCENTS.put("rodriguez", "Rodríguez");
+        WORD_ACCENTS.put("gonzalez", "González");
+        WORD_ACCENTS.put("fernandez", "Fernández");
+        WORD_ACCENTS.put("martinez", "Martínez");
+        WORD_ACCENTS.put("perez", "Pérez");
+        WORD_ACCENTS.put("sanchez", "Sánchez");
+        WORD_ACCENTS.put("diaz", "Díaz");
+        WORD_ACCENTS.put("ramirez", "Ramírez");
+        WORD_ACCENTS.put("garcia", "García");
+        WORD_ACCENTS.put("benitez", "Benítez");
+        WORD_ACCENTS.put("mendez", "Méndez");
+        WORD_ACCENTS.put("nuñez", "Núñez");
+        WORD_ACCENTS.put("nunez", "Núñez");
+        WORD_ACCENTS.put("vazquez", "Vázquez");
+        WORD_ACCENTS.put("velazquez", "Velázquez");
+        WORD_ACCENTS.put("alvarez", "Álvarez");
+        WORD_ACCENTS.put("ortiz", "Ortiz");
+        WORD_ACCENTS.put("suarez", "Suárez");
+        WORD_ACCENTS.put("juarez", "Juárez");
+        WORD_ACCENTS.put("caceres", "Cáceres");
+        WORD_ACCENTS.put("báez", "Báez");
+        WORD_ACCENTS.put("baez", "Báez");
+        WORD_ACCENTS.put("paez", "Páez");
+
+        CANONICAL_STREETS.put("pellegrini", "Carlos Pellegrini");
+        CANONICAL_STREETS.put("c. pellegrini", "Carlos Pellegrini");
+        CANONICAL_STREETS.put("c pellegrini", "Carlos Pellegrini");
+        CANONICAL_STREETS.put("irigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("yrigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("h. irigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("h. yrigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("h irigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("h yrigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("hipolito irigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("hipolito yrigoyen", "Hipólito Yrigoyen");
+        CANONICAL_STREETS.put("p. ferre", "Pedro Ferré");
+        CANONICAL_STREETS.put("av. p. ferre", "Av. Pedro Ferré");
+        CANONICAL_STREETS.put("av p ferre", "Av. Pedro Ferré");
+        CANONICAL_STREETS.put("av. ferre", "Av. Pedro Ferré");
+        CANONICAL_STREETS.put("av ferre", "Av. Pedro Ferré");
+        CANONICAL_STREETS.put("ferre", "Av. Pedro Ferré");
+        CANONICAL_STREETS.put("3 de abril", "Av. 3 de Abril");
+        CANONICAL_STREETS.put("av. 3 de abril", "Av. 3 de Abril");
+        CANONICAL_STREETS.put("av 3 de abril", "Av. 3 de Abril");
+        CANONICAL_STREETS.put("t. ibanez", "Tte. Ibáñez");
+        CANONICAL_STREETS.put("tte ibanez", "Tte. Ibáñez");
+        CANONICAL_STREETS.put("tte. ibanez", "Tte. Ibáñez");
+        CANONICAL_STREETS.put("m. moreno", "Mariano Moreno");
+        CANONICAL_STREETS.put("moreno", "Mariano Moreno");
+        CANONICAL_STREETS.put("b. mitre", "Bartolomé Mitre");
+        CANONICAL_STREETS.put("mitre", "Bartolomé Mitre");
+        CANONICAL_STREETS.put("f. azara", "Félix de Azara");
+        CANONICAL_STREETS.put("j. b. justo", "Juan B. Justo");
+        CANONICAL_STREETS.put("av. j. d. peron", "Av. Juan Domingo Perón");
+        CANONICAL_STREETS.put("av. peron", "Av. Juan Domingo Perón");
+        CANONICAL_STREETS.put("av peron", "Av. Juan Domingo Perón");
+        CANONICAL_STREETS.put("j. r. vidal", "Juan Ramón Vidal");
+        CANONICAL_STREETS.put("av. cazadores", "Av. Cazadores Correntinos");
+        CANONICAL_STREETS.put("cazadores correntinos", "Av. Cazadores Correntinos");
+    }
+
+    /**
+     * Formatea prolijamente una parada (ej. "TUCUMAN - PELLEGRINI" -> "Tucumán y Carlos Pellegrini").
+     * NUNCA se usa para nombres de choferes.
+     */
+    public static String formatPrettyStopName(@Nullable String raw) {
+        return cleanPureLabel(raw);
+    }
+
+    /**
+     * Formatea prolijamente una bandera (ej. "B°NUEVO-PUERTO" -> "B° Nuevo - Puerto").
+     */
+    public static String formatPrettyBandera(@Nullable String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        s = s.replaceAll("(?i)\\bB[°ºo]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ");
+        s = s.replaceAll("(?i)\\bBARRIO\\s+", "B° ");
+        s = s.replaceAll("\\s+", " ").trim();
+        String[] segments = s.split("\\s*[-–—/|]+\\s*");
+        StringBuilder sb = new StringBuilder();
+        for (String seg : segments) {
+            String trimmed = seg.trim();
+            if (trimmed.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" - ");
+            sb.append(smartTitleCase(trimmed));
+        }
+        return sb.length() > 0 ? sb.toString() : smartTitleCase(s);
+    }
+
     /**
      * Limpia el nombre de una parada o calle quitando cualquier prefijo redundante ("Últ. parada:",
      * "Parada ", "Calle:") y sufijos "IDA"/"VTA"/"VUELTA", devolviendo solo el dato puro.
@@ -362,6 +546,7 @@ public final class NativePositionFormatter {
         if (s.isEmpty()) return "";
         s = REDUNDANT_PREFIX_PATTERN.matcher(s).replaceFirst("").trim();
         s = DIR_SUFFIX_PATTERN.matcher(s).replaceAll("").trim();
+        s = s.replaceAll("(?i)\\bB[°º]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ");
         s = s.replaceAll("\\s+", " ");
         if (s.isEmpty()) return "";
 
@@ -390,34 +575,37 @@ public final class NativePositionFormatter {
         String s = raw.trim();
         s = REDUNDANT_PREFIX_PATTERN.matcher(s).replaceFirst("").trim();
         s = DIR_SUFFIX_PATTERN.matcher(s).replaceAll("").trim();
+        s = s.replaceAll("(?i)\\s*-\\s*CORRIENTES$", "").trim();
+        s = s.replaceAll("(?i)\\bB[°º]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ");
         s = s.replaceAll("^[\\-–—·•,]+|[\\-–—·•,]+$", "").trim();
         s = s.replaceAll("\\s+", " ");
         if (s.isEmpty()) return "";
+        String key = s.toLowerCase(new Locale("es", "AR"))
+            .replace('á', 'a').replace('é', 'e').replace('í', 'i')
+            .replace('ó', 'o').replace('ú', 'u');
+        String canon = CANONICAL_STREETS.get(key);
+        if (canon != null) return canon;
         return smartTitleCase(s);
     }
 
     private static String smartTitleCase(String input) {
-        // Si ya viene en formato mixto (ej. de Geocoder: "Av. Pedro Ferré"), respetarlo con ajustes mínimos
-        boolean hasLower = false;
-        boolean hasUpper = false;
-        for (int i = 0; i < input.length(); i++) {
-            char ch = input.charAt(i);
-            if (Character.isLowerCase(ch)) hasLower = true;
-            if (Character.isUpperCase(ch)) hasUpper = true;
-        }
-        if (hasLower && hasUpper) {
-            return input.replaceAll("\\bAvenida\\b", "Av.").replaceAll("\\s+", " ").trim();
-        }
+        String pre = input
+            .replaceAll("(?i)\\bB[°º]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ")
+            .replaceAll("\\bAvenida\\b", "Av.")
+            .replaceAll("\\s+", " ")
+            .trim();
+        if (pre.isEmpty()) return "";
 
-        String[] words = input.toLowerCase(new Locale("es", "AR")).split("\\s+");
-        StringBuilder out = new StringBuilder(input.length());
+        String[] words = pre.toLowerCase(new Locale("es", "AR")).split("\\s+");
+        StringBuilder out = new StringBuilder(pre.length() + 8);
         for (int i = 0; i < words.length; i++) {
             String w = words[i];
             if (w.isEmpty()) continue;
             if (out.length() > 0) out.append(' ');
+            String plain = w.replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u');
             if ("av.".equals(w) || "av".equals(w) || "avenida".equals(w)) {
                 out.append("Av.");
-            } else if ("b°".equals(w) || "bº".equals(w) || "bo".equals(w) || "barrio".equals(w)) {
+            } else if ("b°".equals(w) || "bº".equals(w) || "bo".equals(w) || "bo.".equals(w) || "barrio".equals(w)) {
                 out.append("B°");
             } else if ("gral.".equals(w) || "gral".equals(w)) {
                 out.append("Gral.");
@@ -425,13 +613,23 @@ public final class NativePositionFormatter {
                 out.append("Dr.");
             } else if ("pte.".equals(w) || "pte".equals(w) || "pres.".equals(w) || "prest.".equals(w)) {
                 out.append("Pte.");
+            } else if ("tte.".equals(w) || "tte".equals(w)) {
+                out.append("Tte.");
+            } else if ("cnel.".equals(w) || "cnel".equals(w)) {
+                out.append("Cnel.");
             } else if ("sta.".equals(w) || "sta".equals(w)) {
                 out.append("Sta.");
             } else if ("pje.".equals(w) || "pje".equals(w)) {
                 out.append("Pje.");
+            } else if ("unne".equals(plain) || "ersa".equals(plain) || "rn".equals(plain) || "rp".equals(plain)
+                || "ii".equals(plain) || "iii".equals(plain) || "iv".equals(plain) || "vi".equals(plain)) {
+                out.append(w.toUpperCase(Locale.ROOT));
             } else if (i > 0 && ("de".equals(w) || "del".equals(w) || "la".equals(w) || "las".equals(w)
-                || "los".equals(w) || "y".equals(w) || "e".equals(w) || "el".equals(w) || "al".equals(w))) {
+                || "los".equals(w) || "y".equals(w) || "e".equals(w) || "el".equals(w) || "al".equals(w)
+                || "en".equals(w) || "por".equals(w) || "hacia".equals(w))) {
                 out.append(w);
+            } else if (WORD_ACCENTS.containsKey(plain)) {
+                out.append(WORD_ACCENTS.get(plain));
             } else {
                 out.append(Character.toUpperCase(w.charAt(0)));
                 if (w.length() > 1) out.append(w.substring(1));

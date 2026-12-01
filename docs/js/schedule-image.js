@@ -1,5 +1,6 @@
 import { getLineColor, getDirectionColor } from './config.js';
-import { getTripStopSec, formatSecHHMM, formatLapNumber } from './predictor.js';
+import { getTripStopSec, formatLapNumber } from './predictor.js';
+import { formatStopName, formatBanderaName, formatScheduledSec, getScheduleTimePrecision } from './text-format.js';
 
 /**
  * Devuelve un Set con los stopIds "clave" (cabeceras + paradas intermedias distribuidas
@@ -33,7 +34,7 @@ export function dedupeOrderedStops(branch) {
     seen.add(id);
     out.push({
       id,
-      nombre: st.nombre || st.descripcion || id,
+      nombre: formatStopName(st.nombre || st.descripcion || id),
       along: Number(st.along) || 0,
       lat: Number(st.lat),
       lng: Number(st.lng)
@@ -92,14 +93,14 @@ export function buildScheduleExportSections(
       srv: tr.serviceNumber || 0,
       lap: tr.lapNumber ? formatLapNumber(tr.lapNumber) : '',
       turnoIndex: tr.blockInfo?.turnoIndex || tr.turnoIndex || 1,
-      startHHMM: formatSecHHMM(tr.startSec)
+      startHHMM: formatScheduledSec(tr.startSec)
     }));
 
     const rows = stops.map((st) => ({
       stop: st,
       times: filteredTrips.map((tr) => {
         const sec = getTripStopSec(tr, st.id, st.along);
-        return sec !== null ? formatSecHHMM(sec) : '—';
+        return sec !== null ? formatScheduledSec(sec) : '—';
       })
     }));
 
@@ -113,7 +114,7 @@ export function buildScheduleExportSections(
     sections.push({
       branchIdx: bIdx,
       dirLabel,
-      bandera: br.bandera || dirLabel,
+      bandera: formatBanderaName(br.bandera || dirLabel),
       branchColor: br.color || getDirectionColor(bIdx),
       stops,
       columns,
@@ -197,12 +198,14 @@ export function renderScheduleImageToCanvas(
   const lineColor = getLineColor(lineName);
   const PAD = 24;
   const STOP_COL_W = 246;
-  const CELL_W = 68;
+  const isPreciseSec = getScheduleTimePrecision() === 'ss';
+  const CELL_W = isPreciseSec ? 82 : 68;
   const ROW_H = 34;
   const TH_H = 42;
   const SEC_HEAD_H = 40;
   const BAND_GAP = 14;
   const SEC_GAP = 22;
+  const FONT_SANS = '"Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
   // Determine optimal column count across all bands so the card looks balanced
   let maxColsUsed = 1;
@@ -275,7 +278,7 @@ export function renderScheduleImageToCanvas(
   ctx.fillStyle = lineColor;
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.font = '800 22px "JetBrains Mono", ui-monospace, monospace';
+  ctx.font = `800 22px ${FONT_SANS}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(String(lineName), plateX + plateW / 2, plateY + plateH / 2 + 1);
@@ -286,11 +289,11 @@ export function renderScheduleImageToCanvas(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = palette.text1;
-  ctx.font = '800 20px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = `800 20px ${FONT_SANS}`;
   ctx.fillText(fitText(ctx, `Horarios · Línea ${lineName}`, maxTitleW), titleX, hY + 42);
 
   ctx.fillStyle = palette.text2;
-  ctx.font = '600 13px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = `600 13px ${FONT_SANS}`;
   const subParts = [tipoLabel, serviceLabel || 'Todos los servicios'].filter(Boolean).join(' · ');
   ctx.fillText(fitText(ctx, subParts, maxTitleW), titleX, hY + 63);
 
@@ -298,10 +301,10 @@ export function renderScheduleImageToCanvas(
   const brandRightX = hX + tableW - 18;
   ctx.textAlign = 'right';
   ctx.fillStyle = palette.accent;
-  ctx.font = '800 12.5px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = `800 12.5px ${FONT_SANS}`;
   ctx.fillText('▲ DIRECT GPS', brandRightX, hY + 40);
   ctx.fillStyle = palette.text3;
-  ctx.font = '600 11px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = `600 11px ${FONT_SANS}`;
   ctx.fillText('Corrientes Capital', brandRightX, hY + 57);
 
   // Optional Service Turnos Summary Lines inside header
@@ -309,7 +312,7 @@ export function renderScheduleImageToCanvas(
     let sy = hY + 86;
     ctx.textAlign = 'left';
     ctx.fillStyle = palette.text2;
-    ctx.font = '600 11.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = `600 11.5px ${FONT_SANS}`;
     for (const lineTxt of serviceSummaryLines) {
       ctx.fillText(fitText(ctx, lineTxt, tableW - 36), hX + 18, sy);
       sy += 18;
@@ -335,7 +338,7 @@ export function renderScheduleImageToCanvas(
     ctx.fillStyle = sec.branchColor;
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 10.5px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = `800 10.5px ${FONT_SANS}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(sec.dirLabel, hX + 10 + pillW / 2, curY + 18);
@@ -343,7 +346,7 @@ export function renderScheduleImageToCanvas(
     // Bandera Name
     ctx.textAlign = 'left';
     ctx.fillStyle = palette.text1;
-    ctx.font = '700 13px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = `700 13px ${FONT_SANS}`;
     ctx.fillText(
       fitText(ctx, sec.bandera, tableW - pillW - 140),
       hX + 10 + pillW + 10,
@@ -353,7 +356,7 @@ export function renderScheduleImageToCanvas(
     // Right trip count
     ctx.textAlign = 'right';
     ctx.fillStyle = palette.text3;
-    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = `600 11px ${FONT_SANS}`;
     ctx.fillText(
       `${sec.stops.length} par. · ${sec.columns.length} ${sec.columns.length === 1 ? 'vta' : 'vtas'}`,
       hX + tableW - 12,
@@ -368,7 +371,7 @@ export function renderScheduleImageToCanvas(
       const bandCols = band.columns;
       const bandH = TH_H + sec.rows.length * ROW_H;
       const effCellW = Math.floor((tableW - STOP_COL_W) / Math.max(1, bandCols.length));
-      const colW = Math.min(86, Math.max(CELL_W, effCellW));
+      const colW = Math.min(isPreciseSec ? 96 : 86, Math.max(CELL_W, effCellW));
 
       // Table Card Frame
       ctx.save();
@@ -384,7 +387,7 @@ export function renderScheduleImageToCanvas(
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = palette.text3;
-      ctx.font = '700 11px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = `700 11px ${FONT_SANS}`;
       const bandTag = bands.length > 1 ? `PARADA (BLOQUE ${bIdx + 1}/${bands.length})` : 'PARADA';
       ctx.fillText(bandTag, hX + 14, curY + TH_H / 2);
 
@@ -405,14 +408,14 @@ export function renderScheduleImageToCanvas(
         const centerX = cx + colW / 2;
         if (col.srv) {
           ctx.fillStyle = palette.text1;
-          ctx.font = '800 11px "JetBrains Mono", ui-monospace, monospace';
+          ctx.font = `800 11px ${FONT_SANS}`;
           ctx.fillText(`S${col.srv}`, centerX, curY + 14);
           ctx.fillStyle = palette.text3;
-          ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+          ctx.font = `600 10px ${FONT_SANS}`;
           ctx.fillText(col.lap ? `V${col.lap}` : col.startHHMM, centerX, curY + 29);
         } else {
           ctx.fillStyle = palette.text1;
-          ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+          ctx.font = `700 11px ${FONT_SANS}`;
           ctx.fillText(col.startHHMM, centerX, curY + TH_H / 2);
         }
       }
@@ -452,8 +455,8 @@ export function renderScheduleImageToCanvas(
         ctx.fillStyle = rowObj.stop.isFirst || rowObj.stop.isLast ? palette.text1 : palette.text2;
         ctx.font =
           rowObj.stop.isFirst || rowObj.stop.isLast
-            ? '700 12px "Plus Jakarta Sans", system-ui, sans-serif'
-            : '600 11.5px "Plus Jakarta Sans", system-ui, sans-serif';
+            ? `700 12px ${FONT_SANS}`
+            : `600 11.5px ${FONT_SANS}`;
         ctx.fillText(
           fitText(ctx, rowObj.stop.nombre, STOP_COL_W - 34),
           hX + 27,
@@ -473,8 +476,8 @@ export function renderScheduleImageToCanvas(
                 : palette.text2;
           ctx.font =
             rowObj.stop.isFirst || rowObj.stop.isLast
-              ? '700 12.5px "JetBrains Mono", ui-monospace, monospace'
-              : '600 12px "JetBrains Mono", ui-monospace, monospace';
+              ? `700 ${isPreciseSec ? '11.5px' : '12.5px'} ${FONT_SANS}`
+              : `600 ${isPreciseSec ? '11px' : '12px'} ${FONT_SANS}`;
           ctx.fillText(tStr, cx + colW / 2, ry + ROW_H / 2);
         }
       }
@@ -505,7 +508,7 @@ export function renderScheduleImageToCanvas(
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   ctx.fillStyle = palette.text3;
-  ctx.font = '600 11px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.font = `600 11px ${FONT_SANS}`;
   ctx.fillText('DIRECT GPS · Corrientes · Horarios programados oficiales', hX + 4, footY + 6);
 
   const stamp = new Date().toLocaleDateString('es-AR', {
@@ -515,7 +518,7 @@ export function renderScheduleImageToCanvas(
     timeZone: 'America/Argentina/Buenos_Aires'
   });
   ctx.textAlign = 'right';
-  ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+  ctx.font = `600 11px ${FONT_SANS}`;
   ctx.fillText(`Generado ${stamp}`, hX + tableW - 4, footY + 6);
 
   return { width: canvasW, height: canvasH };

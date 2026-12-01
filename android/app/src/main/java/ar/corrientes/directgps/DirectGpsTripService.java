@@ -3578,9 +3578,43 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         return String.format(Locale.US, "%s%02d:%02d", sign, mm, ss);
     }
 
+    private static double interpolateLegSchedSec(JSONArray pts, double along, double fallbackSec) {
+        if (pts == null || pts.length() == 0) return Double.NaN;
+        JSONArray firstPt = pts.optJSONArray(0);
+        JSONArray lastPt = pts.optJSONArray(pts.length() - 1);
+        if (firstPt == null || lastPt == null) return Double.NaN;
+        double firstAlong = firstPt.optDouble(0, 0);
+        double lastAlong = lastPt.optDouble(0, 0);
+        if (along <= firstAlong) {
+            return firstPt.optDouble(1, fallbackSec);
+        }
+        if (along >= lastAlong) {
+            return lastPt.optDouble(1, fallbackSec);
+        }
+        int lo = 0;
+        int hi = pts.length() - 2;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            JSONArray pNext = pts.optJSONArray(mid + 1);
+            if (pNext != null && pNext.optDouble(0, 0) < along) lo = mid + 1;
+            else hi = mid;
+        }
+        JSONArray pa = pts.optJSONArray(lo);
+        JSONArray pb = pts.optJSONArray(lo + 1);
+        if (pa == null || pb == null) return Double.NaN;
+        double aAlong = pa.optDouble(0, 0);
+        double bAlong = pb.optDouble(0, aAlong + 1);
+        double aSec = pa.optDouble(1, fallbackSec);
+        double bSec = pb.optDouble(1, aSec);
+        double frac = Math.max(0.0, Math.min(1.0, (along - aAlong) / Math.max(1.0, bAlong - aAlong)));
+        return aSec + frac * (bSec - aSec);
+    }
+
     /**
      * Interpola el segundo programado en `along` desde `driverTripLegsJson` y calcula el desvío
      * horario real al segundo exacto para Modo Chofer (incluso con pantalla apagada).
+     * Siempre evalúa TODOS los tramos que coinciden con la bandera actual para evitar quedarse
+     * trabado en una vuelta futura (bug +60:00 pegado).
      */
     private boolean recomputeDriverDesvioFromAlong(double along, long nowMs, boolean rolledOver) {
         if (driverTripLegsJson == null || driverTripLegsJson.isEmpty()) return false;
@@ -3590,75 +3624,47 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             if (n == 0) return false;
             String curBand = normalizeBanderaCmp(bandera);
             int nowSec = NativeScheduleLookup.getCurrentArgentinaServiceSec(nowMs);
+            int preferredIdx = rolledOver ? (driverActiveLegIdx + 1) : driverActiveLegIdx;
+            if (preferredIdx < 0 || preferredIdx >= n) preferredIdx = 0;
 
-            if (rolledOver && driverActiveLegIdx + 1 < n) {
-                driverActiveLegIdx++;
-            }
-            if (driverActiveLegIdx < 0 || driverActiveLegIdx >= n) driverActiveLegIdx = 0;
+            // Evaluar primero coincidencias exactas de bandera, luego subcadenas, y por último todos los tramos
+            int bestIdx = -1;
+            double bestScore = Double.POSITIVE_INFINITY;
+            int bestDiffSec = 0;
 
-            JSONObject chosen = legs.optJSONObject(driverActiveLegIdx);
-            if (chosen != null && !curBand.isEmpty()) {
-                String lb = normalizeBanderaCmp(chosen.optString("bandera", ""));
-                if (!lb.isEmpty() && !lb.equals(curBand) && !lb.contains(curBand) && !curBand.contains(lb)) {
-                    // Buscar tramo coincidente con la bandera actual más cercano a nowSec
-                    int bestIdx = driverActiveLegIdx;
-                    int bestErr = Integer.MAX_VALUE;
-                    for (int i = 0; i < n; i++) {
-                        JSONObject cand = legs.optJSONObject(i);
-                        if (cand == null) continue;
-                        String cb = normalizeBanderaCmp(cand.optString("bandera", ""));
-                        if (!cb.isEmpty() && (cb.equals(curBand) || cb.contains(curBand) || curBand.contains(cb))) {
-                            int mid = (cand.optInt("startSec", 0) + cand.optInt("endSec", 0)) / 2;
-                            int err = Math.abs(mid - nowSec);
-                            if (err < bestErr) {
-                                bestErr = err;
-                                bestIdx = i;
-                            }
-                        }
+            for (int pass = 0; pass < 3 && bestIdx < 0; pass++) {
+                if (pass < 2 && curBand.isEmpty()) continue;
+                for (int i = 0; i < n; i++) {
+                    JSONObject cand = legs.optJSONObject(i);
+                    if (cand == null) continue;
+                    String cb = normalizeBanderaCmp(cand.optString("bandera", ""));
+                    if (pass == 0) {
+                        if (cb.isEmpty() || !cb.equals(curBand)) continue;
+                    } else if (pass == 1) {
+                        if (cb.isEmpty() || (!cb.contains(curBand) && !curBand.contains(cb))) continue;
                     }
-                    driverActiveLegIdx = bestIdx;
-                    chosen = legs.optJSONObject(driverActiveLegIdx);
+                    JSONArray pts = cand.optJSONArray("points");
+                    double candSched = interpolateLegSchedSec(pts, along, nowSec);
+                    if (!Double.isFinite(candSched)) continue;
+                    int d = (int) Math.round(candSched - nowSec);
+                    if (d < -43200) d += 86400;
+                    if (d > 43200) d -= 86400;
+                    // Bonus suave (120 s) al tramo activo/siguiente esperado para evitar saltos por ruido,
+                    // pero jamás permite quedarse trabado 60 min adelante en otra vuelta!
+                    double continuityBonus = (i == preferredIdx) ? 120.0 : 0.0;
+                    double score = Math.abs(d) - continuityBonus;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestIdx = i;
+                        bestDiffSec = d;
+                    }
                 }
             }
-            if (chosen == null) return false;
 
-            JSONArray pts = chosen.optJSONArray("points");
-            if (pts == null || pts.length() == 0) return false;
+            if (bestIdx < 0) return false;
+            driverActiveLegIdx = bestIdx;
 
-            double schedSec;
-            JSONArray firstPt = pts.optJSONArray(0);
-            JSONArray lastPt = pts.optJSONArray(pts.length() - 1);
-            if (firstPt == null || lastPt == null) return false;
-            double firstAlong = firstPt.optDouble(0, 0);
-            double lastAlong = lastPt.optDouble(0, 0);
-            if (along <= firstAlong) {
-                schedSec = firstPt.optDouble(1, nowSec);
-            } else if (along >= lastAlong) {
-                schedSec = lastPt.optDouble(1, nowSec);
-            } else {
-                int lo = 0;
-                int hi = pts.length() - 2;
-                while (lo < hi) {
-                    int mid = (lo + hi) >>> 1;
-                    JSONArray pNext = pts.optJSONArray(mid + 1);
-                    if (pNext != null && pNext.optDouble(0, 0) < along) lo = mid + 1;
-                    else hi = mid;
-                }
-                JSONArray pa = pts.optJSONArray(lo);
-                JSONArray pb = pts.optJSONArray(lo + 1);
-                if (pa == null || pb == null) return false;
-                double aAlong = pa.optDouble(0, 0);
-                double bAlong = pb.optDouble(0, aAlong + 1);
-                double aSec = pa.optDouble(1, nowSec);
-                double bSec = pb.optDouble(1, aSec);
-                double frac = Math.max(0.0, Math.min(1.0, (along - aAlong) / Math.max(1.0, bAlong - aAlong)));
-                schedSec = aSec + frac * (bSec - aSec);
-            }
-
-            int diff = (int) Math.round(schedSec - nowSec);
-            if (diff < -43200) diff += 86400;
-            if (diff > 43200) diff -= 86400;
-            diff = Math.max(-5400, Math.min(3600, diff));
+            int diff = Math.max(-5400, Math.min(3600, bestDiffSec));
             String nextRaw = formatExactDesvioSec(diff);
             boolean changed = !nextRaw.equals(driverLiveDesvioRaw);
             driverLiveDesvioSec = diff;
@@ -4392,11 +4398,12 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             ? (lineLabel + " · " + srvMeta)
             : (lineLabel + " · " + (fw.enLineaAhora ? "En línea" : (shiftFinished ? "Fin de turno" : "Fuera de línea")));
 
-        String banderaClean = !fw.bandera.isEmpty()
-            ? fw.bandera
+        String prettyBandera = NativePositionFormatter.formatPrettyBandera(fw.bandera);
+        String banderaClean = !prettyBandera.isEmpty()
+            ? prettyBandera
             : (shiftFinished ? "Fin de turno" : (fw.enLineaAhora ? "En recorrido" : "Fuera de línea"));
-        if (!fw.enLineaAhora && !fw.bandera.isEmpty()) {
-            banderaClean = fw.bandera + (shiftFinished ? " · Fin de turno" : " · Sin señal");
+        if (!fw.enLineaAhora && !prettyBandera.isEmpty()) {
+            banderaClean = prettyBandera + (shiftFinished ? " · Fin de turno" : " · Sin señal");
         }
 
         String desvioTxt = !fw.desvioRaw.isEmpty() ? fw.desvioRaw : (fw.enLineaAhora ? "00:00" : "");
@@ -4673,7 +4680,11 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         String cocheTxt = coche.isEmpty() ? "" : "#" + coche;
         String driverTxt = choferNombre.isEmpty() ? "" : choferNombre;
         RouteStop next = nextStopIdx < orderedStops.size() ? orderedStops.get(nextStopIdx) : null;
-        String nextClean = next != null ? next.cleanName : (!bandera.isEmpty() ? bandera : "En recorrido");
+        String prettyBandera = NativePositionFormatter.formatPrettyBandera(bandera);
+        String nextCleanRaw = next != null ? next.cleanName : "";
+        String nextClean = !nextCleanRaw.isEmpty()
+            ? NativePositionFormatter.formatPrettyStopName(nextCleanRaw)
+            : (!prettyBandera.isEmpty() ? prettyBandera : "En recorrido");
         int rem = Math.max(0, orderedStops.size() - nextStopIdx);
         String remLabel = isDriver
             ? (!driverLiveDesvioRaw.isEmpty() ? driverLiveDesvioRaw : "00:00")
@@ -4696,7 +4707,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         }
 
         StringBuilder unitLine = new StringBuilder();
-        if (!bandera.isEmpty()) unitLine.append(bandera);
+        if (!prettyBandera.isEmpty()) unitLine.append(prettyBandera);
         if (!isDriver && !cocheTxt.isEmpty()) {
             if (unitLine.length() > 0) unitLine.append(" · ");
             unitLine.append(cocheTxt);

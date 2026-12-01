@@ -1,6 +1,12 @@
 import { getLineColor } from './config.js';
 import { formatDistance, formatBlocks, getApiBase } from './api.js';
 import { formatSecHHMM } from './predictor.js';
+import {
+  getScheduleTimePrecision,
+  setScheduleTimePrecision,
+  formatBanderaName,
+  formatStopName
+} from './text-format.js';
 import { playArrivalChime } from './audio.js';
 import {
   isNative,
@@ -85,7 +91,8 @@ export function createUiExtras(ctx) {
     onLiveTripAlight,
     onLiveTripUpdate,
     prepareDriverBoardContext,
-    startDriverModeForBus
+    startDriverModeForBus,
+    onScheduleTimeFormatChanged
   } = ctx;
 
   // ── Persistent Extra State ────────────────────────────────────────────────
@@ -104,7 +111,8 @@ export function createUiExtras(ctx) {
     ttsRate: 1.02,
     ttsSpeakInDnd: true,
     favPosMode: 'street_intersection',
-    favProgressMode: 'half_lap'
+    favProgressMode: 'half_lap',
+    schedTimeFmt: getScheduleTimePrecision()
   };
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_ALERT_PREFS_KEY) || 'null');
@@ -112,6 +120,8 @@ export function createUiExtras(ctx) {
       const lm = Number(raw.leadMin);
       const rateRaw = Number(raw.ttsRate);
       const validRate = [0.85, 1.02, 1.2].find((r) => Math.abs(r - rateRaw) < 0.02);
+      const schedFmt = raw.schedTimeFmt === 'ss' ? 'ss' : raw.schedTimeFmt === 'mm' ? 'mm' : getScheduleTimePrecision();
+      setScheduleTimePrecision(schedFmt);
       alertPrefs = {
         leadMin: [3, 5, 8, 10].includes(lm) ? lm : 3,
         tts: Boolean(raw.tts),
@@ -119,7 +129,8 @@ export function createUiExtras(ctx) {
         ttsRate: validRate || 1.02,
         ttsSpeakInDnd: raw.ttsSpeakInDnd !== false,
         favPosMode: VALID_FAV_POS_MODES.includes(raw.favPosMode) ? raw.favPosMode : 'street_intersection',
-        favProgressMode: VALID_FAV_PROGRESS_MODES.includes(raw.favProgressMode) ? raw.favProgressMode : 'half_lap'
+        favProgressMode: VALID_FAV_PROGRESS_MODES.includes(raw.favProgressMode) ? raw.favProgressMode : 'half_lap',
+        schedTimeFmt: schedFmt
       };
     }
   } catch {
@@ -1049,7 +1060,7 @@ export function createUiExtras(ctx) {
                                 : '';
                             const detailParts = [
                               srv,
-                              en.bandera,
+                              en.bandera ? formatBanderaName(en.bandera) : '',
                               gpsTime ? `Últ. GPS ${gpsTime}` : '',
                               tripsStr
                             ].filter(Boolean);
@@ -1114,7 +1125,7 @@ export function createUiExtras(ctx) {
         <div class="profile-live-banner">
           <div>
             <strong>● En línea ahora · Línea ${esc(profile.liveNow.descripcionLinea || '')}</strong>
-            <div>${esc(profile.liveNow.realBandera || profile.liveNow.descripcionBandera || 'En servicio')}${
+            <div>${esc(formatBanderaName(profile.liveNow.realBandera || profile.liveNow.descripcionBandera || '') || 'En servicio')}${
               profile.liveNow.desvio?.label ? ` · Desvío ${esc(profile.liveNow.desvio.label)}` : ''
             }</div>
           </div>
@@ -1134,7 +1145,7 @@ export function createUiExtras(ctx) {
           : lp.coche
             ? `Coche #${lp.coche}`
             : '';
-      const lpMeta = [lpSrv, lpPartner, lp.bandera].filter(Boolean).join(' · ');
+      const lpMeta = [lpSrv, lpPartner, lp.bandera ? formatBanderaName(lp.bandera) : ''].filter(Boolean).join(' · ');
       const lpWhen = lp.lastGps
         ? `Últ. GPS: ${lp.lastGps}`
         : lp.dayKey
@@ -1970,6 +1981,11 @@ export function createUiExtras(ctx) {
         b.classList.toggle('active', active);
         b.setAttribute('aria-pressed', String(active));
       });
+      document.querySelectorAll('[data-sched-time-fmt]').forEach((b) => {
+        const active = b.dataset.schedTimeFmt === (alertPrefs.schedTimeFmt || 'mm');
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
       const minChk = document.getElementById('chk-minute-alerts');
       if (minChk) minChk.checked = Boolean(alertPrefs.minuteByMinute);
       const ttsChk = document.getElementById('chk-tts-alerts');
@@ -1979,6 +1995,25 @@ export function createUiExtras(ctx) {
       syncNotifPermissionButtons();
     };
     syncAlertUi();
+
+    document.querySelectorAll('[data-sched-time-fmt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.schedTimeFmt === 'ss' ? 'ss' : 'mm';
+        alertPrefs.schedTimeFmt = next;
+        setScheduleTimePrecision(next);
+        saveAlertPrefs();
+        syncAlertUi();
+        haptic('light');
+        onScheduleTimeFormatChanged?.(next);
+        showToast(
+          next === 'ss'
+            ? 'Horarios programados: formato exacto HH:MM:SS'
+            : 'Horarios programados: redondeado HH:MM',
+          'success',
+          2600
+        );
+      });
+    });
 
     document.querySelectorAll('[data-fav-pos-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2186,6 +2221,8 @@ export function createUiExtras(ctx) {
         if (parsed.alertPrefs) {
           const rateRaw = Number(parsed.alertPrefs.ttsRate);
           const validRate = [0.85, 1.02, 1.2].find((r) => Math.abs(r - rateRaw) < 0.02);
+          const importedSchedFmt = parsed.alertPrefs.schedTimeFmt === 'ss' ? 'ss' : 'mm';
+          setScheduleTimePrecision(importedSchedFmt);
           alertPrefs = {
             leadMin: [3, 5, 8, 10].includes(Number(parsed.alertPrefs.leadMin)) ? Number(parsed.alertPrefs.leadMin) : 3,
             tts: Boolean(parsed.alertPrefs.tts),
@@ -2197,9 +2234,11 @@ export function createUiExtras(ctx) {
               : 'street_intersection',
             favProgressMode: VALID_FAV_PROGRESS_MODES.includes(parsed.alertPrefs.favProgressMode)
               ? parsed.alertPrefs.favProgressMode
-              : 'half_lap'
+              : 'half_lap',
+            schedTimeFmt: importedSchedFmt
           };
           saveAlertPrefs();
+          onScheduleTimeFormatChanged?.(importedSchedFmt);
           liveTracker.syncPrefs({
             leadMin: alertPrefs.leadMin,
             ttsEnabled: alertPrefs.tts,

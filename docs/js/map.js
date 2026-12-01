@@ -1,6 +1,7 @@
 import { CORRIENTES_CENTER, MAP_TILES, getLineColor, getDirectionColor } from './config.js';
 import { formatDistance } from './api.js';
 import { connectRouteEndpoints } from './trajectory.js';
+import { formatStopName } from './text-format.js';
 
 function escHtml(str = '') {
   return String(str)
@@ -247,7 +248,7 @@ export class TransitMap {
 
     this.stopMarker = L.marker([stop.lat, stop.lng], { icon, zIndexOffset: 700, keyboard: false })
       .addTo(this.stopLayer)
-      .bindTooltip(`<strong>${escHtml(stop.id)}</strong> · ${escHtml(stop.nombre || '')}`, {
+      .bindTooltip(`<strong>${escHtml(stop.id)}</strong> · ${escHtml(formatStopName(stop.nombre || ''))}`, {
         direction: 'top',
         offset: [0, -14]
       });
@@ -748,7 +749,7 @@ export class TransitMap {
             fillOpacity: 1
           }).addTo(this.routeStopsLayer);
 
-          dot.bindTooltip(`<strong>${escHtml(p.identificador)}</strong> · ${escHtml(p.descripcion)}`, {
+          dot.bindTooltip(`<strong>${escHtml(p.identificador)}</strong> · ${escHtml(formatStopName(p.descripcion))}`, {
             direction: 'top',
             offset: [0, -6]
           });
@@ -756,7 +757,7 @@ export class TransitMap {
           dot.on('click', () => {
             this.onStopPick({
               id: p.identificador,
-              nombre: p.descripcion,
+              nombre: formatStopName(p.descripcion),
               lat: la,
               lng: ln
             });
@@ -793,7 +794,7 @@ export class TransitMap {
         fillOpacity: 0.96
       }).addTo(this.nearbyLayer);
 
-      marker.bindTooltip(`<strong>${escHtml(s.identificador)}</strong> · ${escHtml(s.descripcion)}<br/><small>${escHtml(s.lineas || '')}</small>`, {
+      marker.bindTooltip(`<strong>${escHtml(s.identificador)}</strong> · ${escHtml(formatStopName(s.descripcion))}<br/><small>${escHtml(s.lineas || '')}</small>`, {
         direction: 'top',
         offset: [0, -8]
       });
@@ -801,7 +802,7 @@ export class TransitMap {
       marker.on('click', () => {
         this.onStopPick({
           id: s.identificador,
-          nombre: s.descripcion,
+          nombre: formatStopName(s.descripcion),
           lat: la,
           lng: ln
         });
