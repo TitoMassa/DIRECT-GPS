@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v123') && sw.includes('direct-gps-data-v8'), 'sw.js should have direct-gps-v123 & direct-gps-data-v8');
+    assert.ok(sw.includes('direct-gps-v124') && sw.includes('direct-gps-data-v8'), 'sw.js should have direct-gps-v124 & direct-gps-data-v8');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -2271,7 +2271,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-rotate"',
       'id="btn-led-map"',
       'id="btn-led-alight"',
-      'v3.2.7'
+      'v3.2.8'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2291,7 +2291,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.2.7'",
+      "version: 'v3.2.8'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2336,7 +2336,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
     }
   }
 
-  console.log('  ✓ Verified v3.2.7 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
+  console.log('  ✓ Verified v3.2.8 Favorites Live Online Detection, Driver LED Console (Vert/Horiz), Zero-Jelly Map, Fixed Selector Modal & All Prior Rules');
 }
 
 console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
@@ -2348,8 +2348,8 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   const html = fs3.readFileSync('docs/index.html','utf8');
   const pred = fs3.readFileSync('docs/js/predictor.js','utf8');
   const java = fs3.readFileSync('android/app/src/main/java/ar/corrientes/directgps/RouteDistanceCalculator.java','utf8');
-  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.7 hooks missing');
-  console.log('  ✓ Verified v3.2.7 offline boarding, windowed polyline desvío, LED stops list');
+  if (!app.includes('btn-board-srv') || !ux.includes('isOfflineOrScheduled') || !html.includes('led-stops-panel') || !pred.includes('cleanDriverStopName') || !pred.includes('upcomingStops') || !java.includes('projectOnBranchWindowed')) throw new Error('v3.2.8 hooks missing');
+  console.log('  ✓ Verified v3.2.8 offline boarding, windowed polyline desvío, LED stops list');
 }
 
 {
@@ -2362,7 +2362,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
 }
 
 {
-  // v3.2.7: Full 25-line verification of Vacaciones + Hábil live resolution, zero cortados in Vacaciones,
+  // v3.2.8: Full 25-line verification of Vacaciones + Hábil live resolution, zero cortados in Vacaciones,
   // scanner anomaly protection for Vacaciones, 4-tab CSS layout & system day label
   const idx = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', 'index.json'), 'utf8'));
   const scanMod = await import('../scripts/scan-horarios.mjs');
@@ -2434,11 +2434,11 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.ok(css326.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'), '.day-type-tabs must use 4 columns');
   const app326 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
   assert.ok(app326.includes("bestBucket === 'vacaciones'"), 'resolveSystemDayTipo must handle vacaciones override label');
-  console.log('  ✓ Verified v3.2.7 25/25 Vacaciones+Hábil live resolution, 0 cortados, holiday override, scanner guard & 4-tab layout');
+  console.log('  ✓ Verified v3.2.8 25/25 Vacaciones+Hábil live resolution, 0 cortados, holiday override, scanner guard & 4-tab layout');
 }
 
 {
-  // v3.2.7: Behavioral tests for bulletproof onboard direction detection (Driver + Passenger)
+  // v3.2.8: Behavioral tests for bulletproof onboard direction detection (Driver + Passenger)
   // and earlier speed-adaptive passenger stop voice alerts
   const { computeDriverRealTimeDesvio } = await import('../docs/js/predictor.js');
   const { LiveTripTracker, computePassengerStopAlertDistanceM } = await import('../docs/js/ride-mode.js');
@@ -2535,5 +2535,22 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
     assert.ok(tripSvcJava327.includes(tok), `DirectGpsTripService.java must include ${tok}`);
   }
   assert.ok(!tripSvcJava327.includes('clearlySwitched'), 'DirectGpsTripService.java must not keep fragile 1-fix clearlySwitched');
-  console.log('  ✓ Verified v3.2.7 bulletproof onboard direction guard, 3-fix wrong-direction recovery & earlier 240-340m passenger voice alerts');
+  console.log('  ✓ Verified v3.2.8 bulletproof onboard direction guard, 3-fix wrong-direction recovery & earlier 240-340m passenger voice alerts');
+}
+
+{
+  // v3.2.8: Verify Favorites + Android FavWatch true bandera deduction (geometry + GPS trail + schedule)
+  const app328 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
+  const idx328 = await fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8');
+  const rc328 = await fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'RouteDistanceCalculator.java'), 'utf8');
+  const svc328 = await fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'DirectGpsTripService.java'), 'utf8');
+  const sched328 = await fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'NativeScheduleLookup.java'), 'utf8');
+
+  assert.ok(app328.includes('_favScheduleEnriched'), 'refreshFavoritesLiveStatus must enrich favorites with enrichCityFleetWithSchedules');
+  assert.ok(app328.indexOf('state.trackedUnit?.buses') < app328.indexOf('state.favoritesLiveUnits'), 'buildFavoritesLivePool must prioritize enriched map/inspector units over raw favoritesLiveUnits');
+  assert.ok(idx328.includes('id="btn-insp-profile"') && idx328.includes('>3d</button>'), 'Inspector profile button must say 3d');
+  assert.ok(rc328.includes('projectUnitOnRouteWithContext') && rc328.includes('hasTrailMotion'), 'RouteDistanceCalculator must deduce true bandera from trail + schedule + geometry');
+  assert.ok(svc328.includes('resolveScheduledLegBanderaForTime') && svc328.includes('projectUnitOnRouteWithContext'), 'DirectGpsTripService FavWatch must use trail + schedule + geometry bandera deduction');
+  assert.ok(sched328.includes('"vacaciones"'), 'NativeScheduleLookup must support vacaciones day type');
+  console.log('  ✓ Verified v3.2.8 Favorites + Android FavWatch true bandera deduction & native Vacaciones lookup');
 }

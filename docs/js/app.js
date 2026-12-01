@@ -438,6 +438,14 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v3.2.8',
+    date: '01/12/2026 · 05:55 hs',
+    items: [
+      '<strong>Bandera real corregida en Favoritas y en notificaciones en tiempo real de favoritos:</strong> tanto la pestaña <strong>Favoritas</strong> como el servicio nativo Android ahora deducen la bandera real combinando el trazado físico de la calle, la estela de últimas posiciones GPS y el tramo programado activo (igual que el Inspector del mapa), sin dejarse engañar por la bandera cruda atrasada de SmartMovePro.',
+      '<strong>Soporte nativo de Vacaciones en Android:</strong> el buscador offline de horarios en 2° plano ahora reconoce el diagrama <code>vacaciones</code> desde el 01/12 y se actualizó el botón de ficha histórica del Inspector a <code>3d</code>.'
+    ]
+  },
+  {
     version: 'v3.2.7',
     date: '01/12/2026 · 05:30 hs',
     items: [
@@ -2488,25 +2496,35 @@ function isLiveUnitCurrentlyActive(u) {
 }
 
 function buildFavoritesLivePool() {
+  // Priorizar siempre las unidades YA enriquecidas con trazado + horario programado (Inspector, Radar, Modo Libre)
+  // por encima de copias crudas del caché offline, para que Favoritas muestre la bandera REAL exacta.
   const raw = [
-    ...(state.favoritesLiveUnits || []),
-    ...(state.allFleetBuses || []),
+    ...(state.trackedUnit?.buses || []).filter((b) => !b.isPredicted),
     ...(state.arribos || []).filter((b) => !b.isNextLap && !b.isPredicted),
-    ...(state.trackedUnit?.buses || []),
+    ...(state.allFleetBuses || []),
+    ...(state.favoritesLiveUnits || []),
     ...(getCachedOfflineBundle()?.activeUnits || [])
   ];
-  const seen = new Set();
-  const out = [];
+  const byKey = new Map();
+  const isEnriched = (u) => Boolean(u && (u._matchedTrip || u.scheduledTrip || u.serviceNumber || u._favScheduleEnriched));
   for (const u of raw) {
     if (!isLiveUnitCurrentlyActive(u)) continue;
     const cod = Number(u.codigoLinea) || 0;
     const car = normalizeFavMatchText(u.identificadorCoche || u.coche || '');
     const key = car ? `${cod}:${car}` : `${cod}:${normalizeFavMatchText(u.choferLegajo || u.choferNombre || u.chofer || '')}`;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(u);
+    if (!key) continue;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, u);
+      continue;
+    }
+    const exEnr = isEnriched(existing);
+    const curEnr = isEnriched(u);
+    if (curEnr && !exEnr) {
+      byKey.set(key, u);
+    }
   }
-  return out;
+  return Array.from(byKey.values());
 }
 
 function findLiveUnitForFavoriteEntity(ent, livePool = null) {
@@ -2551,26 +2569,39 @@ async function refreshFavoritesLiveStatus({ force = false } = {}) {
     if (seq !== favLiveFetchSeq) return;
     const rawUnits = Array.isArray(res?.data?.units) ? res.data.units : [];
     if (rawUnits.length > 0) {
-      state.favoritesLiveUnits = rawUnits.map((u) => {
+      const mapped = rawUnits.map((u) => {
         const cod = Number(u.codigoLinea) || 0;
         const lineDesc = u.descripcionLinea || state.catalogo?.lineByCode?.get(cod)?.descripcion || `L${cod}`;
+        const carId = String(u.coche || u.identificadorCoche || '').trim();
+        const lat = Number(u.lat);
+        const lng = Number(u.lng);
+        const gpsStr = u.ultimaGps || u.ultimaFechaHoraGPS || '';
         const desvioRaw = u.desvioRaw || u.desvioHorario || '';
         const parsedDesv = desvioRaw ? parseDesvioHorario(desvioRaw) : null;
+        const dirBand = String(u.dirBandera || '').trim();
+        const rawBand = String(u.bandera || u.descripcionBandera || '').trim();
+        const serverTrail = Array.isArray(u.gpsTrail) ? u.gpsTrail : null;
+        if (cod > 0 && carId && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+          recordUnitGpsFix(`${cod}-c${carId}`, cod, carId, lat, lng, gpsStr, nowMs, serverTrail);
+        }
         return {
           codigoLinea: cod,
           descripcionLinea: lineDesc,
-          identificadorCoche: String(u.coche || u.identificadorCoche || '').trim(),
-          coche: String(u.coche || u.identificadorCoche || '').trim(),
+          identificadorCoche: carId,
+          coche: carId,
           choferNombre: String(u.choferNombre || u.chofer || '').trim(),
           choferLegajo: String(u.choferLegajo || '').trim(),
           esAdaptado: Boolean(u.esAdaptado),
-          lat: Number(u.lat),
-          lng: Number(u.lng),
-          rawLat: Number(u.lat),
-          rawLng: Number(u.lng),
-          realBandera: String(u.bandera || u.descripcionBandera || '').trim(),
-          descripcionBandera: String(u.bandera || u.descripcionBandera || '').trim(),
-          ultimaFechaHoraGPS: u.ultimaGps || u.ultimaFechaHoraGPS || '',
+          lat,
+          lng,
+          rawLat: lat,
+          rawLng: lng,
+          realBandera: dirBand || rawBand,
+          descripcionBandera: dirBand || rawBand,
+          dirBandera: dirBand,
+          gpsTrail: serverTrail,
+          ultimaFechaHoraGPS: gpsStr,
+          lastSeenAt: Number(u.lastSeenAt) || nowMs,
           lastStopId: u.lastStopId || '',
           desvio: parsedDesv,
           lastDesvioRaw: desvioRaw,
@@ -2578,6 +2609,30 @@ async function refreshFavoritesLiveStatus({ force = false } = {}) {
           enLineaAhora: true
         };
       });
+
+      // Enriquecer con trazado real + historial de posiciones GPS + horario programado las líneas
+      // de los coches/choferes favoritos para deducir SIEMPRE la bandera real (igual que el Inspector del mapa)
+      const favLineCodes = new Set();
+      for (const ent of favEntities) {
+        const hit = findLiveUnitForFavoriteEntity(ent, mapped);
+        if (hit?.codigoLinea) favLineCodes.add(Number(hit.codigoLinea));
+        if (ent.codLinea) favLineCodes.add(Number(ent.codLinea));
+      }
+      if (favLineCodes.size > 0) {
+        await ensureScheduleAssetsLoaded(Array.from(favLineCodes)).catch(() => {});
+        if (seq !== favLiveFetchSeq) return;
+        const favLineUnits = mapped.filter((u) => favLineCodes.has(Number(u.codigoLinea)));
+        if (favLineUnits.length > 0) {
+          enrichCityFleetWithSchedules(
+            favLineUnits,
+            getArgentinaSecOfDay(),
+            getTipoDiaForDayKey(getArgentinaDayKey())
+          );
+          for (const u of favLineUnits) u._favScheduleEnriched = true;
+        }
+      }
+
+      state.favoritesLiveUnits = mapped;
       state.favoritesLiveUpdatedAt = Date.now();
     }
   } catch {

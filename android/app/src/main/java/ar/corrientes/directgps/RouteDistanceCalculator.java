@@ -385,6 +385,32 @@ public final class RouteDistanceCalculator {
         double busLat,
         double busLng
     ) {
+        return projectUnitOnRouteWithContext(
+            ctx, codLinea, lineName, null, banderaHint, null, null, null, busLat, busLng
+        );
+    }
+
+    /**
+     * Proyecta una unidad sobre el ramal REAL combinando 4 señales en orden estricto de confiabilidad:
+     *  1) Geometría física sobre la calle (distancia real a cada polilínea)
+     *  2) Estela de posiciones GPS recientes (rumbo de avance + deltaAlong positivo sobre la bandera)
+     *  3) Bandera del tramo programado activo según horario + desvío (`schedBanderaHint`)
+     *  4) `dirBanderaHint` (verificado por el servidor) y, solo como desempate mínimo, `rawBanderaHint` de SmartMovePro.
+     * De este modo una bandera cruda desactualizada de SmartMovePro NUNCA puede ganarle a la dirección real del colectivo.
+     */
+    @Nullable
+    public static UnitRouteProjection projectUnitOnRouteWithContext(
+        Context ctx,
+        int codLinea,
+        @Nullable String lineName,
+        @Nullable String dirBanderaHint,
+        @Nullable String rawBanderaHint,
+        @Nullable String schedBanderaHint,
+        @Nullable double[] trailLats,
+        @Nullable double[] trailLngs,
+        double busLat,
+        double busLng
+    ) {
         if (!Double.isFinite(busLat) || !Double.isFinite(busLng) || (busLat == 0 && busLng == 0)) {
             return null;
         }
@@ -392,7 +418,31 @@ public final class RouteDistanceCalculator {
         List<RouteBranch> branches = loadBranches(ctx, resolvedCod);
         if (branches == null || branches.isEmpty()) return null;
 
-        String normHint = normalizeBanderaKey(banderaHint);
+        String normDirHint = normalizeBanderaKey(dirBanderaHint);
+        String normRawHint = normalizeBanderaKey(rawBanderaHint);
+        String normSchedHint = normalizeBanderaKey(schedBanderaHint);
+
+        // Calcular vector real de movimiento desde el último punto de la estela a >= 25 m de (busLat, busLng)
+        double trailBearingDeg = Double.NaN;
+        double refPrevLat = Double.NaN;
+        double refPrevLng = Double.NaN;
+        if (trailLats != null && trailLngs != null) {
+            int tn = Math.min(trailLats.length, trailLngs.length);
+            for (int k = tn - 1; k >= 0; k--) {
+                double tla = trailLats[k];
+                double tln = trailLngs[k];
+                if (!Double.isFinite(tla) || !Double.isFinite(tln) || (tla == 0 && tln == 0)) continue;
+                double d = haversineMeters(tla, tln, busLat, busLng);
+                if (Double.isFinite(d) && d >= 25.0 && d <= 2500.0) {
+                    trailBearingDeg = computeBearingDeg(tla, tln, busLat, busLng);
+                    refPrevLat = tla;
+                    refPrevLng = tln;
+                    break;
+                }
+            }
+        }
+        boolean hasTrailMotion = Double.isFinite(trailBearingDeg) && Double.isFinite(refPrevLat) && Double.isFinite(refPrevLng);
+
         int chosenIdx = -1;
         Projection chosenProj = null;
         double bestScore = Double.POSITIVE_INFINITY;
@@ -401,15 +451,57 @@ public final class RouteDistanceCalculator {
             RouteBranch b = branches.get(i);
             Projection pr = projectOnBranch(b, busLat, busLng);
             double score = pr.distToLine;
-            if (!normHint.isEmpty()) {
-                String nb = normalizeBanderaKey(b.bandera);
-                if (!nb.isEmpty() && (nb.equals(normHint) || nb.contains(normHint) || normHint.contains(nb))) {
-                    // Preferir fuertemente la bandera reportada por el GPS siempre que el bus no esté lejos
-                    score = Math.max(0.0, score - 220.0);
-                } else {
+
+            // Señal 2: Estela de movimiento GPS real (peso decisivo: -180 m si avanza alineado, +260 m si va en contramano)
+            if (hasTrailMotion && pr.distToLine <= 220.0) {
+                Projection prevPr = projectOnBranch(b, refPrevLat, refPrevLng);
+                double deltaAlong = pr.along - prevPr.along;
+                double ang = angleDiffDeg(trailBearingDeg, pr.headingDeg);
+                if (Double.isFinite(ang)) {
+                    if (ang <= 55.0 && deltaAlong >= 12.0) {
+                        score -= 180.0;
+                    } else if (ang <= 65.0 && deltaAlong >= 0.0) {
+                        score -= 110.0;
+                    } else if (ang >= 125.0 || deltaAlong <= -20.0) {
+                        score += 260.0;
+                    } else if (ang >= 105.0 && deltaAlong < 0.0) {
+                        score += 140.0;
+                    }
+                } else if (deltaAlong >= 20.0) {
+                    score -= 120.0;
+                } else if (deltaAlong <= -20.0) {
                     score += 180.0;
                 }
             }
+
+            // Señal 3: Bandera del tramo programado activo según horario + desvío (sin sesgo de bandera cruda)
+            String nb = normalizeBanderaKey(b.bandera);
+            if (!normSchedHint.isEmpty() && !nb.isEmpty()) {
+                if (nb.equals(normSchedHint)) {
+                    score -= 140.0;
+                } else {
+                    score += 140.0;
+                }
+            }
+
+            // Señal 4a: dirBandera verificada por el servidor (peso moderado)
+            if (!normDirHint.isEmpty() && !nb.isEmpty()) {
+                if (nb.equals(normDirHint)) {
+                    score -= 90.0;
+                } else {
+                    score += 90.0;
+                }
+            }
+
+            // Señal 4b: bandera cruda de SmartMovePro — SOLO desempate suave (+/- 35 m), jamás tapa calle/estela/horario
+            if (!normRawHint.isEmpty() && !nb.isEmpty()) {
+                if (nb.equals(normRawHint)) {
+                    score -= 35.0;
+                } else {
+                    score += 35.0;
+                }
+            }
+
             if (score < bestScore) {
                 bestScore = score;
                 chosenIdx = i;
@@ -459,7 +551,8 @@ public final class RouteDistanceCalculator {
             chosen.totalLen,
             chosenProj.distToLine,
             lastStopId,
-            lastStopName
+            lastStopName,
+            chosenProj.headingDeg
         );
     }
 

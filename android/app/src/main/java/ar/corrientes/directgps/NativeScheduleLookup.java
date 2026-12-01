@@ -64,7 +64,8 @@ public final class NativeScheduleLookup {
     }
 
     /**
-     * Devuelve el tipo de día de servicio en Corrientes (UTC-3 con corte a las 03:00 AM ART).
+     * Devuelve el tipo de día de servicio en Corrientes (UTC-3 con corte a las 03:00 AM ART),
+     * incluyendo el diagrama "vacaciones" de lunes a viernes a partir del 2026-12-01.
      */
     public static String getCurrentArgentinaServiceTipo(long nowMs) {
         Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
@@ -72,6 +73,16 @@ public final class NativeScheduleLookup {
         int dow = cal.get(Calendar.DAY_OF_WEEK);
         if (dow == Calendar.SUNDAY) return "domingo";
         if (dow == Calendar.SATURDAY) return "sabado";
+        String dayKey = String.format(
+            Locale.ROOT,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        );
+        if (dayKey.compareTo("2026-12-01") >= 0) {
+            return "vacaciones";
+        }
         return "habil";
     }
 

@@ -372,6 +372,8 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         String shiftLegsJson = "";
         double lat = 0;
         double lng = 0;
+        double prevTrailLat = 0;
+        double prevTrailLng = 0;
         String lastStopId = "";
         String lastGps = "";
         long lastGpsMs = 0;
@@ -1408,17 +1410,23 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
         }
         if (p.has("enLineaAhora")) fw.enLineaAhora = p.optBoolean("enLineaAhora", fw.enLineaAhora);
 
-        // Proyección rápida offline sobre el trazado + resolución offline inicial de posición
+        long nowMs = System.currentTimeMillis();
+        // Proyección rápida offline sobre el trazado + horario programado activo + resolución inicial de posición
         RouteDistanceCalculator.UnitRouteProjection proj = null;
         if (fw.lat != 0 || fw.lng != 0) {
-            proj = RouteDistanceCalculator.projectUnitOnRoute(this, fw.codLinea, fw.lineName, fw.bandera, fw.lat, fw.lng);
+            String schedBand = resolveScheduledLegBanderaForTime(fw, nowMs, fw.desvioSec);
+            double[] trailLats = (fw.prevTrailLat != 0 || fw.prevTrailLng != 0) ? new double[] { fw.prevTrailLat } : null;
+            double[] trailLngs = (fw.prevTrailLat != 0 || fw.prevTrailLng != 0) ? new double[] { fw.prevTrailLng } : null;
+            proj = RouteDistanceCalculator.projectUnitOnRouteWithContext(
+                this, fw.codLinea, fw.lineName, fw.bandera, fw.bandera, schedBand, trailLats, trailLngs, fw.lat, fw.lng
+            );
             if (proj != null) {
                 fw.branchIndex = proj.branchIndex;
                 fw.totalBranches = Math.max(1, proj.totalBranches);
                 fw.branchAlong = proj.along;
                 fw.branchTotalLen = proj.totalLen;
                 fw.simBranchAlong = proj.along;
-                if (fw.bandera.isEmpty() && !proj.bandera.isEmpty()) fw.bandera = proj.bandera;
+                if (!proj.bandera.isEmpty()) fw.bandera = proj.bandera;
             }
             NativePositionFormatter.ResolvedPositions rp = NativePositionFormatter.resolveAll(
                 this,
@@ -1433,7 +1441,6 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             if (!rp.streetIntersection.isEmpty() && fw.posStreetIntersection.isEmpty()) fw.posStreetIntersection = rp.streetIntersection;
         }
 
-        long nowMs = System.currentTimeMillis();
         syncFavWatchShiftLeg(fw, nowMs);
         fw.simLastTickMs = nowMs;
         fw.progress01 = computeFavProgress01(fw, favProgressMode, nowMs);
@@ -1497,6 +1504,43 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     }
 
     /**
+     * Deduce la bandera del tramo programado activo ESTRICTAMENTE por horario + desvío
+     * (sin ningún sesgo de la bandera cruda de SmartMovePro).
+     */
+    private String resolveScheduledLegBanderaForTime(FavEntityWatch fw, long nowMs, int desvioSec) {
+        if (fw == null || fw.shiftLegsJson == null || fw.shiftLegsJson.isEmpty()) return "";
+        try {
+            JSONArray legs = new JSONArray(fw.shiftLegsJson);
+            int n = legs.length();
+            if (n == 0) return "";
+            int nowSec = NativeScheduleLookup.getCurrentArgentinaServiceSec(nowMs);
+            int evalSec = nowSec + desvioSec;
+            String bestBand = "";
+            double bestDist = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < n; i++) {
+                JSONObject leg = legs.optJSONObject(i);
+                if (leg == null) continue;
+                int sSec = leg.optInt("startSec", -1);
+                int eSec = leg.optInt("endSec", -1);
+                if (sSec < 0 || eSec < 0) continue;
+                String b = leg.optString("bandera", "").trim();
+                if (b.isEmpty()) continue;
+                if (evalSec >= sSec && evalSec <= eSec) {
+                    return b;
+                }
+                double d = evalSec < sSec ? (sSec - evalSec) : (evalSec - eSec);
+                if (d < bestDist && d <= 480.0) {
+                    bestDist = d;
+                    bestBand = b;
+                }
+            }
+            return bestBand;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /**
      * Sincroniza la vuelta y la media-vuelta (ida/vuelta) del turno activo usando `shiftLegsJson`
      * (si existe) para que la vuelta y la barra de vuelta entera / turno entero avancen de forma
      * 100 % autónoma incluso con la app cerrada.
@@ -1539,10 +1583,10 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 double bandPenalty = 0.0;
                 String legBand = normalizeBanderaCmp(leg.optString("bandera", ""));
                 if (!curBand.isEmpty() && !legBand.isEmpty()) {
-                    if (curBand.equals(legBand) || curBand.contains(legBand) || legBand.contains(curBand)) {
-                        bandPenalty = -240.0;
+                    if (curBand.equals(legBand)) {
+                        bandPenalty = -90.0;
                     } else {
-                        bandPenalty = 360.0;
+                        bandPenalty = 120.0;
                     }
                 }
                 double score = distSec + bandPenalty;
@@ -3101,7 +3145,10 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             String ln = matched != null
                 ? matched.optString("descripcionLinea", fw.lineName).trim()
                 : fw.lineName;
-            String band = matched != null
+            String dirBand = matched != null
+                ? matched.optString("dirBandera", "").trim()
+                : "";
+            String rawBand = matched != null
                 ? matched.optString("bandera", matched.optString("lastBandera", fw.bandera)).trim()
                 : fw.bandera;
             double la = matched != null
@@ -3118,9 +3165,56 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 ? matched.optString("lastStopId", matched.optString("stopId", fw.lastStopId)).trim().toUpperCase(Locale.ROOT)
                 : fw.lastStopId;
 
+            int effDesvSec = fw.desvioSec;
+            if (matched != null) {
+                String dRawTmp = matched.optString("desvioRaw", matched.optString("lastDesvioRaw", "")).trim();
+                if (!dRawTmp.isEmpty()) {
+                    effDesvSec = NativeScheduleLookup.parseDesvioSec(dRawTmp);
+                } else if (matched.has("desvioSec") || matched.has("lastDesvioSec")) {
+                    effDesvSec = matched.optInt("desvioSec", matched.optInt("lastDesvioSec", fw.desvioSec));
+                }
+            }
+
+            // Construir estela de posiciones GPS recientes (gpsTrail del servidor + posición previa local del servicio)
+            List<double[]> trailPts = new ArrayList<>();
+            if (fw.prevTrailLat != 0 || fw.prevTrailLng != 0) {
+                trailPts.add(new double[] { fw.prevTrailLat, fw.prevTrailLng });
+            }
+            if (fw.lat != 0 || fw.lng != 0) {
+                trailPts.add(new double[] { fw.lat, fw.lng });
+            }
+            if (matched != null) {
+                JSONArray trArr = matched.optJSONArray("gpsTrail");
+                if (trArr != null) {
+                    for (int ti = 0; ti < trArr.length(); ti++) {
+                        JSONObject tp = trArr.optJSONObject(ti);
+                        if (tp == null) continue;
+                        double tla = parseDoubleSafe(tp.opt("lat"));
+                        double tln = parseDoubleSafe(tp.opt("lng"));
+                        if (Double.isFinite(tla) && Double.isFinite(tln) && (tla != 0 || tln != 0)) {
+                            trailPts.add(new double[] { tla, tln });
+                        }
+                    }
+                }
+            }
+            double[] trailLats = null;
+            double[] trailLngs = null;
+            if (!trailPts.isEmpty()) {
+                trailLats = new double[trailPts.size()];
+                trailLngs = new double[trailPts.size()];
+                for (int ti = 0; ti < trailPts.size(); ti++) {
+                    trailLats[ti] = trailPts.get(ti)[0];
+                    trailLngs[ti] = trailPts.get(ti)[1];
+                }
+            }
+
+            String schedBand = resolveScheduledLegBanderaForTime(fw, System.currentTimeMillis(), effDesvSec);
+
             RouteDistanceCalculator.UnitRouteProjection proj = null;
             if (la != 0 || lnCoord != 0) {
-                proj = RouteDistanceCalculator.projectUnitOnRoute(this, cod, ln, band, la, lnCoord);
+                proj = RouteDistanceCalculator.projectUnitOnRouteWithContext(
+                    this, cod, ln, dirBand, rawBand, schedBand, trailLats, trailLngs, la, lnCoord
+                );
             }
 
             String gridKey = NativePositionFormatter.computeGridKey(la, lnCoord);
@@ -3164,8 +3258,19 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 if (!leg.isEmpty()) fw.choferLegajo = leg;
 
                 String prevBand = fw.bandera;
-                String band = u.optString("bandera", u.optString("lastBandera", "")).trim();
-                if (!band.isEmpty()) fw.bandera = band;
+                String resolvedProjBand = (r.projection != null && r.projection.bandera != null)
+                    ? r.projection.bandera.trim()
+                    : "";
+                String dirBand = u.optString("dirBandera", "").trim();
+                String rawBand = u.optString("bandera", u.optString("lastBandera", "")).trim();
+                // Priorizar SIEMPRE la bandera deducida por trazado + estela GPS + horario programado
+                if (!resolvedProjBand.isEmpty()) {
+                    fw.bandera = resolvedProjBand;
+                } else if (!dirBand.isEmpty()) {
+                    fw.bandera = dirBand;
+                } else if (!rawBand.isEmpty()) {
+                    fw.bandera = rawBand;
+                }
 
                 String dRaw = u.optString("desvioRaw", u.optString("lastDesvioRaw", "")).trim();
                 if (!dRaw.isEmpty()) {
@@ -3193,6 +3298,10 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                 double la = parseDoubleSafe(u.has("lat") ? u.opt("lat") : u.opt("lastLat"));
                 double lnCoord = parseDoubleSafe(u.has("lng") ? u.opt("lng") : u.opt("lastLng"));
                 if (Double.isFinite(la) && Double.isFinite(lnCoord) && (la != 0 || lnCoord != 0)) {
+                    if ((fw.lat != 0 || fw.lng != 0) && haversineMeters(fw.lat, fw.lng, la, lnCoord) >= 25.0) {
+                        fw.prevTrailLat = fw.lat;
+                        fw.prevTrailLng = fw.lng;
+                    }
                     fw.lat = la;
                     fw.lng = lnCoord;
                 }
@@ -3217,7 +3326,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
                     fw.totalBranches = Math.max(1, r.projection.totalBranches);
                     fw.branchAlong = r.projection.along;
                     fw.branchTotalLen = r.projection.totalLen;
-                    if (fw.bandera.isEmpty() && !r.projection.bandera.isEmpty()) {
+                    if (!r.projection.bandera.isEmpty()) {
                         fw.bandera = r.projection.bandera;
                     }
                     if (banderaChanged || fw.simBranchAlong <= 0 || Math.abs(r.projection.along - fw.simBranchAlong) > 900.0) {
