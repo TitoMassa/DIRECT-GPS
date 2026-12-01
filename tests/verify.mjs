@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v125') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v125, direct-gps-data-v8 & text-format.js');
+    assert.ok(sw.includes('direct-gps-v126') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v126, direct-gps-data-v8 & text-format.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -1027,7 +1027,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
 
   const physFin = computeBusPhysicalTelemetry({ serviceFinished: true, finishedPlace: 'Barrio Nuevo' }, null, null);
   assert.equal(physFin.stateKind, 'finished');
-  assert.ok(physFin.stateLabel.includes('Servicio finalizado') && physFin.stateLabel.includes('Barrio Nuevo'));
+  assert.ok(physFin.stateLabel.includes('Servicio finalizado') && physFin.stateLabel.includes('B° Nuevo'));
 
   const sampleStart = br106[0].orderedStops[2];
   const opp = findOppositeStop(
@@ -2272,7 +2272,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v3.3.0'
+      'v3.3.1'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.3.0'",
+      "version: 'v3.3.1'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2642,3 +2642,95 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
 
   console.log('  ✓ Verified v3.3.0 Mega Actualización (Inter typography, LED cleanup, full-lap stops, cabecera arrivals, Vueltas y cabeceras, Corrientes names, HH:MM:SS & Android +60:00 fix)');
 }
+
+{
+  // v3.3.1 Follow-up fixes:
+  // 1) Vueltas y cabeceras full 2-half-lap compact non-squishing layout (no bottom overflow)
+  // 2) Cabecera arrival times in Recorridos Grilla, Paradas & PNG/JPG exporter (buildBranchDisplayStops + getTripDisplayStopSec)
+  // 3) Radar live DOM sync + map/ui-extras/telemetry bandera & place formatting (no ALL-CAPS regressions)
+  // 4) Corrientes abbreviation & proper-article polish (JS + Java)
+  const [css331, app331, map331, ui331, tel331, javaPos331] = await Promise.all([
+    fs.readFile(path.join(ROOT, 'docs', 'css', 'styles.css'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'js', 'map.js'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'js', 'ui-extras.js'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'js', 'telemetry.js'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'ar', 'corrientes', 'directgps', 'NativePositionFormatter.java'), 'utf8')
+  ]);
+
+  // 1) Vueltas y cabeceras CSS & markup: no flex squishing, no bottom overflow, no redundant Media vuelta prefix
+  assert.ok(css331.includes('.modal-card.turno-laps-modal-card'), 'styles.css must target .modal-card.turno-laps-modal-card');
+  assert.ok(css331.includes('.turno-laps-body') && css331.includes('.turno-leg-inline'), 'styles.css must define compact .turno-leg-inline inside scrollable .turno-laps-body');
+  assert.ok(!css331.includes('.led-stop-divider {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 12px 2px 4px;\n  font-size: 0.72rem;\n  font-weight: 800;\n  letter-spacing: 0.05em;\n  text-transform: uppercase;'), '.led-stop-divider must not force uppercase');
+  assert.ok(!app331.includes('Media vuelta ${li + 1}'), 'Vueltas y cabeceras must not prepend redundant Media vuelta prefix that truncates bandera names');
+  assert.ok(app331.includes('turno-leg-inline') && app331.includes('Sal.') && app331.includes('Lleg.'), 'Vueltas y cabeceras must show Sal. and Lleg. times for each half-lap');
+
+  // 2) Radar live sync must format banderas (never overwrite with raw ALL-CAPS bus.realBandera)
+  assert.ok(
+    !app331.includes('r.banderaTxt.textContent = bus.realBandera;'),
+    'syncSimCardsDom must not overwrite r.banderaTxt with raw ALL-CAPS bus.realBandera'
+  );
+  assert.ok(
+    app331.includes('const prettyBandera = formatBanderaName(bus.realBandera || bus.descripcionBandera || \'\');'),
+    'syncSimCardsDom must format bandera with formatBanderaName'
+  );
+  assert.ok(map331.includes('formatBanderaName(rec.abreviaturaBanderaSMP'), 'map.js route tooltip must format bandera');
+  assert.ok(ui331.includes('formatBanderaName(rawBand)'), 'openBoardModeModal must format bandera');
+  assert.ok(ui331.includes('formatPlaceName(blk.startPlace'), 'schedule exporter must format turno places');
+  assert.ok(tel331.includes('formatPlaceName(bi.endPlace)') && tel331.includes('formatPlaceName(b.startPlace)'), 'telemetry.js must format cabecera places');
+
+  // 3) Cabecera arrivals in Recorridos Grilla, Paradas & PNG/JPG exporter
+  const pred331 = await import('../docs/js/predictor.js');
+  const traj331 = await import('../docs/js/trajectory.js');
+  const img331 = await import('../docs/js/schedule-image.js');
+
+  for (const [code, label] of [[351, '106B'], [350, '106A']]) {
+    const rec = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'recorridos', `${code}.json`), 'utf8'));
+    const hor = JSON.parse(await fs.readFile(path.join(ROOT, 'docs', 'data', 'horarios', `${code}.json`), 'utf8'));
+    const branches = traj331.parseRouteBranches(rec.data || rec);
+    const model = pred331.buildLineScheduleModel(code, branches, hor, 'vacaciones');
+    assert.ok(branches.length >= 2 && model, `${label} must have >=2 branches and schedule model`);
+
+    for (const br of branches) {
+      const displayStops = pred331.buildBranchDisplayStops(br, branches);
+      assert.ok(displayStops.length >= 2, `${label} ${br.bandera} must build display stops`);
+      const lastSt = displayStops[displayStops.length - 1];
+      assert.strictEqual(lastSt.isTerminalArrival, true, `${label} ${br.bandera} last display stop must be marked isTerminalArrival`);
+      const trips = model.getTripsForBranch(br);
+      assert.ok(trips.length > 0, `${label} ${br.bandera} must have trips`);
+      const tr0 = trips[0];
+      assert.strictEqual(
+        pred331.getTripDisplayStopSec(tr0, lastSt),
+        tr0.endSec,
+        `${label} ${br.bandera} last display stop must return exact cabecera arrival endSec`
+      );
+    }
+
+    const expBuilt = img331.buildScheduleExportSections(model, branches, { mode: 'both', activeBranchIdx: 0, serviceFilter: 'ALL' });
+    assert.strictEqual(expBuilt.sections.length, branches.length, `${label} export both directions must include all branches`);
+    for (const sec of expBuilt.sections) {
+      const lastRow = sec.rows[sec.rows.length - 1];
+      assert.strictEqual(lastRow.stop.isTerminalArrival, true, `${label} export section last row must be cabecera arrival`);
+      assert.ok(lastRow.times.every((t) => t && t !== '—'), `${label} export cabecera arrival row must have times for every trip`);
+    }
+  }
+  assert.ok(
+    app331.includes('buildBranchDisplayStops(activeBranch, branches)') && app331.includes('getTripDisplayStopSec(tr, st)'),
+    'renderLineRecorridoView must use buildBranchDisplayStops & getTripDisplayStopSec for Grilla & Paradas'
+  );
+
+  // 4) Corrientes text-format & NativePositionFormatter polish
+  const tf331 = await import('../docs/js/text-format.js');
+  assert.strictEqual(tf331.formatStopName('AV. LAS HERAS - AV. MAIPU'), 'Av. Las Heras y Av. Maipú');
+  assert.strictEqual(tf331.formatStopName('AV. MAIPÚ - ROTONDA STA. CATALINA IDA'), 'Av. Maipú y Rotonda Santa Catalina');
+  assert.strictEqual(tf331.formatBanderaName('P. DEL RECUERDO-B° RIO PARANA'), 'Parque del Recuerdo - B° Río Paraná');
+  assert.strictEqual(tf331.formatBanderaName('T. ERSA - CENTRO'), 'Terminal ERSA - Centro');
+  assert.strictEqual(tf331.formatBanderaName('B 1000 VIV. - MORGUE'), 'B° 1000 Viviendas - Morgue');
+  assert.ok(
+    javaPos331.includes('Parque del Recuerdo') && javaPos331.includes('Terminal ERSA') && javaPos331.includes('Viviendas') && javaPos331.includes('prevWasPrefix'),
+    'NativePositionFormatter.java must mirror Corrientes expansions and proper-article capitalization'
+  );
+
+  console.log('  ✓ Verified v3.3.1 (Vueltas y cabeceras full 2-half-lap compact modal, cabecera arrivals in Grilla/Paradas/export, Radar & global pretty banderas)');
+}
+

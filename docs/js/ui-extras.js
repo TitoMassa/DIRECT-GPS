@@ -5,7 +5,9 @@ import {
   getScheduleTimePrecision,
   setScheduleTimePrecision,
   formatBanderaName,
-  formatStopName
+  formatStopName,
+  formatPlaceName,
+  formatScheduledSec
 } from './text-format.js';
 import { playArrivalChime } from './audio.js';
 import {
@@ -746,7 +748,9 @@ export function createUiExtras(ctx) {
     if (boardModeSub) {
       const lineTxt = bus.descripcionLinea ? `Línea ${bus.descripcionLinea}` : 'Colectivo';
       const cocheTxt = bus.identificadorCoche ? ` · Coche #${bus.identificadorCoche}` : '';
-      const bandTxt = bus.realBandera || bus.descripcionBandera ? ` · ${bus.realBandera || bus.descripcionBandera}` : '';
+      const rawBand = bus.realBandera || bus.descripcionBandera || '';
+      const prettyBand = rawBand ? formatBanderaName(rawBand) : '';
+      const bandTxt = prettyBand ? ` · ${prettyBand}` : '';
       boardModeSub.textContent = `${lineTxt}${cocheTxt}${bandTxt}`;
     }
     boardModeModal.classList.remove('hidden');
@@ -1323,10 +1327,10 @@ export function createUiExtras(ctx) {
         .sort((a, b) => a.startSec - b.startSec);
       for (const blk of srvBlocks) {
         const tTag = srvBlocks.length > 1 ? `T${blk.turnoIndex}/${srvBlocks.length}` : 'Turno corrido';
-        const places = [blk.startPlace || '', blk.endPlace || ''].filter(Boolean).join(' → ');
+        const places = [formatPlaceName(blk.startPlace || ''), formatPlaceName(blk.endPlace || '')].filter(Boolean).join(' → ');
         const reg = blk.isCortado ? ' [Cortado]' : blk.relevoToNext ? ' [Relevo]' : '';
         serviceSummaryLines.push(
-          `${tTag} (${formatSecHHMM(blk.startSec)}–${formatSecHHMM(blk.endSec)})${reg}${places ? ` · ${places}` : ''}`
+          `${tTag} (${formatScheduledSec(blk.startSec)}–${formatScheduledSec(blk.endSec)})${reg}${places ? ` · ${places}` : ''}`
         );
       }
     }
@@ -1351,7 +1355,10 @@ export function createUiExtras(ctx) {
     if (btnExpDownload) btnExpDownload.disabled = false;
     if (btnExpShare) btnExpShare.disabled = false;
 
-    const dirSuffix = dirMode === 'both' && branches.length >= 2 ? 'Ida y Vuelta' : branches[activeBranchIdx]?.bandera || '';
+    const dirSuffix =
+      dirMode === 'both' && branches.length >= 2
+        ? 'Ida y Vuelta'
+        : formatBanderaName(branches[activeBranchIdx]?.bandera || '');
     const srvLabel = serviceFilter === 'ALL' ? 'Todos los servicios' : `Servicio ${serviceFilter}`;
 
     renderScheduleImageToCanvas(
@@ -1377,7 +1384,7 @@ export function createUiExtras(ctx) {
         expBranchTabs.classList.remove('hidden');
         expBranchTabs.innerHTML = branches
           .map((br, idx) => {
-            const allSt = dedupeOrderedStops(br);
+            const allSt = dedupeOrderedStops(br, branches);
             const chosen = selectedStopsByBranch.get(idx)?.size ?? allSt.length;
             const lbl = branches.length === 2 ? (idx === 0 ? 'Ida' : 'Vuelta') : `Ramal ${idx + 1}`;
             const active = expCtx.editBranchIdx === idx;
@@ -1398,20 +1405,23 @@ export function createUiExtras(ctx) {
 
     const brIdx = expCtx.editBranchIdx;
     const br = branches[brIdx];
-    const allStops = dedupeOrderedStops(br);
+    const allStops = dedupeOrderedStops(br, branches);
     const chosenSet = selectedStopsByBranch.get(brIdx) || new Set(allStops.map((s) => s.id));
     selectedStopsByBranch.set(brIdx, chosenSet);
 
     expStopsList.innerHTML = allStops
       .map((st, idx) => {
         const checked = chosenSet.has(st.id);
-        const isEnd = idx === 0 || idx === allStops.length - 1;
+        const isFirst = idx === 0;
+        const isArrival = Boolean(st.isTerminalArrival);
+        const endTag = isArrival ? ' <small>(Lleg. cabecera)</small>' : isFirst ? ' <small>(Sal. cabecera)</small>' : '';
+        const codeTxt = st.stopIdClickable || (st.isSyntheticTerminal ? 'CAB' : st.id);
         return `
           <label class="sched-exp-stop-row ${checked ? 'is-checked' : ''}">
             <input type="checkbox" class="sched-exp-stop-chk" data-stop-id="${esc(st.id)}" ${checked ? 'checked' : ''} />
-            <span class="sched-exp-stop-num mono">#${idx + 1}</span>
-            <span class="sched-exp-stop-name">${esc(st.nombre)}${isEnd ? ' <small>(Cabecera)</small>' : ''}</span>
-            <span class="sched-exp-stop-code mono">${esc(st.id)}</span>
+            <span class="sched-exp-stop-num mono">${isArrival ? '🏁' : `#${idx + 1}`}</span>
+            <span class="sched-exp-stop-name">${esc(st.nombre)}${endTag}</span>
+            <span class="sched-exp-stop-code mono">${esc(codeTxt)}</span>
           </label>
         `;
       })
@@ -1490,7 +1500,7 @@ export function createUiExtras(ctx) {
   btnExpStopsAll?.addEventListener('click', () => {
     if (!expCtx) return;
     const br = expCtx.branches[expCtx.editBranchIdx];
-    expCtx.selectedStopsByBranch.set(expCtx.editBranchIdx, new Set(dedupeOrderedStops(br).map((s) => s.id)));
+    expCtx.selectedStopsByBranch.set(expCtx.editBranchIdx, new Set(dedupeOrderedStops(br, expCtx.branches).map((s) => s.id)));
     renderScheduleExportStopPicker();
     renderScheduleExportPreview();
   });
@@ -1498,7 +1508,7 @@ export function createUiExtras(ctx) {
   btnExpStopsKey?.addEventListener('click', () => {
     if (!expCtx) return;
     const br = expCtx.branches[expCtx.editBranchIdx];
-    expCtx.selectedStopsByBranch.set(expCtx.editBranchIdx, pickKeyStopsForBranch(br, 7));
+    expCtx.selectedStopsByBranch.set(expCtx.editBranchIdx, pickKeyStopsForBranch(br, 7, expCtx.branches));
     renderScheduleExportStopPicker();
     renderScheduleExportPreview();
   });
@@ -1563,10 +1573,10 @@ export function createUiExtras(ctx) {
     const selectedStopsByBranch = new Map();
     branches.forEach((br, idx) => {
       // Pre-select smart key stops if branch is very long (>18 stops), or all stops if compact — user can click "Todas" in 1 tap!
-      const ordered = dedupeOrderedStops(br);
+      const ordered = dedupeOrderedStops(br, branches);
       selectedStopsByBranch.set(
         idx,
-        ordered.length > 18 ? pickKeyStopsForBranch(br, 9) : new Set(ordered.map((s) => s.id))
+        ordered.length > 18 ? pickKeyStopsForBranch(br, 9, branches) : new Set(ordered.map((s) => s.id))
       );
     });
 

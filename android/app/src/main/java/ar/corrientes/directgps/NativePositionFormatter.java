@@ -469,6 +469,19 @@ public final class NativePositionFormatter {
         WORD_ACCENTS.put("báez", "Báez");
         WORD_ACCENTS.put("baez", "Báez");
         WORD_ACCENTS.put("paez", "Páez");
+        WORD_ACCENTS.put("payes", "Payés");
+        WORD_ACCENTS.put("cosquin", "Cosquín");
+        WORD_ACCENTS.put("zacarias", "Zacarías");
+        WORD_ACCENTS.put("guayquiraro", "Guayquiraró");
+        WORD_ACCENTS.put("sarfield", "Sarsfield");
+        WORD_ACCENTS.put("garcilazo", "Garcilaso");
+        WORD_ACCENTS.put("igarzabal", "Igarzábal");
+        WORD_ACCENTS.put("pirayui", "Pirayuí");
+        WORD_ACCENTS.put("yecoha", "Yecohá");
+        WORD_ACCENTS.put("perichon", "Perichón");
+        WORD_ACCENTS.put("paysandu", "Paysandú");
+        WORD_ACCENTS.put("guemes", "Güemes");
+        WORD_ACCENTS.put("rio", "Río");
 
         CANONICAL_STREETS.put("pellegrini", "Carlos Pellegrini");
         CANONICAL_STREETS.put("c. pellegrini", "Carlos Pellegrini");
@@ -522,8 +535,12 @@ public final class NativePositionFormatter {
         if (raw == null) return "";
         String s = raw.trim();
         if (s.isEmpty()) return "";
-        s = s.replaceAll("(?i)\\bB[°ºo]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ");
+        s = s.replaceAll("(?i)\\bB[°º]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ");
+        s = s.replaceAll("(?i)\\bB\\s+(\\d+\\s+VIV\\.?)", "B° $1");
         s = s.replaceAll("(?i)\\bBARRIO\\s+", "B° ");
+        s = s.replaceAll("(?i)\\bP\\.?\\s*DEL\\s+RECUERDO\\b", "Parque del Recuerdo");
+        s = s.replaceAll("(?i)\\bT\\.?\\s*ERSA\\b", "Terminal ERSA");
+        s = s.replaceAll("(?i)\\s+HACIA\\s+(?:EL\\s+|LA\\s+)?", " - ");
         s = s.replaceAll("\\s+", " ").trim();
         String[] segments = s.split("\\s*[-–—/|]+\\s*");
         StringBuilder sb = new StringBuilder();
@@ -591,6 +608,9 @@ public final class NativePositionFormatter {
     private static String smartTitleCase(String input) {
         String pre = input
             .replaceAll("(?i)\\bB[°º]\\s*(?=[A-Za-zÁÉÍÓÚÑáéíóúñ0-9])", "B° ")
+            .replaceAll("(?i)\\bB\\s+(\\d+\\s+VIV\\.?)", "B° $1")
+            .replaceAll("(?i)\\bP\\.?\\s*DEL\\s+RECUERDO\\b", "Parque del Recuerdo")
+            .replaceAll("(?i)\\bT\\.?\\s*ERSA\\b", "Terminal ERSA")
             .replaceAll("\\bAvenida\\b", "Av.")
             .replaceAll("\\s+", " ")
             .trim();
@@ -603,6 +623,11 @@ public final class NativePositionFormatter {
             if (w.isEmpty()) continue;
             if (out.length() > 0) out.append(' ');
             String plain = w.replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u');
+            boolean prevWasPrefix = i > 0 && ("b°".equals(words[i - 1]) || "bº".equals(words[i - 1])
+                || "av.".equals(words[i - 1]) || "av".equals(words[i - 1]) || "calle".equals(words[i - 1])
+                || "pje.".equals(words[i - 1]) || "pje".equals(words[i - 1]) || "ruta".equals(words[i - 1])
+                || "plaza".equals(words[i - 1]) || "rotonda".equals(words[i - 1]) || "parque".equals(words[i - 1]));
+            boolean isProperArticle = "la".equals(w) || "las".equals(w) || "el".equals(w) || "los".equals(w);
             if ("av.".equals(w) || "av".equals(w) || "avenida".equals(w)) {
                 out.append("Av.");
             } else if ("b°".equals(w) || "bº".equals(w) || "bo".equals(w) || "bo.".equals(w) || "barrio".equals(w)) {
@@ -611,6 +636,8 @@ public final class NativePositionFormatter {
                 out.append("Gral.");
             } else if ("dr.".equals(w) || "dr".equals(w)) {
                 out.append("Dr.");
+            } else if ("prof.".equals(w) || "prof".equals(w)) {
+                out.append("Prof.");
             } else if ("pte.".equals(w) || "pte".equals(w) || "pres.".equals(w) || "prest.".equals(w)) {
                 out.append("Pte.");
             } else if ("tte.".equals(w) || "tte".equals(w)) {
@@ -618,13 +645,17 @@ public final class NativePositionFormatter {
             } else if ("cnel.".equals(w) || "cnel".equals(w)) {
                 out.append("Cnel.");
             } else if ("sta.".equals(w) || "sta".equals(w)) {
-                out.append("Sta.");
+                out.append("Santa");
+            } else if ("sto.".equals(w) || "sto".equals(w)) {
+                out.append("Santo");
+            } else if ("viv.".equals(w) || "viv".equals(w)) {
+                out.append("Viviendas");
             } else if ("pje.".equals(w) || "pje".equals(w)) {
                 out.append("Pje.");
             } else if ("unne".equals(plain) || "ersa".equals(plain) || "rn".equals(plain) || "rp".equals(plain)
                 || "ii".equals(plain) || "iii".equals(plain) || "iv".equals(plain) || "vi".equals(plain)) {
                 out.append(w.toUpperCase(Locale.ROOT));
-            } else if (i > 0 && ("de".equals(w) || "del".equals(w) || "la".equals(w) || "las".equals(w)
+            } else if (i > 0 && !(prevWasPrefix && isProperArticle) && ("de".equals(w) || "del".equals(w) || "la".equals(w) || "las".equals(w)
                 || "los".equals(w) || "y".equals(w) || "e".equals(w) || "el".equals(w) || "al".equals(w)
                 || "en".equals(w) || "por".equals(w) || "hacia".equals(w))) {
                 out.append(w);

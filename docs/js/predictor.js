@@ -6114,4 +6114,87 @@ export function buildTurnoCabeceraSchedule(turnoBlock, branches = []) {
   };
 }
 
+/**
+ * Construye la lista ordenada de paradas de una bandera para vistas de Horarios (Grilla, Paradas,
+ * Exportador PNG/JPG), garantizando que al final figure SIEMPRE el horario exacto de llegada a
+ * la cabecera / punta de línea (`tr.endSec`), incluso cuando la última parada etiquetada queda
+ * antes del extremo final del trazado.
+ */
+export function buildBranchDisplayStops(branch, allBranches = []) {
+  const out = [];
+  const seen = new Set();
+  for (const st of branch?.orderedStops || []) {
+    const id = String(st?.id || '').trim().toUpperCase();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      ...st,
+      id,
+      stopIdClickable: id,
+      isTerminalArrival: false,
+      isSyntheticTerminal: false
+    });
+  }
+  if (out.length === 0) return out;
+
+  const totalLen = Number(branch?.totalLen) || 0;
+  const lastStop = out[out.length - 1];
+  const gapToEnd = Math.max(0, totalLen - (Number(lastStop.along) || 0));
+
+  const prettyBand = formatBanderaName(branch?.bandera || '');
+  const segs = prettyBand.split(/\s+-\s+/).map((x) => x.trim()).filter(Boolean);
+  const destName = segs.length >= 2 ? formatPlaceName(segs[segs.length - 1]) : (formatPlaceName(prettyBand) || 'Cabecera');
+
+  if (gapToEnd <= 45) {
+    lastStop.isTerminalArrival = true;
+    lastStop.terminalDestName = destName;
+    return out;
+  }
+
+  const lastPt = Array.isArray(branch?.pts) && branch.pts.length > 0 ? branch.pts[branch.pts.length - 1] : null;
+  let pairedStop = null;
+  if (lastPt && Array.isArray(allBranches) && allBranches.length > 1) {
+    let bestD = 260;
+    for (const ob of allBranches) {
+      if (!ob || ob === branch || !ob.orderedStops?.length) continue;
+      const firstSt = ob.orderedStops[0];
+      if (!firstSt || !Number.isFinite(Number(firstSt.lat)) || !Number.isFinite(Number(firstSt.lng))) continue;
+      const d = distanceMeters(lastPt[0], lastPt[1], Number(firstSt.lat), Number(firstSt.lng));
+      if (d < bestD) {
+        bestD = d;
+        pairedStop = firstSt;
+      }
+    }
+  }
+
+  const pairedId = pairedStop?.id ? String(pairedStop.id).trim().toUpperCase() : '';
+  const cabLabel = `Llegada · ${destName}`;
+  out.push({
+    id: `__CAB_ARR_${branch?.index ?? 0}`,
+    stopIdClickable: pairedId || '',
+    descripcion: cabLabel,
+    nombre: cabLabel,
+    along: totalLen,
+    lat: lastPt ? lastPt[0] : (pairedStop ? Number(pairedStop.lat) : lastStop.lat),
+    lng: lastPt ? lastPt[1] : (pairedStop ? Number(pairedStop.lng) : lastStop.lng),
+    isTerminalArrival: true,
+    isSyntheticTerminal: true,
+    terminalDestName: destName
+  });
+  return out;
+}
+
+/**
+ * Devuelve el segundo programado de paso de `trip` en `st`, respetando exactamente `trip.endSec`
+ * cuando `st` es la cabecera de llegada del recorrido.
+ */
+export function getTripDisplayStopSec(trip, st) {
+  if (!trip || !st) return null;
+  if (st.isTerminalArrival && Number.isFinite(trip.endSec)) {
+    return trip.endSec;
+  }
+  return getTripStopSec(trip, st.id, st.along);
+}
+
+
 

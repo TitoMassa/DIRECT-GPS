@@ -1,13 +1,12 @@
 {
-  "version": "3.3.0",
-  "versionCode": 330,
+  "version": "3.3.1",
+  "versionCode": 331,
   "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.0/DIRECT-GPS-v3.3.0-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.0",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.1/DIRECT-GPS-v3.3.1-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.1",
   "notes": [
-    "Tipografía sobria Inter en toda la aplicación (incluido Modo LED e imágenes exportadas), sin fuentes tipo consola",
-    "Corregido el +60:00 pegado en la notificación de Modo Chofer Android; LED depurado y lista de próximas paradas con vuelta completa",
-    "Horarios de llegada a cabecera visibles en Horarios por parada y nueva sección Vueltas y cabeceras con duración de cada media vuelta y vuelta completa (ej. 1 hora 40 minutos)",
-    "Nombres prolijos de calles, paradas y banderas en toda la app y notificaciones (choferes intactos en MAYÚSCULAS sin comas) + ajuste de precisión horaria HH:MM vs HH:MM:SS"
+    "Vueltas y cabeceras corregido y compacto: ahora muestra las 2 medias vueltas completas (Ida + Vuelta) con hora de salida y llegada de cada cabecera, esperas y duración total sin recortes ni desbordes",
+    "Horarios de llegada a cabecera ahora visibles también en Grilla, Paradas y exportación PNG/JPG dentro de Horarios de línea",
+    "Corregidas las banderas en MAYÚSCULAS que reaparecían en vivo en el Radar de arribos, tooltips de mapa, eventos y notificaciones (choferes intactos en MAYÚSCULAS sin comas)"
   ]
 }

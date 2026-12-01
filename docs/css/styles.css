@@ -7033,11 +7033,10 @@ html.is-native #changelog-pwa-bar {
   background: rgba(56, 189, 248, 0.14);
   border: 1px solid rgba(56, 189, 248, 0.35);
   color: #7dd3fc;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 .led-stops-empty {
@@ -7115,57 +7114,44 @@ html.is-native #changelog-pwa-bar {
 }
 
 /* ==========================================================================
-   Vueltas y Cabeceras de Turno Modal (v3.3.0)
+   Vueltas y Cabeceras de Turno Modal (v3.3.1 compact, zero-squish, zero-overflow)
    ========================================================================== */
-.turno-laps-sheet {
-  max-width: 540px;
+.modal-card.turno-laps-modal-card {
+  width: min(520px, 100%);
+  max-height: min(86dvh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 16px 0;
+  overflow: hidden;
+}
+
+.turno-laps-modal-card .modal-head {
+  flex: 0 0 auto;
+  padding-bottom: 2px;
 }
 
 .turno-laps-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px 20px;
-  max-height: min(74vh, 620px);
+  display: block;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-}
-
-.turno-laps-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.turno-laps-stat {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.turno-laps-stat-label {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-}
-
-.turno-laps-stat-val {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-1);
-  font-variant-numeric: tabular-nums;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 0 calc(20px + var(--safe-bottom, 0px));
 }
 
 .turno-lap-card {
+  display: block;
   background: var(--surface-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  margin-bottom: 10px;
   overflow: hidden;
+}
+
+.turno-lap-card:last-child {
+  margin-bottom: 0;
 }
 
 .turno-lap-head {
@@ -7173,15 +7159,16 @@ html.is-native #changelog-pwa-bar {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 8px 11px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
 }
 
 .turno-lap-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
   color: var(--text-1);
+  white-space: nowrap;
 }
 
 .turno-lap-total-pill {
@@ -7191,22 +7178,23 @@ html.is-native #changelog-pwa-bar {
   background: var(--accent-soft);
   border: 1px solid rgba(16, 185, 129, 0.35);
   border-radius: var(--radius-pill);
-  padding: 3px 9px;
+  padding: 2px 9px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .turno-lap-legs {
   display: flex;
   flex-direction: column;
-  padding: 10px 12px;
-  gap: 10px;
+  padding: 8px 10px;
+  gap: 7px;
 }
 
 .turno-leg-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 11px;
+  gap: 5px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface-0);
   border: 1px solid var(--border);
@@ -7220,7 +7208,7 @@ html.is-native #changelog-pwa-bar {
 }
 
 .turno-leg-bandera {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-1);
   min-width: 0;
@@ -7230,24 +7218,25 @@ html.is-native #changelog-pwa-bar {
 }
 
 .turno-leg-dur {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--info);
   white-space: nowrap;
+  flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
 
 .turno-leg-times {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .turno-leg-point {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
@@ -7256,11 +7245,20 @@ html.is-native #changelog-pwa-bar {
   align-items: flex-end;
 }
 
+.turno-leg-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.turno-leg-point.is-end .turno-leg-inline {
+  justify-content: flex-end;
+}
+
 .turno-leg-tag {
   font-size: 10px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--text-3);
 }
 
@@ -7273,7 +7271,7 @@ html.is-native #changelog-pwa-bar {
 }
 
 .turno-leg-time {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--text-1);
   font-variant-numeric: tabular-nums;
@@ -7291,7 +7289,7 @@ html.is-native #changelog-pwa-bar {
 
 .turno-leg-arrow {
   color: var(--text-3);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
 }
 
@@ -7299,14 +7297,15 @@ html.is-native #changelog-pwa-bar {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 5px;
+  padding: 4px 9px;
   border-radius: var(--radius-pill);
   background: rgba(245, 158, 11, 0.1);
-  border: 1px dashed rgba(245, 158, 11, 0.4);
-  font-size: 11.5px;
+  border: 1px dashed rgba(245, 158, 11, 0.38);
+  font-size: 11px;
   font-weight: 600;
   color: var(--warn);
+  text-align: center;
 }
 
 .btn-turno-laps {
@@ -7327,6 +7326,37 @@ html.is-native #changelog-pwa-bar {
 .btn-turno-laps:hover {
   background: var(--accent);
   color: var(--accent-ink);
+}
+
+.rec-cab-badge {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--warn);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.rec-cab-badge.is-sal {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+tr.is-arrival-terminal-row td.rec-td-time {
+  color: var(--warn);
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .modal-card.turno-laps-modal-card {
+    max-height: 84dvh;
+    padding: 14px 14px 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

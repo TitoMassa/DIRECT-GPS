@@ -1,6 +1,7 @@
 import { distanceMeters, parseDesvioHorario } from './api.js';
 import { projectOnPolyline } from './trajectory.js';
 import { formatSecHHMM, getArgentinaSecOfDay, parseGpsStampSecOfDay } from './predictor.js';
+import { formatPlaceName, formatScheduledSec } from './text-format.js';
 
 const INTERPROVINCIAL_CODES = new Set([852, 1037, 1038, 1039]); // 902, 904A, 904B, 904C
 
@@ -239,7 +240,7 @@ export function classifyBusEndingBadge(bus, model = null) {
       return {
         kind: 'cortado',
         label: 'Corta al llegar',
-        detail: bi.endPlace ? `Corta en ${bi.endPlace}` : 'Entra en corte al finalizar vuelta'
+        detail: bi.endPlace ? `Corta en ${formatPlaceName(bi.endPlace)}` : 'Entra en corte al finalizar vuelta'
       };
     }
   }
@@ -247,7 +248,7 @@ export function classifyBusEndingBadge(bus, model = null) {
   return {
     kind: 'ending',
     label: 'Última vuelta',
-    detail: bi?.endPlace ? `Finaliza servicio en ${bi.endPlace}` : 'Finaliza servicio al llegar a cabecera'
+    detail: bi?.endPlace ? `Finaliza servicio en ${formatPlaceName(bi.endPlace)}` : 'Finaliza servicio al llegar a cabecera'
   };
 }
 
@@ -495,7 +496,7 @@ export function evaluateServiceCompletionStatus(
  */
 export function computeBusPhysicalTelemetry(bus, gpsHist = null, simState = null) {
   if (bus?.serviceFinished) {
-    const placeSuffix = bus.finishedPlace ? ` · ${bus.finishedPlace}` : '';
+    const placeSuffix = bus.finishedPlace ? ` · ${formatPlaceName(bus.finishedPlace)}` : '';
     return {
       speedKmh: null,
       stateKind: 'finished',
@@ -1153,13 +1154,16 @@ export function formatServiceShareText(lineName, tipoLabel, serviceSummary, bloc
   }
   for (const b of blocks) {
     const tLabel = blocks.length > 1 ? `T${b.turnoIndex}/${blocks.length}` : 'Turno corrido';
-    const start = formatSecHHMM(b.startSec);
-    const end = formatSecHHMM(b.endSec);
+    const start = formatScheduledSec(b.startSec);
+    const end = formatScheduledSec(b.endSec);
     const flags = [];
     if (b.isCortado) flags.push('Cortado');
     if (b.relevoToNext) flags.push('Relevo en línea');
     const flagTxt = flags.length ? ` [${flags.join(' · ')}]` : '';
-    const places = [b.startPlace ? `Inicia: ${b.startPlace}` : '', b.endPlace ? `Fin: ${b.endPlace}` : '']
+    const places = [
+      b.startPlace ? `Inicia: ${formatPlaceName(b.startPlace)}` : '',
+      b.endPlace ? `Fin: ${formatPlaceName(b.endPlace)}` : ''
+    ]
       .filter(Boolean)
       .join(' → ');
     lines.push(`• *${tLabel}* (${start}–${end})${flagTxt} · ${b.lapsCount || b.trips?.length || 0} vueltas`);
@@ -1167,7 +1171,7 @@ export function formatServiceShareText(lineName, tipoLabel, serviceSummary, bloc
     if (Array.isArray(b.trips) && b.trips.length > 0) {
       const deps = b.trips
         .filter((t, i) => i === 0 || t.branch === b.trips[0].branch)
-        .map((t) => formatSecHHMM(t.startSec))
+        .map((t) => formatScheduledSec(t.startSec))
         .join(', ');
       if (deps) lines.push(`  Salidas: ${deps}`);
     }

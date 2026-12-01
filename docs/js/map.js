@@ -1,7 +1,7 @@
 import { CORRIENTES_CENTER, MAP_TILES, getLineColor, getDirectionColor } from './config.js';
 import { formatDistance } from './api.js';
 import { connectRouteEndpoints } from './trajectory.js';
-import { formatStopName } from './text-format.js';
+import { formatStopName, formatBanderaName } from './text-format.js';
 
 function escHtml(str = '') {
   return String(str)
@@ -729,7 +729,7 @@ export class TransitMap {
           weight: 3.5,
           opacity: 0.88
         })
-          .bindTooltip(`${escHtml(lineName)} · ${escHtml(rec.abreviaturaBanderaSMP || 'Recorrido')}`, { sticky: true })
+          .bindTooltip(`${escHtml(lineName)} · ${escHtml(formatBanderaName(rec.abreviaturaBanderaSMP || '') || 'Recorrido')}`, { sticky: true })
           .addTo(this.routeLayer);
       }
 

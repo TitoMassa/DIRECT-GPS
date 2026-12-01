@@ -204,7 +204,12 @@ const WORD_ACCENTS = {
   CUATIA: 'Cuatiá',
   MBURUCUYA: 'Mburucuyá',
   TARAGUI: 'Taragüí',
-  PAYES: 'Payes',
+  PAYES: 'Payés',
+  COSQUIN: 'Cosquín',
+  ZACARIAS: 'Zacarías',
+  GUAYQUIRARO: 'Guayquiraró',
+  SARFIELD: 'Sarsfield',
+  GARCILAZO: 'Garcilaso',
   IGARZABAL: 'Igarzábal',
   GUTNISKY: 'Gutnisky',
   AV: 'Av.',
@@ -213,6 +218,8 @@ const WORD_ACCENTS = {
   'GDOR.': 'Gdor.',
   DR: 'Dr.',
   'DR.': 'Dr.',
+  PROF: 'Prof.',
+  'PROF.': 'Prof.',
   GRAL: 'Gral.',
   'GRAL.': 'Gral.',
   TTE: 'Tte.',
@@ -231,8 +238,8 @@ const WORD_ACCENTS = {
   'STA.': 'Santa',
   STO: 'Santo',
   'STO.': 'Santo',
-  VIV: 'Viv.',
-  'VIV.': 'Viv.',
+  VIV: 'Viviendas',
+  'VIV.': 'Viviendas',
   BQUERAS: 'Barranqueras',
   BARRAN: 'Barranqueras',
   RCI: 'Resistencia',
@@ -261,12 +268,15 @@ const STANDALONE_STREET_EXPANSIONS = {
   'AV. FERRE': 'Av. Pedro Ferré',
   'AV FERRE': 'Av. Pedro Ferré',
   '3 DE ABRIL': 'Av. 3 de Abril',
+  'AV. CAZADORES': 'Av. Cazadores Correntinos',
+  'AV CAZADORES': 'Av. Cazadores Correntinos',
   'CAZADORES CORRENTINOS': 'Av. Cazadores Correntinos',
   'PONCHO VERDE': 'Av. Poncho Verde',
-  'J. R. VIDAL': 'J. R. Vidal',
-  'J.R. VIDAL': 'J. R. Vidal',
+  'J. R. VIDAL': 'Juan Ramón Vidal',
+  'J.R. VIDAL': 'Juan Ramón Vidal',
   'AGUSTIN P. JUSTO': 'Agustín P. Justo',
   'VELEZ SARSFIELD': 'Vélez Sarsfield',
+  'VELEZ SARFIELD': 'Vélez Sarsfield',
   'ELIAS ABAD': 'Elías Abad',
   'SANTA FE': 'Santa Fe',
   'SAN MARTIN': 'San Martín',
@@ -300,7 +310,7 @@ function formatSingleWord(rawWord, isFirst) {
   if (/^B[°º]$/i.test(rawWord)) {
     return 'B°';
   }
-  // RUTA12 -> Ruta 12, RN16 -> RN 16, RP5 -> RP 5, 500VIV -> 500 Viv.
+  // RUTA12 -> Ruta 12, RN16 -> RN 16, RP5 -> RP 5, 500VIV -> 500 Viviendas
   const rutaNum = /^(RUTA|CALLE)(\d+)$/i.exec(rawWord);
   if (rutaNum) {
     const label = rutaNum[1].toUpperCase() === 'RUTA' ? 'Ruta' : 'Calle';
@@ -312,7 +322,7 @@ function formatSingleWord(rawWord, isFirst) {
   }
   const vivNum = /^(\d+)V(?:IV)?\.?$/i.exec(rawWord);
   if (vivNum) {
-    return `${vivNum[1]} Viv.`;
+    return `${vivNum[1]} Viviendas`;
   }
 
   // Preservar signos al inicio/fin (ej. paréntesis o punto)
@@ -329,18 +339,24 @@ function formatSingleWord(rawWord, isFirst) {
     return `${lead}${upper}${trail}`;
   }
 
-  // Diccionario directo (con y sin punto final)
-  if (WORD_ACCENTS[upper + (trail === '.' ? '.' : '')]) {
-    const mapped = WORD_ACCENTS[upper + (trail === '.' ? '.' : '')];
-    return `${lead}${mapped}${trail === '.' && mapped.endsWith('.') ? '' : trail}`;
+  // Diccionario directo (con y sin punto final — no arrastrar punto cuando una abreviatura se expande a palabra completa, ej. STA. -> Santa)
+  const withDotKey = upper + (trail === '.' ? '.' : '');
+  const plainWithDotKey = plainUpper + (trail === '.' ? '.' : '');
+  const dropTrailingDot = (mapped) => (trail === '.' ? (mapped.endsWith('.') ? '' : '') : trail);
+  if (WORD_ACCENTS[withDotKey]) {
+    const mapped = WORD_ACCENTS[withDotKey];
+    const finalTrail = trail === '.' ? '' : trail;
+    return `${lead}${mapped}${finalTrail}`;
   }
-  if (WORD_ACCENTS[plainUpper + (trail === '.' ? '.' : '')]) {
-    const mapped = WORD_ACCENTS[plainUpper + (trail === '.' ? '.' : '')];
-    return `${lead}${mapped}${trail === '.' && mapped.endsWith('.') ? '' : trail}`;
+  if (WORD_ACCENTS[plainWithDotKey]) {
+    const mapped = WORD_ACCENTS[plainWithDotKey];
+    const finalTrail = trail === '.' ? '' : trail;
+    return `${lead}${mapped}${finalTrail}`;
   }
   if (WORD_ACCENTS[plainUpper]) {
     const mapped = WORD_ACCENTS[plainUpper];
-    return `${lead}${mapped}${trail === '.' && mapped.endsWith('.') ? '' : trail}`;
+    const finalTrail = trail === '.' && mapped.endsWith('.') ? '' : trail;
+    return `${lead}${mapped}${finalTrail}`;
   }
 
   const lower = core.toLowerCase();
@@ -358,6 +374,8 @@ function formatPhraseWords(text, capitalizeFirst = true) {
     .replace(/\u00BA/g, '°') // º -> °
     .replace(/\bB°\s*/gi, 'B° ')
     .replace(/\bBARRIO\s+NUEVO\b/gi, 'B° Nuevo')
+    .replace(/\bP\.?\s*DEL\s+RECUERDO\b/gi, 'Parque del Recuerdo')
+    .replace(/\bT\.?\s*ERSA\b/gi, 'Terminal ERSA')
     .replace(/\bB\s+(\d+\s+VIV\.?)/gi, 'B° $1')
     .replace(/\bL\.?\s*BRAVA\b/gi, 'Laguna Brava')
     .replace(/\bSANRQ\b/gi, 'San Roque')
@@ -369,6 +387,7 @@ function formatPhraseWords(text, capitalizeFirst = true) {
     .replace(/\bDR\s+(?=[A-ZÁÉÍÓÚÑ])/gi, 'Dr. ')
     .replace(/\bTTE\s+(?=[A-ZÁÉÍÓÚÑ])/gi, 'Tte. ')
     .replace(/\bPTE\s+(?=[A-ZÁÉÍÓÚÑ])/gi, 'Pte. ')
+    .replace(/\bPROF\s+(?=[A-ZÁÉÍÓÚÑ])/gi, 'Prof. ')
     .replace(/\bX\b/gi, 'por')
     .replace(/\s+/g, ' ')
     .trim();
@@ -379,9 +398,11 @@ function formatPhraseWords(text, capitalizeFirst = true) {
   for (let i = 0; i < tokens.length; i += 1) {
     const w = tokens[i];
     if (!w) continue;
-    // Evitar "B° Nuevo" convirtiéndose en "B° nuevo"
-    const prevWasBarrio = i > 0 && /^B°$/i.test(tokens[i - 1]);
-    out.push(formatSingleWord(w, (i === 0 && capitalizeFirst) || prevWasBarrio));
+    // Capitalizar artículos de nombre propio después de B°, Av., Calle, Pje., Ruta (ej. "Av. Las Heras", "B° La Olla"),
+    // pero mantener preposiciones en minúscula (ej. "Parque del Recuerdo", "Plaza de Mayo")
+    const prevWasPrefix = i > 0 && /^(?:B°|AV\.?|CALLE|PJE\.?|RUTA|PLAZA|ROTONDA|PARQUE)$/i.test(tokens[i - 1]);
+    const isProperArticle = /^(?:LA|LAS|EL|LOS)$/i.test(w);
+    out.push(formatSingleWord(w, (i === 0 && capitalizeFirst) || (prevWasPrefix && isProperArticle)));
   }
   return out.join(' ').replace(/\s+/g, ' ').trim();
 }

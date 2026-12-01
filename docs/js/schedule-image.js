@@ -1,13 +1,13 @@
 import { getLineColor, getDirectionColor } from './config.js';
-import { getTripStopSec, formatLapNumber } from './predictor.js';
+import { buildBranchDisplayStops, getTripDisplayStopSec, formatLapNumber } from './predictor.js';
 import { formatStopName, formatBanderaName, formatScheduledSec, getScheduleTimePrecision } from './text-format.js';
 
 /**
  * Devuelve un Set con los stopIds "clave" (cabeceras + paradas intermedias distribuidas
  * uniformemente) para el atajo "Cabeceras y claves" del exportador de imágenes.
  */
-export function pickKeyStopsForBranch(branch, targetCount = 7) {
-  const ordered = dedupeOrderedStops(branch);
+export function pickKeyStopsForBranch(branch, targetCount = 7, allBranches = []) {
+  const ordered = dedupeOrderedStops(branch, allBranches);
   const picked = new Set();
   if (ordered.length === 0) return picked;
   if (ordered.length <= targetCount) {
@@ -25,22 +25,17 @@ export function pickKeyStopsForBranch(branch, targetCount = 7) {
   return picked;
 }
 
-export function dedupeOrderedStops(branch) {
-  const out = [];
-  const seen = new Set();
-  for (const st of branch?.orderedStops || []) {
-    const id = String(st?.id || '').trim().toUpperCase();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    out.push({
-      id,
-      nombre: formatStopName(st.nombre || st.descripcion || id),
-      along: Number(st.along) || 0,
-      lat: Number(st.lat),
-      lng: Number(st.lng)
-    });
-  }
-  return out;
+export function dedupeOrderedStops(branch, allBranches = []) {
+  return buildBranchDisplayStops(branch, allBranches).map((st) => ({
+    id: st.id,
+    stopIdClickable: st.stopIdClickable || '',
+    nombre: st.isSyntheticTerminal ? st.nombre : formatStopName(st.nombre || st.descripcion || st.id),
+    along: Number(st.along) || 0,
+    lat: Number(st.lat),
+    lng: Number(st.lng),
+    isTerminalArrival: Boolean(st.isTerminalArrival),
+    isSyntheticTerminal: Boolean(st.isSyntheticTerminal)
+  }));
 }
 
 /**
@@ -76,7 +71,7 @@ export function buildScheduleExportSections(
         : allTrips.filter((t) => String(t.serviceNumber) === String(serviceFilter));
     if (filteredTrips.length === 0) continue;
 
-    const allStops = dedupeOrderedStops(br);
+    const allStops = dedupeOrderedStops(br, branches);
     const chosenSet = selectedStopIdsByBranch?.get(bIdx) || null;
     const stops = allStops
       .map((st, idx) => ({
@@ -99,7 +94,7 @@ export function buildScheduleExportSections(
     const rows = stops.map((st) => ({
       stop: st,
       times: filteredTrips.map((tr) => {
-        const sec = getTripStopSec(tr, st.id, st.along);
+        const sec = getTripDisplayStopSec(tr, st);
         return sec !== null ? formatScheduledSec(sec) : '—';
       })
     }));
