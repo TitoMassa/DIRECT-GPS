@@ -221,13 +221,18 @@ export function buildCrucesPuntosPaso({
   }
 
   const orderedStops = Array.isArray(branch.orderedStops) ? branch.orderedStops : [];
-  const stops = orderedStops.map((st, idx) => ({
-    id: String(st.id || ''),
-    idx,
-    nombre: formatStopNamePretty(st.nombre || st.id || ''),
-    isFirst: idx === 0,
-    isLast: idx === orderedStops.length - 1
-  }));
+  const stops = orderedStops.map((st, idx) => {
+    const rawLabel = String(st.descripcion || st.nombre || '').trim();
+    const prettyLabel = formatStopNamePretty(rawLabel);
+    const nombre = prettyLabel || rawLabel || String(st.id || `Parada ${idx + 1}`);
+    return {
+      id: String(st.id || ''),
+      idx,
+      nombre,
+      isFirst: idx === 0,
+      isLast: idx === orderedStops.length - 1
+    };
+  });
   // Always include final cabecera arrival checkpoint (even if end stop differs from last intermediate stop)
   const CABECERA_FIN_ID = '__cabecera_fin__';
   const lastStopLabel = stops.length > 0 ? stops[stops.length - 1].nombre : 'Cabecera final';
@@ -249,7 +254,8 @@ export function buildCrucesPuntosPaso({
   if (orderedStops.length >= 4) {
     const mid = stops[Math.floor(orderedStops.length / 2)];
     if (mid && mid.id !== stops[0]?.id) {
-      quickStops.push({ id: mid.id, label: `Centro · ${mid.nombre.slice(0, 22)}` });
+      const shortMid = mid.nombre.length > 22 ? `${mid.nombre.slice(0, 21).trimEnd()}…` : mid.nombre;
+      quickStops.push({ id: mid.id, label: `Centro · ${shortMid}` });
     }
   }
   quickStops.push({ id: CABECERA_FIN_ID, label: 'Llegada cabecera' });
@@ -837,6 +843,13 @@ export function createProModulesController(deps) {
   const drawerLiveBadge = document.getElementById('drawer-live-badge');
   const drawerFavBadge = document.getElementById('drawer-fav-badge');
   const drawerVersionLabel = document.getElementById('drawer-version-label');
+  const drawerBtnAllBuses = document.getElementById('drawer-btn-all-buses');
+  const drawerFleetState = document.getElementById('drawer-fleet-state');
+  const drawerSoundState = document.getElementById('drawer-sound-state');
+  const drawerBtnNightMap = document.getElementById('drawer-btn-night-map');
+  const drawerNightState = document.getElementById('drawer-night-state');
+  const drawerThemeBtn = document.getElementById('btn-theme-toggle');
+  const drawerChangelogBtn = document.getElementById('btn-changelog');
 
   const overlay = document.getElementById('pro-module-overlay');
   const moduleBody = document.getElementById('pro-module-body');
@@ -847,8 +860,9 @@ export function createProModulesController(deps) {
 
   const modState = {
     drawerOpen: false,
-    activeNav: 'mapa', // 'mapa' | 'estado' | 'cruces' | 'sabana' | 'vehiculos' | 'personas' | 'eventos' | 'cercanas' | 'favoritas'
+    activeNav: 'mapa', // 'mapa' | 'estado' | 'cruces' | 'sabana' | 'vehiculos' | 'personas' | 'eventos'
     activeModule: null, // null | 'estado' | 'cruces' | 'vehiculos' | 'personas' | 'sabana'
+    tabTitle: 'Direct',
     loading: false,
     refreshTimerId: null,
     bundleData: null,
@@ -887,10 +901,10 @@ export function createProModulesController(deps) {
   const MODULE_TITLES = {
     mapa: 'Direct',
     estado: 'Estado actual',
-    cruces: 'Cruces de puntos de paso',
+    cruces: 'Cruces de paso',
     sabana: 'Sábana Horaria',
-    vehiculos: 'Módulo vehículos',
-    personas: 'Módulo personas'
+    vehiculos: 'Vehículos',
+    personas: 'Personas'
   };
 
   function setDrawerOpen(open) {
@@ -919,6 +933,29 @@ export function createProModulesController(deps) {
     if (drawerVersionLabel && deps.appVersion) {
       drawerVersionLabel.textContent = `v${deps.appVersion}`;
     }
+    const fleetOn = Boolean(deps.isAllFleetMode?.());
+    if (drawerBtnAllBuses) {
+      drawerBtnAllBuses.setAttribute('aria-pressed', String(fleetOn));
+      drawerBtnAllBuses.classList.toggle('is-toggle-active', fleetOn);
+    }
+    if (drawerFleetState) {
+      drawerFleetState.textContent = fleetOn ? (liveCount > 0 ? `SÍ (${liveCount})` : 'SÍ') : 'NO';
+      drawerFleetState.classList.toggle('is-on', fleetOn);
+    }
+    const soundOn = deps.isSoundEnabled ? Boolean(deps.isSoundEnabled()) : true;
+    if (drawerSoundState) {
+      drawerSoundState.textContent = soundOn ? 'SÍ' : 'NO';
+      drawerSoundState.classList.toggle('is-on', soundOn);
+    }
+    const nightOn = Boolean(deps.isNightMapEnabled?.());
+    if (drawerBtnNightMap) {
+      drawerBtnNightMap.setAttribute('aria-pressed', String(nightOn));
+      drawerBtnNightMap.classList.toggle('is-toggle-active', nightOn);
+    }
+    if (drawerNightState) {
+      drawerNightState.textContent = nightOn ? 'SÍ' : 'NO';
+      drawerNightState.classList.toggle('is-on', nightOn);
+    }
     drawerEl?.querySelectorAll('[data-drawer-nav]').forEach((btn) => {
       const active = btn.dataset.drawerNav === modState.activeNav;
       btn.classList.toggle('active', active);
@@ -928,7 +965,16 @@ export function createProModulesController(deps) {
 
   function updateTopBarTitle() {
     if (!topTitleEl) return;
-    topTitleEl.textContent = MODULE_TITLES[modState.activeModule || 'mapa'] || 'Direct';
+    if (modState.activeModule) {
+      topTitleEl.textContent = MODULE_TITLES[modState.activeModule] || 'Direct';
+    } else {
+      topTitleEl.textContent = modState.tabTitle || 'Direct';
+    }
+  }
+
+  function setTabTitle(title = 'Direct') {
+    modState.tabTitle = String(title || 'Direct');
+    if (!modState.activeModule) updateTopBarTitle();
   }
 
   function toggleSearchCapsule(forceOpen = null) {
@@ -1911,6 +1957,31 @@ export function createProModulesController(deps) {
     });
   });
 
+  drawerBtnAllBuses?.addEventListener('click', () => {
+    deps.haptic?.('light');
+    const willEnable = !deps.isAllFleetMode?.();
+    deps.toggleAllFleet?.();
+    updateDrawerBadges();
+    if (willEnable) {
+      setDrawerOpen(false);
+      closeProModule({ focusMap: true });
+    }
+  });
+
+  drawerBtnNightMap?.addEventListener('click', () => {
+    deps.haptic?.('light');
+    deps.toggleNightMap?.();
+    requestAnimationFrame(() => updateDrawerBadges());
+  });
+
+  drawerThemeBtn?.addEventListener('click', () => {
+    setDrawerOpen(false);
+  });
+
+  drawerChangelogBtn?.addEventListener('click', () => {
+    setDrawerOpen(false);
+  });
+
   // Swipe-left gesture on drawer to dismiss smoothly
   let touchStartX = null;
   drawerEl?.addEventListener(
@@ -1946,6 +2017,7 @@ export function createProModulesController(deps) {
     openModule: openProModule,
     closeModule: closeProModule,
     toggleSearchCapsule,
+    setTabTitle,
     isModuleOpen: () => Boolean(modState.activeModule),
     syncLiveBadge: updateDrawerBadges
   };

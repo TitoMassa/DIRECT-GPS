@@ -1,11 +1,11 @@
 {
-  "version": "4.0.0",
-  "versionCode": 400,
+  "version": "4.0.1",
+  "versionCode": 401,
   "releaseDate": "2026-12-02",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.0/DIRECT-GPS-v4.0.0-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.0",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.1/DIRECT-GPS-v4.0.1-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.1",
   "notes": [
-    "Nueva identidad y rediseño integral «Direct» inspirado en Smart Move Pro: nuevo logo carmesí, barra superior roja, menú lateral deslizable con arte geométrico y botón flotante circular de Mapa",
-    "Cuatro nuevos módulos operativos en vivo sin inicio de sesión: Estado actual de toda la flota, Cruces de puntos de paso (programado vs real/estimado en vivo), Módulo vehículos, Módulo personas y acceso directo a Sábana Horaria"
+    "Menú inferior fijo de 5 accesos (Mapa, Radar, Líneas, Cercanas y Favoritas) sin despliegues incómodos ni solapamientos de botones, cuidando que toda la información entre sin desbordar la pantalla",
+    "Barra superior roja ultra limpia y controles rápidos en el menú lateral izquierdo (Seguimiento GPS, Flota en calle, Alertas sonoras, Mapa nocturno, Ajustes y Acerca de), además de corrección de nombres de paradas en Cruces de puntos de paso"
   ]
 }

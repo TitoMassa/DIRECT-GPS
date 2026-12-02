@@ -1951,16 +1951,11 @@ input:focus-visible,
 /* Line Family Filter Strip */
 .line-family-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  overflow-x: auto;
-  scrollbar-width: none;
   padding-bottom: 2px;
   flex-shrink: 0;
-}
-
-.line-family-strip::-webkit-scrollbar {
-  display: none;
 }
 
 .line-family-chip {
@@ -2129,7 +2124,7 @@ input:focus-visible,
 .tile-mini-btn.primary {
   color: var(--accent);
   background: var(--accent-soft);
-  border-color: rgba(16, 185, 129, 0.28);
+  border-color: rgba(200, 0, 0, 0.24);
   font-weight: 700;
 }
 
@@ -5298,13 +5293,9 @@ button.ev-card:hover {
 }
 
 /* ==========================================================================
-   Compact Phones (<= 380px): Zero sacrificed buttons!
+   Compact Phones (<= 380px): Zero sacrificed buttons or titles!
    ========================================================================== */
 @media (max-width: 380px) {
-  .brand-text {
-    display: none;
-  }
-
   .horarios-grid {
     grid-template-columns: repeat(3, 1fr);
   }
@@ -7367,9 +7358,21 @@ tr.is-arrival-terminal-row td.rec-td-time {
 }
 
 /* ==========================================================================
-   Direct v4.0.0 — Smart Move Pro Redesign (Crimson AppBar, Material Drawer,
-   Circular Crimson Map FAB & Full-Screen Operational Modules Workspace)
+   Direct v4.0.1 — Smart Move Pro Redesign (Crimson AppBar, Material Drawer,
+   Fixed Bottom Nav, Circular Crimson Map FAB & Full-Screen Operational Modules)
    ========================================================================== */
+
+:root {
+  --appbar-h: 54px;
+  --bottom-nav-h: 58px;
+}
+
+html,
+body,
+.app-shell {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
 
 .top-bar {
   position: fixed;
@@ -7377,16 +7380,18 @@ tr.is-arrival-terminal-row td.rec-td-time {
   left: 0;
   right: 0;
   width: 100%;
-  padding: calc(var(--safe-top)) 0 0;
+  max-width: 100vw;
+  padding: var(--safe-top) 0 0 !important;
   z-index: 620;
   background: linear-gradient(180deg, #d3000e 0%, #c80000 100%);
   border: none;
   border-bottom: 1px solid rgba(0, 0, 0, 0.14);
-  border-radius: 0;
+  border-radius: 0 !important;
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   color: #ffffff;
+  overflow: visible;
 }
 
 .app-shell.desktop-collapsed .top-bar {
@@ -7396,9 +7401,10 @@ tr.is-arrival-terminal-row td.rec-td-time {
 }
 
 .top-bar-inner {
-  display: flex;
+  display: flex !important;
   flex-direction: column;
   width: 100%;
+  max-width: 100%;
   gap: 0;
 }
 
@@ -7406,60 +7412,64 @@ tr.is-arrival-terminal-row td.rec-td-time {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
+  max-width: 100%;
   min-height: var(--appbar-h);
-  padding: 0 8px 0 6px;
-  gap: 8px;
+  padding: 0 6px;
+  gap: 4px;
+  overflow: hidden;
 }
 
 .top-bar-left {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .appbar-menu-btn {
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  color: #ffffff;
+  color: #ffffff !important;
+  background: transparent;
+  border: none;
   flex-shrink: 0;
 }
 
 .appbar-menu-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .top-bar .brand-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 5px 10px 5px 4px;
+  gap: 8px;
+  padding: 6px 8px;
   border-radius: var(--radius-md);
   color: #ffffff;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .top-bar .brand-btn:hover {
   background: rgba(255, 255, 255, 0.12);
 }
 
-.brand-mark-direct {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  box-shadow: 0 2px 6px rgba(90, 0, 0, 0.28);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+.top-bar .brand-text {
+  display: block !important;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .top-bar .brand-title {
+  display: block;
   font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -7476,41 +7486,25 @@ tr.is-arrival-terminal-row td.rec-td-time {
   flex-shrink: 0;
 }
 
-.top-bar .telemetry-pill {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  color: #ffffff;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  margin-right: 2px;
-}
-
-.top-bar .telemetry-pill:hover {
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.top-bar .telemetry-pill .signal-dot {
-  background: #4ade80;
-  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.35);
-}
-
-.appbar-icon-btn {
-  width: 38px;
-  height: 38px;
+.top-bar .appbar-icon-btn,
+.top-bar .appbar-icon-btn[aria-pressed='true'],
+.top-bar .appbar-icon-btn[aria-expanded='true'] {
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  background: transparent;
-  border: none;
-  color: #ffffff;
-  box-shadow: none;
+  background: transparent !important;
+  border: none !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
 }
 
-.appbar-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.15);
-  color: #ffffff;
+.top-bar .appbar-icon-btn:hover,
+.top-bar #btn-top-search-toggle[aria-expanded='true'] {
+  background: rgba(255, 255, 255, 0.18) !important;
+  color: #ffffff !important;
 }
 
 .top-bar .quick-search-wrap {
@@ -7582,11 +7576,20 @@ tr.is-arrival-terminal-row td.rec-td-time {
 
 .nav-drawer-hero {
   position: relative;
-  height: calc(168px + var(--safe-top));
+  height: calc(164px + var(--safe-top));
   padding-top: var(--safe-top);
   flex-shrink: 0;
   overflow: hidden;
   background: #8f000b;
+}
+
+.nav-drawer-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(180deg, rgba(20, 0, 2, 0.05) 35%, rgba(36, 0, 4, 0.72) 100%);
+  pointer-events: none;
 }
 
 .nav-drawer-art {
@@ -7601,15 +7604,15 @@ tr.is-arrival-terminal-row td.rec-td-time {
   position: relative;
   z-index: 2;
   height: 100%;
-  padding: 18px 18px 16px;
+  padding: 16px 18px 14px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
 }
 
 .nav-drawer-avatar {
-  width: 58px;
-  height: 58px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   padding: 3px;
   background: #ffffff;
@@ -7637,37 +7640,53 @@ tr.is-arrival-terminal-row td.rec-td-time {
   font-weight: 800;
   letter-spacing: -0.025em;
   color: #ffffff;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
 }
 
 .nav-drawer-sub {
   font-size: 12.5px;
   font-weight: 500;
-  color: rgba(255, 240, 242, 0.92);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  color: rgba(255, 245, 246, 0.96);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
 }
 
 .nav-drawer-list {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 10px 8px 18px;
+  padding: 8px 8px 18px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+.nav-drawer-section-label {
+  padding: 4px 14px 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
 .nav-drawer-item {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 16px;
   width: 100%;
-  min-height: 46px;
+  min-height: 44px;
   padding: 0 14px;
   border-radius: var(--radius-md);
   color: var(--text-1);
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 500;
   text-align: left;
+}
+
+.nav-drawer-item > span:first-of-type {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-drawer-item svg {
@@ -7689,10 +7708,62 @@ tr.is-arrival-terminal-row td.rec-td-time {
   color: var(--accent);
 }
 
+.nav-drawer-item.is-toggle-active svg {
+  color: var(--accent);
+}
+
 .nav-drawer-sep {
   height: 1px;
-  margin: 7px 10px;
+  margin: 6px 10px;
   background: var(--border);
+}
+
+.nav-drawer-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-drawer-pill.is-on {
+  background: var(--accent-soft);
+  border-color: rgba(200, 0, 0, 0.25);
+  color: var(--accent);
+}
+
+.nav-drawer-pill.is-live {
+  background: var(--ok-soft);
+  border-color: rgba(22, 163, 74, 0.28);
+  color: var(--ok);
+}
+
+.nav-drawer-pill .signal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+#btn-live-mode.is-gps .nav-drawer-pill.is-live {
+  background: var(--warn-soft);
+  border-color: rgba(217, 119, 6, 0.3);
+  color: var(--warn);
+}
+
+#btn-live-mode.is-gps .nav-drawer-pill .signal-dot {
+  background: var(--warn);
+  animation: none;
 }
 
 .nav-drawer-badge {
@@ -7718,14 +7789,14 @@ tr.is-arrival-terminal-row td.rec-td-time {
   font-variant-numeric: tabular-nums;
 }
 
-/* Signature Smart Move Pro Circular Crimson Map FAB */
+/* Signature Smart Move Pro Circular Crimson Map FAB (Pro Modules -> Map) */
 .direct-map-fab {
   position: fixed;
   right: calc(16px + var(--safe-right));
   bottom: calc(20px + var(--safe-bottom));
   z-index: 660;
-  width: 54px;
-  height: 54px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   background: linear-gradient(180deg, #dc0010 0%, #c40000 100%);
   color: #ffffff;
@@ -7739,6 +7810,7 @@ tr.is-arrival-terminal-row td.rec-td-time {
   box-shadow: 0 8px 22px rgba(180, 0, 0, 0.48), 0 3px 8px rgba(0, 0, 0, 0.24);
 }
 
+body:not(.pro-module-open) .direct-map-fab,
 .keyboard-open .direct-map-fab,
 .app-shell.grilla-fullscreen .direct-map-fab {
   display: none !important;
@@ -7763,8 +7835,9 @@ tr.is-arrival-terminal-row td.rec-td-time {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
+  gap: 8px;
+  padding: 7px 14px;
+  min-height: 40px;
   background: var(--surface-0);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -7772,19 +7845,17 @@ tr.is-arrival-terminal-row td.rec-td-time {
 
 .pro-module-head-copy {
   min-width: 0;
-}
-
-.pro-module-title {
-  font-size: 16.5px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--text-1);
+  flex: 1 1 auto;
 }
 
 .pro-module-sub {
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-2);
-  margin-top: 2px;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 
@@ -7796,14 +7867,14 @@ tr.is-arrival-terminal-row td.rec-td-time {
 }
 
 .pro-head-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: var(--surface-2);
   color: var(--text-1);
   display: grid;
   place-items: center;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
 }
 
@@ -7814,7 +7885,8 @@ tr.is-arrival-terminal-row td.rec-td-time {
 .pro-module-body {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 12px 14px calc(86px + var(--safe-bottom));
+  overflow-x: hidden;
+  padding: 10px 12px calc(94px + var(--safe-bottom));
   max-width: 960px;
   width: 100%;
   margin: 0 auto;
@@ -8437,51 +8509,264 @@ tr.is-arrival-terminal-row td.rec-td-time {
   font-weight: 500;
 }
 
-/* Mobile Layout Tuning for Smart Move Pro Chrome */
+/* ==========================================================================
+   Direct v4.0.1 — Fixed Mobile Layout Modes & Desktop Polish
+   Zero draggable bottom sheet · Fixed 5-tab bottom bar · Zero overflows
+   ========================================================================== */
 @media (max-width: 900px) {
   .top-bar {
     top: 0;
     left: 0;
     right: 0;
     width: 100%;
-    border-radius: 0;
+    border-radius: 0 !important;
   }
 
-  .desktop-bar-extra {
+  .desktop-bar-extra,
+  .desktop-only-btn,
+  .dock-mobile-strip {
     display: none !important;
   }
 
-  .map-hud-top {
+  /* Relocated to Left Navigation Drawer on mobile to eliminate floating clutter */
+  #btn-events-timeline,
+  #btn-all-buses,
+  #btn-map-night-toggle {
+    display: none !important;
+  }
+
+  /* Fixed edge-to-edge 5-tab Material Bottom Navigation Bar */
+  .dock-tabs {
+    position: relative;
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    flex-shrink: 0;
+    width: 100%;
+    margin: 0 !important;
+    padding: 4px 4px calc(5px + var(--safe-bottom)) !important;
+    min-height: calc(var(--bottom-nav-h) + var(--safe-bottom));
+    background: var(--surface-0);
+    border: none !important;
+    border-top: 1px solid var(--border) !important;
+    border-radius: 0 !important;
+    box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+    z-index: 640;
+  }
+
+  .dock-tab {
+    min-height: 48px;
+    padding: 4px 2px;
+    gap: 3px;
+    border-radius: var(--radius-sm);
+    font-size: 10.5px;
+    font-weight: 600;
+    min-width: 0;
+  }
+
+  .dock-tab-lbl {
+    display: block !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .dock-tab.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .dock-tab.active .dock-tab-ico {
+    color: var(--accent);
+  }
+
+  /* Base fixed mobile dock shell (replaces legacy floating/draggable sheet) */
+  body.mobile-full-panel .transit-dock,
+  body.mobile-radar-split .transit-dock,
+  body.mobile-map-mode .transit-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100vw;
+    transform: none !important;
+    border-radius: 0 !important;
+    transition: none;
+  }
+
+  /* MODE 1: Full-Height Fixed Panel (Radar Welcome, Líneas, Cercanas, Favoritas, Horarios 24h) */
+  body.mobile-full-panel .transit-dock {
+    top: calc(var(--appbar-h) + var(--safe-top)) !important;
+    height: auto !important;
+    border: none !important;
+    box-shadow: none !important;
+    z-index: 500;
+  }
+
+  body.mobile-full-panel .transit-dock .dock-panel.active,
+  body.mobile-radar-split .transit-dock .dock-panel.active {
+    display: flex !important;
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  body.mobile-full-panel .dock-tabs,
+  body.mobile-radar-split .dock-tabs {
+    margin-top: auto !important;
+  }
+
+  body.mobile-full-panel .map-canvas {
+    top: calc(var(--appbar-h) + var(--safe-top)) !important;
+    bottom: calc(var(--bottom-nav-h) + var(--safe-bottom)) !important;
+    height: auto !important;
+  }
+
+  body.mobile-full-panel .map-hud-top,
+  body.mobile-full-panel .map-controls,
+  body.mobile-full-panel .bus-inspector {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* MODE 2: Fixed Split View (Radar with active stop: Top 33% Map + Bottom 67% Arrivals) */
+  body.mobile-radar-split {
+    --split-map-h: clamp(185px, 31dvh, 255px);
+  }
+
+  body.mobile-radar-split .map-canvas {
+    top: calc(var(--appbar-h) + var(--safe-top)) !important;
+    left: 0;
+    right: 0;
+    height: var(--split-map-h) !important;
+    bottom: auto !important;
+  }
+
+  body.mobile-radar-split .transit-dock {
+    top: calc(var(--appbar-h) + var(--safe-top) + var(--split-map-h)) !important;
+    height: auto !important;
+    border: none !important;
+    border-top: 1px solid var(--border-strong) !important;
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12) !important;
+    z-index: 500;
+  }
+
+  body.mobile-radar-split .map-hud-top {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  body.mobile-radar-split .map-controls {
     top: calc(var(--appbar-h) + var(--safe-top) + 8px) !important;
+    bottom: auto !important;
+    right: calc(10px + var(--safe-right));
+    opacity: 1;
+    pointer-events: auto;
   }
 
-  .transit-dock {
-    top: auto;
+  /* MODE 3: Full-Screen Interactive Map + Fixed Bottom Navigation Bar */
+  body.mobile-map-mode .map-canvas {
+    top: calc(var(--appbar-h) + var(--safe-top)) !important;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--bottom-nav-h) + var(--safe-bottom)) !important;
+    height: auto !important;
   }
 
-  /* Keep Map FAB cleanly above mobile peek sheet and away from map controls */
-  body:not(.pro-module-open) .direct-map-fab {
-    bottom: calc(92px + var(--safe-bottom));
+  body.mobile-map-mode .transit-dock {
+    top: auto !important;
+    height: calc(var(--bottom-nav-h) + var(--safe-bottom)) !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    z-index: 640;
   }
 
+  body.mobile-map-mode .transit-dock .dock-panel,
+  body.mobile-map-mode .transit-dock .simple-mode-bar {
+    display: none !important;
+  }
+
+  body.mobile-map-mode .map-hud-top {
+    top: calc(var(--appbar-h) + var(--safe-top) + 10px) !important;
+    left: calc(10px + var(--safe-left));
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  body.mobile-map-mode .map-controls {
+    top: auto !important;
+    bottom: calc(var(--bottom-nav-h) + var(--safe-bottom) + 14px) !important;
+    right: calc(12px + var(--safe-right));
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  body.mobile-map-mode .app-shell.inspector-open .map-controls {
+    top: calc(var(--appbar-h) + var(--safe-top) + 10px) !important;
+    bottom: auto !important;
+  }
+
+  body.mobile-map-mode .bus-inspector {
+    left: calc(10px + var(--safe-left));
+    right: calc(10px + var(--safe-right));
+    bottom: calc(var(--bottom-nav-h) + var(--safe-bottom) + 10px) !important;
+    max-height: 44dvh;
+    overflow-y: auto;
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 560;
+  }
+
+  /* Crimson Map FAB appears ONLY in Pro Modules where bottom bar is absent */
   body.pro-module-open .direct-map-fab {
-    bottom: calc(20px + var(--safe-bottom));
+    bottom: calc(18px + var(--safe-bottom));
+    right: calc(16px + var(--safe-right));
   }
 
-  .app-shell.dock-expanded .direct-map-fab {
-    bottom: calc(74px + var(--safe-bottom));
-  }
-
-  .map-controls {
-    bottom: calc(158px + var(--safe-bottom)) !important;
-  }
-
+  /* Ensure Pro Module inputs/grids never overflow horizontally on 360px screens */
   .pro-toolbar-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pro-select-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .pro-select {
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+
+  .pro-table-head,
+  .pro-cruce-row {
+    grid-template-columns: 78px minmax(0, 1fr) auto;
+    gap: 6px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .pro-desvio-badge {
+    min-width: 50px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+  }
+
+  .toast-container {
+    top: calc(var(--appbar-h) + var(--safe-top) + 10px) !important;
   }
 }
 
 @media (min-width: 901px) {
+  .dock-tab-mobile-map {
+    display: none !important;
+  }
+
   .top-bar-primary {
     padding: 0 14px 0 10px;
   }

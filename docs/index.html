@@ -28,7 +28,7 @@
 
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
-<body>
+<body class="mobile-full-panel">
   <a href="#transit-dock" class="skip-link">Ir al panel de paradas y arribos</a>
 
   <!-- Dedicated Screen-Reader Live Regions (prevent TalkBack/NVDA chatter on 1s sim ticks) -->
@@ -58,13 +58,7 @@
             </button>
 
             <button type="button" id="btn-brand-home" class="brand-btn" title="Volver al inicio" aria-label="Direct Corrientes, volver al inicio">
-              <span class="brand-mark brand-mark-direct" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M5 4.2 H11.5 C16.3 4.2 19.4 7.4 19.4 12 C19.4 16.6 16.3 19.8 11.5 19.8 H5 C4.3 19.8 3.8 19.3 3.8 18.6 V5.4 C3.8 4.7 4.3 4.2 5 4.2 Z M7.8 7.5 V16.5 H11.2 C13.9 16.5 15.6 14.7 15.6 12 C15.6 9.3 13.9 7.5 11.2 7.5 H7.8 Z" fill="#ffffff" fill-rule="evenodd"/>
-                  <path d="M9.6 9.7 L13.8 12 L9.6 14.3 L10.7 12 Z" fill="#ffffff"/>
-                </svg>
-              </span>
-              <span class="brand-text" aria-hidden="true">
+              <span class="brand-text">
                 <span id="top-bar-title" class="brand-title">Direct</span>
               </span>
             </button>
@@ -73,25 +67,13 @@
           <div class="status-cluster">
             <button
               type="button"
-              id="btn-live-mode"
-              class="telemetry-pill"
-              aria-pressed="true"
-              aria-label="Modo EN VIVO activo: seguimiento continuo y predicción por horarios. Tocá para cambiar a último GPS"
-              title="EN VIVO: seguimiento continuo con predicción por horarios · Tocá para ver ULT. GPS"
-            >
-              <span class="signal-dot" id="signal-dot" aria-hidden="true"></span>
-              <span id="signal-label">EN VIVO</span>
-            </button>
-
-            <button
-              type="button"
               id="btn-top-search-toggle"
               class="icon-btn appbar-icon-btn"
               title="Buscar parada, línea, coche o chofer"
               aria-label="Mostrar buscador rápido"
               aria-expanded="false"
             >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <circle cx="11" cy="11" r="7"/>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"/>
               </svg>
@@ -104,7 +86,7 @@
               title="Estado actual de la flota en vivo"
               aria-label="Abrir Estado actual de la flota en vivo"
             >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
                 <circle cx="9" cy="7" r="4"/>
                 <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
@@ -112,37 +94,8 @@
               </svg>
             </button>
 
-            <button type="button" id="btn-sound-toggle" class="icon-btn appbar-icon-btn" title="Alertas sonoras de arribo" aria-pressed="true" aria-label="Alertas sonoras activadas">
-              <svg id="icon-sound-on" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
-                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-              </svg>
-              <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-                <path d="M18.63 13A17.89 17.89 0 0 1 18 8"/>
-                <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/>
-                <path d="M18 8a6 6 0 0 0-9.33-5"/>
-                <line x1="1" y1="1" x2="23" y2="23"/>
-              </svg>
-            </button>
-
-            <button type="button" id="btn-changelog" class="icon-btn appbar-icon-btn desktop-bar-extra" title="Historial de cambios" aria-label="Ver historial de cambios y novedades">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
-                <path d="M3 3v5h5"/>
-                <path d="M12 7v5l3 2"/>
-              </svg>
-            </button>
-
-            <button type="button" id="btn-theme-toggle" class="icon-btn appbar-icon-btn" title="Ajustes y apariencia" aria-label="Abrir ajustes y apariencia">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <circle cx="12" cy="12" r="3"/>
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-              </svg>
-            </button>
-
             <button type="button" id="btn-desktop-collapse" class="icon-btn appbar-icon-btn desktop-only-btn" title="Ocultar panel lateral para ver el mapa completo" aria-label="Ocultar panel lateral" aria-expanded="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <rect x="3" y="4" width="18" height="16" rx="3"/>
                 <line x1="9" y1="4" x2="9" y2="20"/>
                 <polyline points="14 9.5 11.5 12 14 14.5"/>
@@ -214,7 +167,7 @@
 
       <nav class="nav-drawer-list" aria-label="Módulos de Direct">
         <button type="button" class="nav-drawer-item active" data-drawer-nav="mapa" aria-current="page">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/>
             <line x1="8" y1="2" x2="8" y2="18"/>
             <line x1="16" y1="6" x2="16" y2="22"/>
@@ -223,7 +176,7 @@
         </button>
 
         <button type="button" class="nav-drawer-item" data-drawer-nav="estado">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="14" rx="2"/>
             <line x1="7" y1="8.5" x2="13" y2="8.5"/>
             <line x1="7" y1="12.5" x2="11" y2="12.5"/>
@@ -234,7 +187,7 @@
         </button>
 
         <button type="button" class="nav-drawer-item" data-drawer-nav="cruces">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="15" height="14" rx="2"/>
             <line x1="3" y1="9" x2="18" y2="9"/>
             <line x1="9" y1="9" x2="9" y2="18"/>
@@ -245,7 +198,7 @@
         </button>
 
         <button type="button" class="nav-drawer-item" data-drawer-nav="sabana">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2"/>
             <line x1="3" y1="9" x2="21" y2="9"/>
             <line x1="9" y1="3" x2="9" y2="21"/>
@@ -257,7 +210,7 @@
         <div class="nav-drawer-sep" role="separator"></div>
 
         <button type="button" class="nav-drawer-item" data-drawer-nav="vehiculos">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="5" width="18" height="12" rx="2.5"/>
             <path d="M3 11h18M7 17v2.5M17 17v2.5M7.5 14h.01M16.5 14h.01"/>
           </svg>
@@ -265,7 +218,7 @@
         </button>
 
         <button type="button" class="nav-drawer-item" data-drawer-nav="personas">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
             <circle cx="12" cy="7" r="4"/>
           </svg>
@@ -273,7 +226,7 @@
         </button>
 
         <button type="button" class="nav-drawer-item" data-drawer-nav="eventos">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="6" y1="4" x2="6" y2="20"/>
             <circle cx="6" cy="7" r="2" fill="currentColor"/>
             <circle cx="6" cy="12" r="2" fill="currentColor"/>
@@ -286,39 +239,78 @@
         </button>
 
         <div class="nav-drawer-sep" role="separator"></div>
+        <div class="nav-drawer-section-label">Controles en vivo</div>
 
-        <button type="button" class="nav-drawer-item" data-drawer-nav="cercanas">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
-            <circle cx="12" cy="10" r="3"/>
+        <button
+          type="button"
+          id="btn-live-mode"
+          class="nav-drawer-item nav-drawer-toggle-item"
+          aria-pressed="true"
+          aria-label="Modo EN VIVO activo: seguimiento continuo y predicción por horarios. Tocá para cambiar a último GPS"
+          title="EN VIVO: seguimiento continuo con predicción por horarios · Tocá para ver ULT. GPS"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="2"/>
+            <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>
           </svg>
-          <span>Paradas cercanas</span>
+          <span>Seguimiento GPS</span>
+          <span class="nav-drawer-pill is-live">
+            <span class="signal-dot" id="signal-dot" aria-hidden="true"></span>
+            <span id="signal-label">EN VIVO</span>
+          </span>
         </button>
 
-        <button type="button" class="nav-drawer-item" data-drawer-nav="favoritas">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
-            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+        <button type="button" id="drawer-btn-all-buses" class="nav-drawer-item nav-drawer-toggle-item" data-drawer-action="all-buses" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M8 12h8M12 8v8"/>
           </svg>
-          <span>Favoritas</span>
-          <span id="drawer-fav-badge" class="nav-drawer-badge hidden">0</span>
+          <span>Flota en calle (Mapa)</span>
+          <span id="drawer-fleet-state" class="nav-drawer-pill">NO</span>
         </button>
 
-        <button type="button" class="nav-drawer-item" data-drawer-nav="ajustes">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button type="button" id="btn-sound-toggle" class="nav-drawer-item nav-drawer-toggle-item" title="Alertas sonoras de arribo" aria-pressed="true" aria-label="Alertas sonoras activadas">
+          <svg id="icon-sound-on" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+          </svg>
+          <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            <path d="M18.63 13A17.89 17.89 0 0 1 18 8"/>
+            <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/>
+            <path d="M18 8a6 6 0 0 0-9.33-5"/>
+            <line x1="1" y1="1" x2="23" y2="23"/>
+          </svg>
+          <span>Alertas sonoras</span>
+          <span id="drawer-sound-state" class="nav-drawer-pill is-on">SÍ</span>
+        </button>
+
+        <button type="button" id="drawer-btn-night-map" class="nav-drawer-item nav-drawer-toggle-item" data-drawer-action="night-map" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <span>Mapa nocturno</span>
+          <span id="drawer-night-state" class="nav-drawer-pill">NO</span>
+        </button>
+
+        <div class="nav-drawer-sep" role="separator"></div>
+
+        <button type="button" id="btn-theme-toggle" class="nav-drawer-item" title="Ajustes y apariencia" aria-label="Abrir ajustes y apariencia">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
           <span>Ajustes y apariencia</span>
         </button>
 
-        <button type="button" class="nav-drawer-item" data-drawer-nav="acerca">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button type="button" id="btn-changelog" class="nav-drawer-item" title="Historial de cambios y versión" aria-label="Ver historial de cambios y novedades">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10"/>
             <line x1="12" y1="16" x2="12" y2="12"/>
             <line x1="12" y1="8" x2="12.01" y2="8"/>
           </svg>
           <span>Acerca de Direct</span>
-          <span id="drawer-version-label" class="nav-drawer-ver">v4.0.0</span>
+          <span id="drawer-version-label" class="nav-drawer-ver">v4.0.1</span>
         </button>
       </nav>
     </aside>
@@ -327,29 +319,29 @@
     <section id="pro-module-overlay" class="pro-module-overlay hidden" role="region" aria-labelledby="pro-module-title">
       <div class="pro-module-head">
         <div class="pro-module-head-copy">
-          <h2 id="pro-module-title" class="pro-module-title">Estado actual</h2>
+          <h2 id="pro-module-title" class="pro-module-title sr-only">Estado actual</h2>
           <p id="pro-module-sub" class="pro-module-sub">Cargando datos en vivo…</p>
         </div>
         <div class="pro-module-head-actions">
           <button type="button" id="btn-pro-module-refresh" class="pro-head-btn" title="Actualizar ahora" aria-label="Actualizar datos">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="23 4 23 10 17 10"/>
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
             </svg>
           </button>
-          <button type="button" id="btn-pro-module-close" class="pro-head-btn" title="Volver al mapa" aria-label="Cerrar módulo y volver al mapa">✕</button>
+          <button type="button" id="btn-pro-module-close" class="pro-head-btn desktop-only-btn" title="Volver al mapa" aria-label="Cerrar módulo y volver al mapa">✕</button>
         </div>
       </div>
       <div id="pro-module-body" class="pro-module-body"></div>
     </section>
 
-    <!-- Signature Smart Move Pro Circular Crimson Map FAB (Bottom-Right) -->
+    <!-- Signature Smart Move Pro Circular Crimson Map FAB (Pro Modules quick jump to Map) -->
     <button
       type="button"
       id="btn-map-fab"
       class="direct-map-fab"
       title="Ver mapa en vivo"
-      aria-label="Cambiar entre mapa en vivo y panel"
+      aria-label="Volver al mapa en vivo"
     >
       <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false">
         <path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z"/>
@@ -506,8 +498,18 @@
         <div id="favoritas-list" class="dock-scroll-area"></div>
       </section>
 
-      <!-- Bottom Primary Segmented Navigation Dock -->
+      <!-- Bottom Primary Fixed Navigation Bar -->
       <nav class="dock-tabs" role="tablist" aria-label="Secciones principales">
+        <button type="button" class="dock-tab dock-tab-mobile-map" data-tab="mapa" role="tab" aria-selected="false" aria-controls="map-canvas" id="tab-mapa" tabindex="-1">
+          <span class="dock-tab-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/>
+              <line x1="8" y1="2" x2="8" y2="18"/>
+              <line x1="16" y1="6" x2="16" y2="22"/>
+            </svg>
+          </span>
+          <span class="dock-tab-lbl">Mapa</span>
+        </button>
         <button type="button" class="dock-tab active" data-tab="radar" role="tab" aria-selected="true" aria-controls="panel-radar" id="tab-radar">
           <span class="dock-tab-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -909,7 +911,7 @@
           <div class="settings-section-label">Versión de la aplicación</div>
           <div class="settings-toggle-row update-settings-row">
             <div>
-              <strong>Direct <span id="settings-app-version" class="mono-meta">v4.0.0</span></strong>
+              <strong>Direct <span id="settings-app-version" class="mono-meta">v4.0.1</span></strong>
               <p class="modal-sub">Se busca una versión nueva al abrir la app y cada 4 horas</p>
             </div>
             <button type="button" id="btn-check-updates" class="secondary-action-btn seg-btn-xs">🔄 Buscar actualizaciones</button>

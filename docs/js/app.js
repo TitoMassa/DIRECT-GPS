@@ -459,6 +459,15 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v4.0.1',
+    date: '02/12/2026 · 04:55 hs',
+    items: [
+      '<strong>Menú inferior fijo y cómodo (adiós al panel deslizable):</strong> se eliminó la barra de despliegue/compresión del menú inferior y se fijó una barra de navegación permanente con 5 accesos directos (<strong>Mapa</strong>, <strong>Radar</strong>, <strong>Líneas</strong>, <strong>Cercanas</strong> y <strong>Favoritas</strong>), cuidando que toda la información entre limpia y sin desbordes ni botones solapados.',
+      '<strong>Barra superior ultra limpia y menú lateral izquierdo más completo:</strong> la cabecera roja ahora muestra solo el menú (<code>☰</code>), el título, el buscador y <strong>Estado actual</strong>; todos los controles rápidos (<strong>Seguimiento GPS EN VIVO / ULT. GPS</strong>, <strong>Flota en calle en el mapa</strong>, <strong>Alertas sonoras</strong>, <strong>Mapa nocturno</strong>, <strong>Ajustes</strong> y <strong>Acerca de Direct</strong>) se centralizaron en el menú deslizable izquierdo.',
+      '<strong>Correcciones visuales y de datos:</strong> se arreglaron los nombres de paradas en blanco en <strong>Cruces de puntos de paso</strong>, el recorte de títulos y botones en pantallas compactas, el ícono invisible de alertas en la cabecera, los filtros recortados en <strong>Líneas</strong> y el contraste del encabezado del menú lateral.'
+    ]
+  },
+  {
     version: 'v4.0.0',
     date: '02/12/2026 · 01:00 hs',
     items: [
@@ -3101,20 +3110,78 @@ function closeAliasModal() {
 }
 
 // ============================================================================
-// Tabs, Desktop Collapsible Island & 3-State Gesture Mobile Sheet
+// Tabs, Desktop Collapsible Island & Fixed Mobile Layout Modes
 // ============================================================================
+const TAB_TITLES = {
+  mapa: 'Direct',
+  radar: 'Radar',
+  lineas: 'Líneas',
+  cercanas: 'Cercanas',
+  favoritas: 'Favoritas'
+};
+
 function getActiveTab() {
   const active = Array.from(el.tabs).find((t) => t.classList.contains('active'));
-  return active ? active.dataset.tab : 'radar';
+  if (active && active.dataset.tab !== 'mapa') return active.dataset.tab;
+  return state.activePanelTab || 'radar';
 }
 
-function switchTab(tabName) {
+function setDockTabVisualActive(tabName) {
   el.tabs.forEach((t) => {
     const active = t.dataset.tab === tabName;
     t.classList.toggle('active', active);
     t.setAttribute('aria-selected', String(active));
     t.setAttribute('tabindex', active ? '0' : '-1');
   });
+}
+
+function syncMobileLayoutMode() {
+  const mobile = isBottomSheetLayout();
+  const panelTab = state.activePanelTab || 'radar';
+
+  if (!mobile) {
+    document.body.classList.remove('mobile-map-mode', 'mobile-radar-split', 'mobile-full-panel');
+    const visActive = Array.from(el.tabs).find((t) => t.classList.contains('active'));
+    if (!visActive || visActive.dataset.tab === 'mapa') {
+      setDockTabVisualActive(panelTab);
+    }
+    const deskTitle = panelTab === 'radar' && !state.activeStop ? 'Direct' : TAB_TITLES[panelTab] || 'Direct';
+    proModules?.setTabTitle?.(deskTitle);
+    return;
+  }
+
+  if (state.sheetIndex === 0) {
+    document.body.classList.add('mobile-map-mode');
+    document.body.classList.remove('mobile-radar-split', 'mobile-full-panel');
+    setDockTabVisualActive('mapa');
+    proModules?.setTabTitle?.('Direct');
+  } else {
+    document.body.classList.remove('mobile-map-mode');
+    setDockTabVisualActive(panelTab);
+    const useRadarSplit = panelTab === 'radar' && Boolean(state.activeStop) && !state.horariosOpen;
+    document.body.classList.toggle('mobile-radar-split', useRadarSplit);
+    document.body.classList.toggle('mobile-full-panel', !useRadarSplit);
+    const mobTitle = panelTab === 'radar' && !state.activeStop ? 'Direct' : TAB_TITLES[panelTab] || 'Direct';
+    proModules?.setTabTitle?.(mobTitle);
+  }
+  requestAnimationFrame(() => transitMap.invalidateSize());
+}
+
+function switchTab(tabName) {
+  if (proModules?.isModuleOpen?.()) {
+    proModules.closeModule({ focusMap: false });
+  }
+  if (tabName === 'mapa') {
+    if (isBottomSheetLayout()) {
+      setSheetIndex(0, { silent: true });
+    } else {
+      setDesktopCollapsed(true, { silent: true });
+    }
+    return;
+  }
+
+  state.activePanelTab = tabName;
+  setDockTabVisualActive(tabName);
   el.panels.forEach((p) => {
     const active = p.id === `panel-${tabName}`;
     p.classList.toggle('active', active);
@@ -3124,8 +3191,10 @@ function switchTab(tabName) {
     state.recorridoView.fullscreen = false;
   }
   syncGrillaLayoutState();
-  if (isBottomSheetLayout() && state.sheetIndex === 0) {
+  if (isBottomSheetLayout()) {
     setSheetIndex(1, { silent: true });
+  } else {
+    syncMobileLayoutMode();
   }
   if (state.desktopCollapsed) {
     setDesktopCollapsed(false, { silent: true });
@@ -3144,10 +3213,10 @@ function getSheetIndex() {
   return typeof state.sheetIndex === 'number' ? state.sheetIndex : 1;
 }
 
-// Matches CSS breakpoints: bottom sheet on <= 860px except wide-landscape side-rail
+// Matches CSS breakpoints: fixed mobile layout on <= 900px except wide-landscape side-rail
 function isBottomSheetLayout() {
   const isLandscapeRail = window.matchMedia('(max-height: 540px) and (min-width: 560px)').matches;
-  return window.innerWidth <= 860 && !isLandscapeRail;
+  return window.innerWidth <= 900 && !isLandscapeRail;
 }
 
 function clearSheetInlineSize() {
@@ -3194,7 +3263,7 @@ function syncViewportLayout({ forceRepaint = false } = {}) {
   if (topBar && isBottomSheetLayout()) {
     const rect = topBar.getBoundingClientRect();
     if (rect.height > 20) {
-      const hudTop = Math.min(196, Math.max(86, Math.ceil(rect.bottom + 8)));
+      const hudTop = Math.min(140, Math.max(58, Math.ceil(rect.bottom + 8)));
       document.documentElement.style.setProperty('--top-bar-bottom', `${hudTop}px`);
     }
   } else {
@@ -3206,7 +3275,7 @@ function syncViewportLayout({ forceRepaint = false } = {}) {
   if (state.inspectorOpen) syncInspectorLayoutHeight();
 
   if (forceRepaint) {
-    // Work around Android Chrome/Samsung WebView bug where fixed + backdrop-filter layers
+    // Work around Android Chrome/Samsung WebView bug where fixed layers
     // disappear or clip partially after the EGL GPU surface is recreated on app resume.
     const floatingLayers = [
       topBar,
@@ -3254,18 +3323,7 @@ function setSheetIndex(idx = 1, { silent = false } = {}) {
   el.appShell?.classList.toggle('dock-peek', isPeek);
   el.appShell?.classList.toggle('dock-expanded', expanded);
 
-  if (el.btnDockPeek) {
-    el.btnDockPeek.classList.toggle('is-active', isPeek);
-    el.btnDockPeek.textContent = isPeek ? 'Subir' : 'Mapa';
-    el.btnDockPeek.setAttribute('aria-label', isPeek ? 'Restaurar panel a vista dividida' : 'Minimizar panel y ver mapa');
-  }
-  if (el.btnDockSize) {
-    el.btnDockSize.setAttribute('aria-pressed', String(expanded));
-    el.btnDockSize.setAttribute('aria-label', expanded ? 'Volver a vista dividida con mapa' : 'Ampliar panel');
-  }
-  if (el.dockSizeLabel) {
-    el.dockSizeLabel.textContent = expanded ? 'Mitad' : 'Ampliar';
-  }
+  syncMobileLayoutMode();
   requestAnimationFrame(() => transitMap.invalidateSize());
   if (!silent) haptic('light');
 }
@@ -3280,115 +3338,11 @@ function setDesktopCollapsed(collapsed, { silent = false } = {}) {
 }
 
 function setupMobileSheet() {
+  state.activePanelTab = 'radar';
   setSheetIndex(1, { silent: true });
-
-  el.btnDockSize?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setSheetIndex(state.sheetIndex >= 2 ? 1 : 2);
-  });
-
-  el.btnDockPeek?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setSheetIndex(state.sheetIndex === 0 ? 1 : 0);
-  });
 
   el.btnDesktopCollapse?.addEventListener('click', () => setDesktopCollapsed(true));
   el.btnDesktopReopen?.addEventListener('click', () => setDesktopCollapsed(false));
-
-  // Smooth 60fps pointer/touch drag gesture on the mobile sheet handle
-  const handle = el.dockDragHandle;
-  if (handle) {
-    let dragging = false;
-    let activePointerId = null;
-    let startY = 0;
-    let startH = 0;
-    let lastY = 0;
-    let lastT = 0;
-    let velocityY = 0;
-
-    cancelSheetDragFn = () => {
-      if (dragging && activePointerId !== null) {
-        try {
-          handle.releasePointerCapture?.(activePointerId);
-        } catch {
-          // ignore if pointer already ended
-        }
-      }
-      dragging = false;
-      activePointerId = null;
-      clearSheetInlineSize();
-    };
-
-    handle.addEventListener('pointerdown', (e) => {
-      if (!isBottomSheetLayout()) return;
-      if (e.target.closest('button')) return;
-      dragging = true;
-      activePointerId = e.pointerId;
-      startY = e.clientY;
-      lastY = e.clientY;
-      lastT = performance.now();
-      velocityY = 0;
-      startH = el.dock.getBoundingClientRect().height;
-      el.dock.classList.add('is-dragging');
-      try {
-        handle.setPointerCapture?.(e.pointerId);
-      } catch {
-        // ignore capture errors
-      }
-    });
-
-    handle.addEventListener('pointermove', (e) => {
-      if (!dragging) return;
-      const now = performance.now();
-      const dt = Math.max(1, now - lastT);
-      velocityY = (e.clientY - lastY) / dt;
-      lastY = e.clientY;
-      lastT = now;
-
-      const vh = window.innerHeight || 800;
-      const minPx = Math.min(114, Math.round(vh * 0.18));
-      const maxPx = Math.round(vh * 0.88);
-      const nextPx = Math.max(minPx, Math.min(maxPx, startH + (startY - e.clientY)));
-      el.appShell?.style.setProperty('--sheet-live-h', `${Math.round(nextPx)}px`);
-    });
-
-    const finishDrag = (e) => {
-      if (!dragging) return;
-      dragging = false;
-      activePointerId = null;
-      try {
-        handle.releasePointerCapture?.(e.pointerId);
-      } catch {
-        // ignore
-      }
-      const vh = window.innerHeight || 800;
-      const curH = el.dock.getBoundingClientRect().height;
-      const ratio = curH / vh;
-
-      let targetIdx = state.sheetIndex;
-      if (Math.abs(e.clientY - startY) < 6) {
-        // Quick tap on the grab bar cycles Half <-> Full (or Peek -> Half)
-        targetIdx = state.sheetIndex === 0 ? 1 : state.sheetIndex === 1 ? 2 : 1;
-      } else if (velocityY < -0.55) {
-        targetIdx = Math.min(2, state.sheetIndex + 1);
-      } else if (velocityY > 0.55) {
-        targetIdx = Math.max(0, state.sheetIndex - 1);
-      } else if (ratio < 0.34) {
-        targetIdx = 0;
-      } else if (ratio > 0.68) {
-        targetIdx = 2;
-      } else {
-        targetIdx = 1;
-      }
-      setSheetIndex(targetIdx);
-    };
-
-    handle.addEventListener('pointerup', finishDrag);
-    handle.addEventListener('pointercancel', finishDrag);
-    handle.addEventListener('lostpointercapture', () => {
-      if (dragging) cancelActiveSheetDrag();
-    });
-  }
 
   syncViewportLayout({ forceRepaint: false });
 }
@@ -3456,14 +3410,12 @@ function renderRadarWelcome() {
     `
       : '';
 
-  const lineCountLabel = state.lineas.length > 0 ? `${state.lineas.length} líneas` : 'Líneas y horarios';
-
   el.arribosList.innerHTML = `
     <div class="radar-welcome">
       <div class="welcome-hero-card">
         <div class="welcome-hero-head">
-          <h2>¿Qué colectivo esperás hoy?</h2>
-          <p>Seguimiento satelital en vivo en Corrientes con coche, chofer, desvío real, horarios 24h y servicios.</p>
+          <h2>¿Qué parada buscás?</h2>
+          <p>Ingresá el código de una parada o elegí una de las paradas rápidas para ver arribos en vivo.</p>
         </div>
 
         <form id="welcome-stop-form" class="welcome-code-form">
@@ -3478,45 +3430,6 @@ function renderRadarWelcome() {
           <button type="submit" class="primary-action-btn">Abrir</button>
         </form>
       </div>
-
-      <div class="welcome-actions">
-        <button type="button" id="btn-welcome-cercanas" class="welcome-tile-btn is-primary-tile">
-          <span class="welcome-tile-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
-            </svg>
-          </span>
-          <span class="welcome-tile-title">Cerca mío</span>
-          <span class="welcome-tile-sub">Paradas por GPS o zonas</span>
-        </button>
-
-        <button type="button" id="btn-welcome-lineas" class="welcome-tile-btn">
-          <span class="welcome-tile-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="4" y="4" width="16" height="13" rx="2.5"/>
-              <path d="M4 11h16M8 17v3M16 17v3"/>
-            </svg>
-          </span>
-          <span class="welcome-tile-title">${escapeHtml(lineCountLabel)}</span>
-          <span class="welcome-tile-sub">Recorridos, servicios y flota</span>
-        </button>
-      </div>
-
-      <button type="button" id="btn-welcome-free-fleet" class="welcome-free-banner ${state.allFleetMode ? 'is-active' : ''}">
-        <span class="welcome-free-left">
-          <span class="welcome-tile-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="2"/>
-              <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>
-            </svg>
-          </span>
-          <span class="list-row-main">
-            <span class="list-row-title">${state.allFleetMode ? 'Flota en calle activa' : 'Ver todos los colectivos en calle'}</span>
-            <span class="list-row-sub">Modo libre en tiempo real sobre todo el mapa</span>
-          </span>
-        </span>
-        <span class="row-chevron" aria-hidden="true">›</span>
-      </button>
 
       ${favsHtml}
       ${quickStopsHtml}
@@ -3539,15 +3452,6 @@ function renderRadarWelcome() {
     openStopRadar(known || { id: raw, nombre: `Parada ${raw}` }, '000');
   });
 
-  document.getElementById('btn-welcome-lineas')?.addEventListener('click', () => switchTab('lineas'));
-  document.getElementById('btn-welcome-cercanas')?.addEventListener('click', () => switchTab('cercanas'));
-  document.getElementById('btn-welcome-free-fleet')?.addEventListener('click', () => {
-    toggleAllFleetMode(!state.allFleetMode);
-    if (state.allFleetMode && isBottomSheetLayout()) {
-      setSheetIndex(0, { silent: true });
-    }
-    renderRadarWelcome();
-  });
   el.arribosList.querySelectorAll('[data-welcome-fav]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const fav = state.favorites.find((x) => x.id === btn.dataset.welcomeFav);
@@ -5635,9 +5539,9 @@ function focusBusOnMap(busKey) {
   state.inspectorOpen = true;
   state.followSelectedBus = true;
 
-  // If mobile bottom panel is expanded, return to 50/50 split so the map + docked strip are clearly visible
-  if (state.dockExpanded) {
-    setSheetIndex(1, { silent: true });
+  // On mobile, show Full Map mode so the tracked bus and inspector card have unobstructed space
+  if (isBottomSheetLayout()) {
+    setSheetIndex(0, { silent: true });
   }
   haptic('light');
 
@@ -5682,8 +5586,8 @@ function openBusInspector(busKey) {
     state.trackedUnit.bus = bus;
     state.trackedUnit.coche = bus.identificadorCoche || state.trackedUnit.coche;
   }
-  if (state.dockExpanded) {
-    setSheetIndex(1, { silent: true });
+  if (isBottomSheetLayout()) {
+    setSheetIndex(0, { silent: true });
   }
   haptic('light');
   updateInspectorFields(bus);
@@ -5760,6 +5664,7 @@ function updateAllFleetButtonUi() {
     el.btnAllBusesList.classList.toggle('active', state.allFleetMode && state.allFleetRosterOpen);
     el.btnAllBusesList.setAttribute('aria-pressed', String(state.allFleetMode && state.allFleetRosterOpen));
   }
+  proModules?.syncLiveBadge?.();
 }
 
 function compareCocheNumericAsc(a, b) {
@@ -10096,6 +10001,7 @@ async function toggleHorariosView() {
   el.horariosPanel.classList.toggle('hidden', !state.horariosOpen);
   el.arribosList.classList.toggle('hidden', state.horariosOpen);
   el.lineFilterStrip.classList.toggle('hidden', state.horariosOpen);
+  syncMobileLayoutMode();
 
   if (!state.horariosOpen) {
     renderArribosList();
@@ -14767,6 +14673,7 @@ function bindEvents() {
     el.iconSoundOn.classList.toggle('hidden', !state.soundEnabled);
     el.iconSoundOff.classList.toggle('hidden', state.soundEnabled);
     uiExtras?.syncSoundPref(state.soundEnabled);
+    proModules?.syncLiveBadge?.();
     if (state.soundEnabled) playSubtleTick();
     announce(state.soundEnabled ? 'Alertas sonoras activadas.' : 'Alertas sonoras desactivadas.');
   });
@@ -15901,6 +15808,11 @@ async function init() {
     },
     openSettings: () => openThemeModal(),
     openAbout: () => openChangelogModal(),
+    isAllFleetMode: () => Boolean(state.allFleetMode),
+    toggleAllFleet: () => toggleAllFleetMode(),
+    isSoundEnabled: () => Boolean(state.soundEnabled),
+    isNightMapEnabled: () => document.getElementById('btn-map-night-toggle')?.getAttribute('aria-pressed') === 'true',
+    toggleNightMap: () => document.getElementById('btn-map-night-toggle')?.click(),
     onShowMap: () => {
       if (isBottomSheetLayout()) setSheetIndex(0, { silent: true });
       requestAnimationFrame(() => transitMap.invalidateSize());
@@ -15914,6 +15826,7 @@ async function init() {
       requestAnimationFrame(() => transitMap.invalidateSize());
     }
   });
+  syncMobileLayoutMode();
 
   // Pedir al abrir la app los permisos del teléfono que aún no fueron concedidos
   setTimeout(() => {
