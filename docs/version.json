@@ -1,11 +1,11 @@
 {
-  "version": "4.0.2",
-  "versionCode": 402,
+  "version": "4.0.3",
+  "versionCode": 403,
   "releaseDate": "2026-12-02",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.2/DIRECT-GPS-v4.0.2-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.2",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.3/DIRECT-GPS-v4.0.3-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.3",
   "notes": [
-    "Corregido el bug visual de Android donde los selectores desplegables (Cruces de puntos de paso, Líneas y Filtros) mostraban filas gigantes con la pantalla de inicio de Direct de fondo",
-    "Módulos operativos perfectamente encuadrados arriba del menú inferior fijo (sin botón rojo tapando Favoritas), subtítulos sin cortes, buscador superior limpio y pestañas de Ajustes alineadas en una sola fila"
+    "Eventos globales ahora es un módulo completo a pantalla completa igual que Estado actual, Cruces de puntos de paso, Vehículos y Personas (con barra superior carmesí, recarga directa y navegación fluida con el menú inferior fijo)",
+    "Pulido final de la barra inferior fija en modo módulo operativo (sin sombra residual en la pestaña anterior)"
   ]
 }

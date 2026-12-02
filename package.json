@@ -1,6 +1,6 @@
 {
   "name": "direct-gps",
-  "version": "4.0.2",
+  "version": "4.0.3",
   "description": "Direct — App nativa Android y web de seguimiento satelital, estado actual de flota, cruces de puntos de paso, vehículos y choferes de Corrientes Capital",
   "main": "server.js",
   "scripts": {

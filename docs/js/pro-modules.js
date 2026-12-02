@@ -904,7 +904,8 @@ export function createProModulesController(deps) {
     cruces: 'Cruces de paso',
     sabana: 'Sábana Horaria',
     vehiculos: 'Vehículos',
-    personas: 'Personas'
+    personas: 'Personas',
+    eventos: 'Eventos globales'
   };
 
   function setDrawerOpen(open) {
@@ -995,11 +996,15 @@ export function createProModulesController(deps) {
     }
   }
 
-  function closeProModule({ focusMap = false } = {}) {
+  function closeProModule({ focusMap = false, fromEvents = false } = {}) {
     stopAutoRefresh();
+    const wasEventos = modState.activeModule === 'eventos';
     modState.activeModule = null;
     modState.activeNav = 'mapa';
     overlay?.classList.add('hidden');
+    if (!fromEvents && wasEventos) {
+      deps.closeEvents?.({ fromProModules: true });
+    }
     document.body.classList.remove('pro-module-open');
     updateTopBarTitle();
     updateDrawerBadges();
@@ -1755,6 +1760,20 @@ export function createProModulesController(deps) {
   async function openProModule(kind) {
     setDrawerOpen(false);
     stopAutoRefresh();
+    if (kind === 'eventos') {
+      overlay?.classList.add('hidden');
+      modState.activeModule = 'eventos';
+      modState.activeNav = 'eventos';
+      modState.loading = false;
+      document.body.classList.add('pro-module-open');
+      updateTopBarTitle();
+      updateDrawerBadges();
+      deps.openEvents?.({ fromProModules: true });
+      return;
+    }
+    if (modState.activeModule === 'eventos') {
+      deps.closeEvents?.({ fromProModules: true });
+    }
     modState.activeModule = kind;
     modState.activeNav = kind;
     modState.loading = kind !== 'sabana';
@@ -1932,12 +1951,8 @@ export function createProModulesController(deps) {
       if (dest === 'mapa') {
         setDrawerOpen(false);
         closeProModule({ focusMap: true });
-      } else if (dest === 'estado' || dest === 'cruces' || dest === 'vehiculos' || dest === 'personas' || dest === 'sabana') {
+      } else if (dest === 'estado' || dest === 'cruces' || dest === 'vehiculos' || dest === 'personas' || dest === 'sabana' || dest === 'eventos') {
         openProModule(dest);
-      } else if (dest === 'eventos') {
-        setDrawerOpen(false);
-        closeProModule();
-        deps.openEvents?.();
       } else if (dest === 'cercanas') {
         setDrawerOpen(false);
         closeProModule();

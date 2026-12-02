@@ -310,7 +310,7 @@
             <line x1="12" y1="8" x2="12.01" y2="8"/>
           </svg>
           <span>Acerca de Direct</span>
-          <span id="drawer-version-label" class="nav-drawer-ver">v4.0.2</span>
+          <span id="drawer-version-label" class="nav-drawer-ver">v4.0.3</span>
         </button>
       </nav>
     </aside>
@@ -633,7 +633,6 @@
         type="button"
         id="btn-events-timeline"
         class="map-hud-pill map-events-fab"
-        aria-haspopup="dialog"
         aria-controls="events-modal"
         title="Línea cronológica global de inicios, relevos y fines de servicio"
         aria-label="Abrir línea cronológica global de eventos de servicios y turnos"
@@ -721,44 +720,54 @@
     <!-- Full-Viewport Leaflet Map Canvas (aria-hidden so screen readers never get trapped in 40+ map pins; all data is exposed cleanly in the main panel above) -->
     <div id="map" class="map-canvas" aria-hidden="true"></div>
 
-    <!-- Global Vertical Chronological Events Timeline Modal (-7d History / Today Live / +7d Scheduled) -->
-    <div id="events-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="events-modal-title">
-      <div class="modal-card events-modal-card">
-        <div class="modal-head">
-          <div>
-            <h2 id="events-modal-title">Eventos globales</h2>
-            <p id="events-modal-sub" class="modal-sub">Inicios, relevos y fines de turno · Todas las líneas</p>
+    <!-- Full-Screen Global Chronological Events Module (-3d History / Today Live / +7d Scheduled) -->
+    <section id="events-modal" class="pro-module-overlay events-module-overlay hidden" role="region" aria-labelledby="events-modal-title">
+      <div class="pro-module-head">
+        <div class="pro-module-head-copy">
+          <h2 id="events-modal-title" class="pro-module-title sr-only">Eventos globales</h2>
+          <p id="events-modal-sub" class="pro-module-sub">Inicios, relevos y fines de turno · Todas las líneas</p>
+        </div>
+        <div class="pro-module-head-actions">
+          <button type="button" id="btn-events-refresh" class="pro-head-btn" title="Actualizar ahora" aria-label="Actualizar eventos">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"/>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+          </button>
+          <button type="button" id="btn-close-events-modal" class="pro-head-btn desktop-only-btn" title="Volver al mapa" aria-label="Cerrar eventos globales y volver al mapa">✕</button>
+        </div>
+      </div>
+
+      <div class="events-module-shell">
+        <div class="events-module-toolbar">
+          <div class="srv-day-nav events-day-nav" role="group" aria-label="Navegar entre los últimos 7 días, hoy y próximos 7 días programados">
+            <button type="button" id="btn-events-prev-day" class="srv-day-arrow" title="Día anterior (hasta 7 días atrás)" aria-label="Día anterior">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button type="button" id="btn-events-today-reset" class="srv-day-label" title="Volver a hoy" aria-live="polite">
+              <span id="events-day-main" class="srv-day-main">Hoy</span>
+              <span id="events-day-sub" class="srv-day-sub">Cargando eventos...</span>
+            </button>
+            <button type="button" id="btn-events-next-day" class="srv-day-arrow" title="Día siguiente (programado)" aria-label="Día siguiente">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
           </div>
-          <button type="button" id="btn-close-events-modal" class="mini-close-btn" aria-label="Cerrar línea de eventos">✕</button>
-        </div>
 
-        <div class="srv-day-nav events-day-nav" role="group" aria-label="Navegar entre los últimos 7 días, hoy y próximos 7 días programados">
-          <button type="button" id="btn-events-prev-day" class="srv-day-arrow" title="Día anterior (hasta 7 días atrás)" aria-label="Día anterior">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
-          <button type="button" id="btn-events-today-reset" class="srv-day-label" title="Volver a hoy" aria-live="polite">
-            <span id="events-day-main" class="srv-day-main">Hoy</span>
-            <span id="events-day-sub" class="srv-day-sub">Cargando eventos...</span>
-          </button>
-          <button type="button" id="btn-events-next-day" class="srv-day-arrow" title="Día siguiente (programado)" aria-label="Día siguiente">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"/></svg>
-          </button>
-        </div>
-
-        <div class="events-controls-stack">
-          <input id="events-filter-input" type="search" class="modal-input fleet-roster-search" placeholder="Filtrar línea, coche, chofer o evento..." autocomplete="off" aria-label="Filtrar eventos por línea, coche o chofer" />
-          <div id="events-type-filters" class="events-filter-pills" role="group" aria-label="Filtrar tipo de evento">
-            <button type="button" class="events-pill active" data-events-filter="all" aria-pressed="true">Todos</button>
-            <button type="button" class="events-pill" data-events-filter="relevo" aria-pressed="false">Relevos</button>
-            <button type="button" class="events-pill" data-events-filter="inicio" aria-pressed="false">Inicios</button>
-            <button type="button" class="events-pill" data-events-filter="fin" aria-pressed="false">Fines</button>
-            <button type="button" id="btn-events-jump-now" class="events-pill events-pill-now hidden" title="Desplazar al momento actual">● Ahora</button>
+          <div class="events-controls-stack">
+            <input id="events-filter-input" type="search" class="pro-input events-search-input" placeholder="Filtrar línea, coche, chofer o evento..." autocomplete="off" aria-label="Filtrar eventos por línea, coche o chofer" />
+            <div id="events-type-filters" class="events-filter-pills" role="group" aria-label="Filtrar tipo de evento">
+              <button type="button" class="events-pill active" data-events-filter="all" aria-pressed="true">Todos</button>
+              <button type="button" class="events-pill" data-events-filter="relevo" aria-pressed="false">Relevos</button>
+              <button type="button" class="events-pill" data-events-filter="inicio" aria-pressed="false">Inicios</button>
+              <button type="button" class="events-pill" data-events-filter="fin" aria-pressed="false">Fines</button>
+              <button type="button" id="btn-events-jump-now" class="events-pill events-pill-now hidden" title="Desplazar al momento actual">● Ahora</button>
+            </div>
           </div>
         </div>
 
         <div id="events-timeline-body" class="events-timeline-body" role="list" aria-label="Línea cronológica de eventos"></div>
       </div>
-    </div>
+    </section>
 
     <!-- Optional Live All-Fleet Roster Modal (Modo Libre: Coches 0->9 / Choferes A->Z) -->
     <div id="all-fleet-roster" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="all-fleet-roster-title">
@@ -911,7 +920,7 @@
           <div class="settings-section-label">Versión de la aplicación</div>
           <div class="settings-toggle-row update-settings-row">
             <div>
-              <strong>Direct <span id="settings-app-version" class="mono-meta">v4.0.2</span></strong>
+              <strong>Direct <span id="settings-app-version" class="mono-meta">v4.0.3</span></strong>
               <p class="modal-sub">Se busca una versión nueva al abrir la app y cada 4 horas</p>
             </div>
             <button type="button" id="btn-check-updates" class="secondary-action-btn seg-btn-xs">🔄 Buscar actualizaciones</button>

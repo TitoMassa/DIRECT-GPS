@@ -411,6 +411,7 @@ const el = {
   btnEventsTimeline: document.getElementById('btn-events-timeline'),
   eventsModal: document.getElementById('events-modal'),
   eventsModalSub: document.getElementById('events-modal-sub'),
+  btnEventsRefresh: document.getElementById('btn-events-refresh'),
   btnCloseEventsModal: document.getElementById('btn-close-events-modal'),
   btnEventsPrevDay: document.getElementById('btn-events-prev-day'),
   btnEventsNextDay: document.getElementById('btn-events-next-day'),
@@ -458,6 +459,14 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v4.0.3',
+    date: '02/12/2026 · 08:25 hs',
+    items: [
+      '<strong>Eventos globales a pantalla completa:</strong> dejó de ser una ventana emergente y ahora es un módulo operativo completo igual que <strong>Estado actual</strong>, <strong>Cruces de puntos de paso</strong>, <strong>Vehículos</strong> y <strong>Personas</strong> — con cabecera carmesí, subtítulo en vivo, botón de recarga directa, navegación sincronizada en el menú lateral y transición en 1 toque a las 5 pestañas inferiores.',
+      '<strong>Pulido de la barra inferior en módulos operativos:</strong> se eliminó el sombreado residual en la pestaña previa cuando abrís cualquier módulo a pantalla completa.'
+    ]
+  },
   {
     version: 'v4.0.2',
     date: '02/12/2026 · 07:55 hs',
@@ -7817,14 +7826,14 @@ function renderEventsTimeline({ scrollToNow = false, preserveScroll = false } = 
     if (built.isToday) {
       const clock = formatRosterClockArtWithSec(state.eventsBundleSavedAt || Date.now());
       el.eventsModalSub.textContent = isRealOffline
-        ? `Sin conexión · Caché local${clock ? ` (${clock})` : ''} · Tocá un evento para ver el chip`
+        ? `Sin conexión · Caché local${clock ? ` · ${clock}` : ''}`
         : isServerFallback
-          ? `En vivo + respaldo local${clock ? ` (${clock})` : ''} · Tocá un evento para ver el chip`
-          : `Actualización automática cada ${REFRESH_INTERVAL_SEC} s · Tocá un evento para ir al chip`;
+          ? `En vivo + respaldo local${clock ? ` · ${clock}` : ''}`
+          : `En vivo cada ${REFRESH_INTERVAL_SEC} s${clock ? ` · ${clock}` : ''}`;
     } else if (built.isPastDay) {
-      el.eventsModalSub.textContent = 'Registro histórico (últimos 3 días) · Tocá un coche registrado para verlo en mapa';
+      el.eventsModalSub.textContent = 'Historial (últimos 3 días) · Tocá un coche';
     } else {
-      el.eventsModalSub.textContent = 'Eventos programados (próximos 7 días) · Coches y choferes se asignan al iniciar';
+      el.eventsModalSub.textContent = 'Programado (próximos 7 días) · Todas las líneas';
     }
   }
 
@@ -8006,8 +8015,12 @@ async function loadEventsTimelineData({ forceBundle = false, scrollToNow = false
   }
 }
 
-function openEventsModal() {
+function openEventsModal({ fromProModules = false } = {}) {
   if (!el.eventsModal) return;
+  if (!fromProModules && proModules?.openModule) {
+    proModules.openModule('eventos');
+    return;
+  }
   haptic('light');
   state.eventsModalOpen = true;
   state.eventsDayOffset = 0;
@@ -8017,6 +8030,7 @@ function openEventsModal() {
   eventsDeferredSilentRender = false;
   if (el.eventsFilterInput) el.eventsFilterInput.value = '';
   el.eventsModal.classList.remove('hidden');
+  if (el.eventsTimelineBody) el.eventsTimelineBody.scrollTop = 0;
   loadEventsTimelineData({ forceBundle: false, scrollToNow: false, silent: false });
 
   if (state.eventsTimerId) clearInterval(state.eventsTimerId);
@@ -8031,7 +8045,7 @@ function openEventsModal() {
   }, REFRESH_INTERVAL_SEC * 1000);
 }
 
-function closeEventsModal() {
+function closeEventsModal({ fromProModules = false, focusMap = false } = {}) {
   state.eventsModalOpen = false;
   eventsUserTouching = false;
   eventsDeferredSilentRender = false;
@@ -8044,6 +8058,9 @@ function closeEventsModal() {
     state.eventsTimerId = null;
   }
   el.eventsModal?.classList.add('hidden');
+  if (!fromProModules && proModules?.isModuleOpen?.()) {
+    proModules.closeModule({ focusMap, fromEvents: true });
+  }
 }
 
 function changeEventsDay(nextOffset) {
@@ -8065,9 +8082,8 @@ function handleEventsTimelineClick(e) {
   const entry = state.eventsClickTargets[idx];
   if (!entry) return;
   haptic('light');
-  closeEventsModal();
-
   const target = entry.busTarget;
+  closeEventsModal({ focusMap: Boolean(target?.coche) });
   if (target?.coche) {
     // If Modo Libre is active and this bus chip is live on the map, fly straight to it identically to Modo Libre roster!
     const liveCityBus = state.allFleetMode
@@ -14977,10 +14993,11 @@ function bindEvents() {
   });
 
   el.btnEventsTimeline?.addEventListener('click', () => openEventsModal());
-  el.btnCloseEventsModal?.addEventListener('click', closeEventsModal);
-  el.eventsModal?.addEventListener('click', (e) => {
-    if (e.target === el.eventsModal) closeEventsModal();
+  el.btnEventsRefresh?.addEventListener('click', () => {
+    haptic('light');
+    loadEventsTimelineData({ forceBundle: true, scrollToNow: false, silent: false });
   });
+  el.btnCloseEventsModal?.addEventListener('click', () => closeEventsModal({ focusMap: true }));
   el.btnEventsPrevDay?.addEventListener('click', () => changeEventsDay(state.eventsDayOffset - 1));
   el.btnEventsNextDay?.addEventListener('click', () => changeEventsDay(state.eventsDayOffset + 1));
   el.btnEventsTodayReset?.addEventListener('click', () => {
@@ -15812,7 +15829,8 @@ async function init() {
         codLinea: Number(codigoLinea) || 0
       });
     },
-    openEvents: () => openEventsModal(),
+    openEvents: (opts) => openEventsModal(opts),
+    closeEvents: (opts) => closeEventsModal(opts),
     openTab: (tab) => {
       switchTab(tab);
       if (isBottomSheetLayout() && state.sheetIndex === 0) setSheetIndex(1, { silent: true });

@@ -367,7 +367,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('Direct'), 'index.html should contain Direct brand');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v132') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js') && sw.includes('./js/pro-modules.js'), 'sw.js should have direct-gps-v132, direct-gps-data-v8, text-format.js & pro-modules.js');
+    assert.ok(sw.includes('direct-gps-v133') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js') && sw.includes('./js/pro-modules.js'), 'sw.js should have direct-gps-v133, direct-gps-data-v8, text-format.js & pro-modules.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -552,7 +552,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
   assert.ok(cssSrc.includes('.fleet-roster-right:empty'), '.fleet-roster-right:empty must collapse when unused');
   assert.ok(cssSrc.includes('overflow-wrap: anywhere;'), '.fleet-roster-* text must wrap cleanly without horizontal overflow');
 
-  assert.ok(workerSrc.includes("version: '4.0.2'"), 'worker /api/health version must be 4.0.2');
+  assert.ok(workerSrc.includes("version: '4.0.3'"), 'worker /api/health version must be 4.0.3');
   assert.ok(workerSrc.includes('_saveCronMeta('), 'worker must bundle cron metadata into single row');
   assert.ok(workerSrc.includes('outside-scan-windows'), 'worker must skip horarios outside 03:00-04:30 & 15:00-16:00 ART');
   assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 90000'), 'worker must cache /api/flota-resumen DO reads for 90s');
@@ -617,7 +617,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
 
   const healthRes = await workerMod.default.fetch(new Request('https://worker.test/api/health'), {}, {});
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.version, '4.0.2');
+  assert.equal(healthJson.version, '4.0.3');
   assert.equal(healthJson.autoFleetScan.retentionDays, 3);
   assert.deepEqual(healthJson.autoHorariosScan.scheduleWindows, ['03:00-04:30 ART', '15:00-16:00 ART']);
 
@@ -2272,7 +2272,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v4.0.2'
+      'v4.0.3'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v4.0.2'",
+      "version: 'v4.0.3'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -3039,7 +3039,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   };
   const healthStatsRes = await workerMod333.default.fetch(new Request('https://worker.test/api/health?stats=1'), statsEnv, {});
   const healthStatsJson = await healthStatsRes.json();
-  assert.strictEqual(healthStatsJson.version, '4.0.2');
+  assert.strictEqual(healthStatsJson.version, '4.0.3');
   assert.ok(healthStatsJson.doStats?.ok && healthStatsJson.doStats?.stats?.doRequests >= 20, '/api/health?stats=1 must expose live DO stats');
 
   // 5) runLiveCityHubSweep DO ingest throttle: 1st sweep sends to DO, 2nd sweep (10s later, same driver) skips DO, 3rd sweep (relevo) sends immediately!
@@ -3471,11 +3471,11 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.ok(strXml400.includes('<string name="app_name">Direct</string>'), 'Android strings.xml app_name must be Direct');
   assert.ok(bgXml400.includes('#C80000'), 'Android adaptive icon background must be Direct Crimson #C80000');
   assert.strictEqual(JSON.parse(capCfg400).appName, 'Direct');
-  assert.strictEqual(JSON.parse(verJson400).version, '4.0.2');
-  assert.strictEqual(JSON.parse(verJson400).versionCode, 402);
+  assert.strictEqual(JSON.parse(verJson400).version, '4.0.3');
+  assert.strictEqual(JSON.parse(verJson400).versionCode, 403);
   assert.ok(iconSvg400.includes('#C8000F') && iconSvg400.includes('fill-rule="evenodd"'), 'docs/icon.svg must be new Direct geometric crimson logo');
 
-  // 1b) v4.0.1/v4.0.2 Minimal AppBar, Drawer Quick Controls, Fixed Mobile Bar & Android <select> Splash-Leak Regression Guard
+  // 1b) v4.0.1/v4.0.2/v4.0.3 Minimal AppBar, Drawer Quick Controls, Fixed Mobile Bar, Fullscreen Eventos & Android <select> Splash-Leak Regression Guard
   const topBarMatch = idx400.match(/<header class="top-bar"[\s\S]*?<\/header>/);
   const drawerMatch = idx400.match(/<aside id="nav-drawer"[\s\S]*?<\/aside>/);
   assert.ok(topBarMatch && drawerMatch, 'index.html must contain top-bar and nav-drawer landmarks');
@@ -3494,15 +3494,29 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
     'index.html must include fixed mobile Mapa tab, zero-FOUC body class, and 3-column settings-tabs-bar'
   );
   assert.ok(
+    idx400.includes('id="events-modal" class="pro-module-overlay events-module-overlay hidden"') &&
+      !idx400.includes('id="events-modal" class="modal-backdrop') &&
+      idx400.includes('id="btn-events-refresh"'),
+    'v4.0.3 regression: Eventos globales (#events-modal) must be a full-screen .pro-module-overlay workspace (NOT a popup .modal-backdrop)'
+  );
+  const proModSrc403 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'pro-modules.js'), 'utf8');
+  assert.ok(
+    proModSrc403.includes("eventos: 'Eventos globales'") &&
+      proModSrc403.includes("if (kind === 'eventos')") &&
+      proModSrc403.includes("dest === 'eventos'"),
+    'v4.0.3 regression: pro-modules.js must manage Eventos globales as a first-class full-screen module'
+  );
+  assert.ok(
     css400.includes('body.mobile-full-panel') &&
       css400.includes('body.mobile-radar-split') &&
       css400.includes('body.mobile-map-mode') &&
       css400.includes('.dock-mobile-strip {\n    display: none !important;') &&
       css400.includes('.nav-drawer-hero::after') &&
       css400.includes('body.pro-module-open .pro-module-overlay') &&
+      css400.includes('.events-module-shell') &&
       css400.includes('.settings-tabs-bar') &&
       css400.includes('.pro-select option'),
-    'styles.css must implement fixed mobile layout modes, dock Pro Modules cleanly above fixed bottom bar, style settings-tabs-bar and <select> options'
+    'styles.css must implement fixed mobile layout modes, fullscreen Eventos module, dock Pro Modules cleanly above fixed bottom bar, style settings-tabs-bar and <select> options'
   );
   const androidStylesXml = await fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'res', 'values', 'styles.xml'), 'utf8');
   assert.ok(
@@ -3699,7 +3713,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.deepStrictEqual(drvDir.rows[0].otherLines, ['106A']);
   assert.deepStrictEqual(drvDir.rows[0].otherCars, ['2905']);
 
-  console.log('  ✓ Verified v4.0.2 Direct (Android <select> splash fix, AMOLED dark/light polish, no FAB/tab overlap in Pro Modules, 1-row Settings tabs, full-width Search & all v4.0.1 features)');
+  console.log('  ✓ Verified v4.0.3 Direct (fullscreen Eventos globales module, Android <select> splash fix, AMOLED dark/light polish, flat 5-tab bar in Pro Modules & all v4.0.x features)');
 }
 
 
