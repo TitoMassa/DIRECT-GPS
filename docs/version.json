@@ -1,11 +1,11 @@
 {
-  "version": "4.0.1",
-  "versionCode": 401,
+  "version": "4.0.2",
+  "versionCode": 402,
   "releaseDate": "2026-12-02",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.1/DIRECT-GPS-v4.0.1-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.1",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.2/DIRECT-GPS-v4.0.2-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.2",
   "notes": [
-    "Menú inferior fijo de 5 accesos (Mapa, Radar, Líneas, Cercanas y Favoritas) sin despliegues incómodos ni solapamientos de botones, cuidando que toda la información entre sin desbordar la pantalla",
-    "Barra superior roja ultra limpia y controles rápidos en el menú lateral izquierdo (Seguimiento GPS, Flota en calle, Alertas sonoras, Mapa nocturno, Ajustes y Acerca de), además de corrección de nombres de paradas en Cruces de puntos de paso"
+    "Corregido el bug visual de Android donde los selectores desplegables (Cruces de puntos de paso, Líneas y Filtros) mostraban filas gigantes con la pantalla de inicio de Direct de fondo",
+    "Módulos operativos perfectamente encuadrados arriba del menú inferior fijo (sin botón rojo tapando Favoritas), subtítulos sin cortes, buscador superior limpio y pestañas de Ajustes alineadas en una sola fila"
   ]
 }

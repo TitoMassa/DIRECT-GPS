@@ -4997,7 +4997,7 @@ export default {
         }
         return jsonResponse({
           ok: true,
-          version: '4.0.1',
+          version: '4.0.2',
           service: 'DIRECT GPS · Cloudflare SOAP Proxy',
           fleetMemory: env?.FLEET_MEMORY ? 'durable-object-sqlite' : 'memory',
           autoFleetScan: {

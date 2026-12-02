@@ -254,7 +254,7 @@ export function buildCrucesPuntosPaso({
   if (orderedStops.length >= 4) {
     const mid = stops[Math.floor(orderedStops.length / 2)];
     if (mid && mid.id !== stops[0]?.id) {
-      const shortMid = mid.nombre.length > 22 ? `${mid.nombre.slice(0, 21).trimEnd()}…` : mid.nombre;
+      const shortMid = mid.nombre.length > 17 ? `${mid.nombre.slice(0, 16).trimEnd()}…` : mid.nombre;
       quickStops.push({ id: mid.id, label: `Centro · ${shortMid}` });
     }
   }
@@ -1076,19 +1076,20 @@ export function createProModulesController(deps) {
     if (!moduleSub) return;
     const isRealOffline = Boolean(deps.isOffline?.() || modState.bundleIsOffline);
     const isFallback = Boolean(!isRealOffline && modState.bundleIsFallback);
-    const clock = formatClockArt(modState.bundleSavedAt || Date.now());
+    const clock = formatClockArt(modState.bundleSavedAt || Date.now()).slice(0, 5);
     if (isRealOffline) {
-      moduleSub.textContent = `${prefix} · Sin conexión · Caché local${clock ? ` (${clock})` : ''}`;
+      moduleSub.textContent = `${prefix} · Sin conexión${clock ? ` · ${clock}` : ''}`;
     } else if (isFallback) {
-      moduleSub.textContent = `${prefix} · En vivo + respaldo local${clock ? ` (${clock})` : ''}`;
+      moduleSub.textContent = `${prefix} · En vivo + respaldo local${clock ? ` · ${clock}` : ''}`;
     } else {
-      moduleSub.textContent = `${prefix} · En vivo cada 10 s${clock ? ` · Act. ${clock}` : ''}`;
+      moduleSub.textContent = `${prefix} · En vivo${clock ? ` · ${clock}` : ''}`;
     }
   }
 
   function renderActiveModule() {
     if (!overlay || !moduleBody || !modState.activeModule) return;
     if (moduleTitle) moduleTitle.textContent = MODULE_TITLES[modState.activeModule] || 'Direct';
+    btnModuleRefresh?.classList.toggle('hidden', modState.activeModule === 'sabana');
     updateTopBarTitle();
 
     if (modState.loading) {
@@ -1122,7 +1123,7 @@ export function createProModulesController(deps) {
       resolveUnitServiceMeta: deps.resolveUnitServiceMeta
     });
 
-    renderStatusSubtitle(`${kpi.total} vehículos activos`);
+    renderStatusSubtitle(`${kpi.total} en línea`);
 
     const normQ = normSearch(modState.estadoQuery);
     const filtered = rows.filter((r) => {
@@ -1253,7 +1254,8 @@ export function createProModulesController(deps) {
     });
 
     modState.crucesStopId = built.selectedStopId;
-    renderStatusSubtitle(`${navInfo.main} · ${navInfo.tipoLabel}`);
+    const shortNavMain = String(navInfo.main || '').replace(/^Hoy\s*·\s*/i, '');
+    renderStatusSubtitle(`${shortNavMain} · ${navInfo.tipoLabel}`);
 
     const filteredRows =
       modState.crucesService === 'ALL'
@@ -1461,7 +1463,7 @@ export function createProModulesController(deps) {
       getLineColor: deps.getLineColor
     });
 
-    renderStatusSubtitle(`${kpi.total} coches registrados (3 días)`);
+    renderStatusSubtitle(`${kpi.total} coches (3d)`);
 
     const normQ = normSearch(modState.vehQuery);
     let filtered = rows.filter((r) => {
@@ -1591,7 +1593,7 @@ export function createProModulesController(deps) {
       getLineColor: deps.getLineColor
     });
 
-    renderStatusSubtitle(`${kpi.total} choferes registrados (3 días)`);
+    renderStatusSubtitle(`${kpi.total} choferes (3d)`);
 
     const normQ = normSearch(modState.perQuery);
     let filtered = rows.filter((r) => {
@@ -1714,7 +1716,7 @@ export function createProModulesController(deps) {
     const normQ = normSearch(modState.sabanaQuery);
     const filtered = lineas.filter((l) => !normQ || normSearch(`${l.descripcion} ${l.codigo}`).includes(normQ));
     if (moduleSub) {
-      moduleSub.textContent = 'Elegí una línea para abrir su Sábana Horaria 24h, cabeceras y exportación PNG/JPG';
+      moduleSub.textContent = 'Elegí una línea para ver su grilla 24h';
     }
     const targets = [];
     const cardsHtml = filtered
@@ -1758,6 +1760,7 @@ export function createProModulesController(deps) {
     modState.loading = kind !== 'sabana';
     overlay?.classList.remove('hidden');
     document.body.classList.add('pro-module-open');
+    if (moduleBody) moduleBody.scrollTop = 0;
     updateDrawerBadges();
     renderActiveModule();
 
@@ -1770,11 +1773,7 @@ export function createProModulesController(deps) {
       modState.loading = false;
       if (modState.activeModule === kind) {
         renderActiveModule();
-        if (kind === 'cruces') {
-          requestAnimationFrame(() => {
-            moduleBody?.querySelector('#pro-cruces-now-row')?.scrollIntoView({ behavior: 'auto', block: 'center' });
-          });
-        }
+        if (moduleBody) moduleBody.scrollTop = 0;
       }
     }
 

@@ -459,6 +459,15 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v4.0.2',
+    date: '02/12/2026 · 07:55 hs',
+    items: [
+      '<strong>Selectores desplegables nativos de Android corregidos:</strong> se eliminó la herencia de la pantalla de inicio (<code>@drawable/splash</code>) en el tema de Android que hacía aparecer filas gigantes con el logo rojo de Direct detrás de cada opción en <strong>Cruces de puntos de paso</strong>, <strong>Estado actual</strong>, <strong>Vehículos</strong> y <strong>Personas</strong>.',
+      '<strong>Módulos operativos encuadrados sobre el menú inferior fijo:</strong> los módulos del menú izquierdo ahora terminan limpios justo arriba de la barra fija de 5 pestañas (permitiendo cambiar directo a <strong>Mapa</strong>, <strong>Radar</strong>, <strong>Líneas</strong>, <strong>Cercanas</strong> o <strong>Favoritas</strong> en 1 toque), sin botón rojo solapado sobre <strong>Favoritas</strong> ni subtítulos recortados.',
+      '<strong>Pulido visual general (Claro y AMOLED):</strong> buscador superior a ancho completo sin borde rojo atravesando la lupa, nombres de calles formateados en resultados del catálogo, pestañas de <strong>Ajustes</strong> (<em>Apariencia / Alertas / Sistema</em>) en una sola fila y apertura limpia desde arriba en <strong>Cruces</strong> y <strong>Sábana Horaria</strong>.'
+    ]
+  },
+  {
     version: 'v4.0.1',
     date: '02/12/2026 · 04:55 hs',
     items: [
@@ -14382,6 +14391,8 @@ function renderSearchDropdownItems(results, isSearchingServer = false) {
         const res = results[Number(item.dataset.resIdx)];
         closeSearchDropdown();
         el.globalSearch.value = '';
+        el.btnSearchClear?.classList.add('hidden');
+        proModules?.toggleSearchCapsule?.(false);
         res?.action();
       });
     });
@@ -14461,7 +14472,7 @@ function renderGlobalSearchResults(rawQuery) {
           .slice(0, 5)
           .join(', ');
         baseResults.push({
-          title: s.nombre,
+          title: formatStopName(s.nombre) || s.nombre,
           sub: linesTxt || 'Parada · Todas las líneas',
           badge: s.id,
           action: () => openStopRadar(s, '000')

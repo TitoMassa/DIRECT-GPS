@@ -62,7 +62,7 @@
         <receiver
             android:name=".DirectGpsWidgetProvider"
             android:exported="true"
-            android:label="DIRECT GPS · En vivo">
+            android:label="Direct · En vivo">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

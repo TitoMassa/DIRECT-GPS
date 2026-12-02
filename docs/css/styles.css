@@ -7507,19 +7507,44 @@ body,
   color: #ffffff !important;
 }
 
+html[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+}
+
+.settings-tabs-bar {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+
 .top-bar .quick-search-wrap {
-  margin: 0 12px 10px;
-  width: auto;
+  width: calc(100% - 20px) !important;
+  max-width: none;
+  margin: 0 10px 10px !important;
+  align-self: stretch;
   background: var(--surface-0);
   color: var(--text-1);
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: var(--radius-md);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: var(--radius-md) !important;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
 }
 
-.top-bar .quick-search-wrap .quick-search-input {
+.top-bar .quick-search-wrap:focus-within {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+}
+
+.top-bar .quick-search-wrap .quick-search-input,
+.quick-search-input:focus,
+.quick-search-input:focus-visible {
   color: var(--text-1);
   height: 38px;
+  outline: none !important;
+  border: none !important;
+  box-shadow: none !important;
 }
 
 .top-bar .quick-search-wrap .search-icon {
@@ -7527,6 +7552,9 @@ body,
 }
 
 .top-bar .search-dropdown {
+  left: 0;
+  right: 0;
+  width: 100%;
   color: var(--text-1);
 }
 
@@ -8006,6 +8034,12 @@ body:not(.pro-module-open) .direct-map-fab,
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.pro-select option {
+  background-color: var(--surface-1);
+  color: var(--text-1);
+  font-size: 14px;
+}
+
 .pro-select-sm {
   width: auto;
   height: 30px;
@@ -8018,17 +8052,17 @@ body:not(.pro-module-open) .direct-map-fab,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .pro-filter-chip {
-  height: 30px;
-  padding: 0 11px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
   background: var(--surface-1);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -8723,10 +8757,43 @@ body:not(.pro-module-open) .direct-map-fab,
     z-index: 560;
   }
 
-  /* Crimson Map FAB appears ONLY in Pro Modules where bottom bar is absent */
+  /* Mobile Pro Modules sit cleanly ABOVE the fixed 5-tab bottom bar (zero overlap, zero redundant FAB) */
+  .direct-map-fab,
   body.pro-module-open .direct-map-fab {
-    bottom: calc(18px + var(--safe-bottom));
-    right: calc(16px + var(--safe-right));
+    display: none !important;
+  }
+
+  body.pro-module-open .pro-module-overlay {
+    bottom: calc(var(--bottom-nav-h) + var(--safe-bottom));
+    z-index: 610;
+  }
+
+  body.pro-module-open .pro-module-body {
+    padding-bottom: 18px;
+  }
+
+  body.pro-module-open .transit-dock {
+    top: auto !important;
+    height: calc(var(--bottom-nav-h) + var(--safe-bottom)) !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    z-index: 640 !important;
+  }
+
+  body.pro-module-open .transit-dock .dock-panel,
+  body.pro-module-open .transit-dock .simple-mode-bar {
+    display: none !important;
+  }
+
+  body.pro-module-open .dock-tab.active {
+    background: transparent !important;
+    color: var(--text-3) !important;
+    font-weight: 600 !important;
+  }
+
+  body.pro-module-open .dock-tab.active .dock-tab-ico {
+    color: inherit !important;
   }
 
   /* Ensure Pro Module inputs/grids never overflow horizontally on 360px screens */
