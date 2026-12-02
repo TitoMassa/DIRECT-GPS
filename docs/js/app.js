@@ -88,7 +88,8 @@ import {
 } from './telemetry.js';
 import { buildArrivalSpeechMessage, buildUberProgressLine } from './ride-mode.js';
 import { createUiExtras } from './ui-extras.js';
-import { createAppUpdater } from './updater.js';
+import { createProModulesController } from './pro-modules.js';
+import { createAppUpdater, APP_VERSION } from './updater.js';
 import {
   isNative,
   initNative,
@@ -114,6 +115,7 @@ import {
 } from './native.js';
 
 const busSimulator = new BusSimulator();
+let proModules = null;
 let simRafId = null;
 let simLastFrameMs = 0;
 let simLastDomMs = 0;
@@ -124,7 +126,7 @@ const arrivalRowCache = new Map(); // busKey -> HTMLElement (with ._refs)
 let filterStripSig = '';
 
 const STORAGE_FAVS_KEY = 'direct_gps_favs_v2';
-const STORAGE_THEME_KEY = 'direct_gps_theme_v1';
+const STORAGE_THEME_KEY = 'direct_theme_v4';
 const STORAGE_SOUND_KEY = 'direct_gps_sound_v1';
 const STORAGE_ARMED_ALERTS_KEY = 'directgps_armed_alerts_v1';
 
@@ -174,7 +176,7 @@ const state = {
   eventsTimerId: null,
   eventsClickTargets: [],
 
-  themeColor: '#12161a',
+  themeColor: '#ffffff',
   dockExpanded: false,
   sheetIndex: 1, // 0 = peek (mapa), 1 = half, 2 = full
   desktopCollapsed: false,
@@ -456,6 +458,16 @@ const el = {
 };
 
 const CHANGELOG_ENTRIES = [
+  {
+    version: 'v4.0.0',
+    date: '02/12/2026 · 01:00 hs',
+    items: [
+      '<strong>Nueva identidad — Direct:</strong> nuevo nombre simple (<strong>Direct</strong>), nuevo ícono geométrico en carmesí y blanco para Android y web, nueva pantalla de bienvenida y rediseño integral inspirado en <strong>Smart Move Pro</strong> con barra superior roja, menú lateral deslizable con arte geométrico y botón flotante circular de <strong>Mapa</strong>.',
+      '<strong>Nuevo módulo «Estado actual»:</strong> tablero operativo en vivo de toda la flota circulando en las 26 líneas con indicadores instantáneos (en línea, en horario, atrasados, adelantados, adaptados y última vuelta), filtros rápidos y salto directo al mapa.',
+      '<strong>Nuevo módulo «Cruces de puntos de paso»:</strong> elegí cualquier línea, bandera y parada o cabecera (incluyendo <em>Salida cabecera</em>, <em>Centro</em> y <em>Llegada cabecera</em>) para consultar la tabla cronológica completa de horarios programados, paso real/estimado en vivo, desvío, servicio, turno, coche y chofer (hoy, historial y próximos 7 días).',
+      '<strong>Nuevos «Módulo vehículos» y «Módulo personas» + acceso directo a «Sábana Horaria»:</strong> directorios globales de todos los internos (<code>#coche</code>) y todos los choferes de las 26 líneas (en vivo + historial de 3 días) con ficha histórica, seguimiento en Favoritos y salto directo al mapa.'
+    ]
+  },
   {
     version: 'v3.3.4',
     date: '01/12/2026 · 13:30 hs',
@@ -2421,31 +2433,29 @@ function showToast(message, type = 'info', duration = 3200, { silent = false } =
 // Theme: Tactile Spatial Palette + Pure AMOLED + Automatic WCAG Contrast
 // ============================================================================
 const THEME_PRESETS = [
-  { name: 'Carbón Mineral', hex: '#12161a', tag: 'Predet.' },
+  { name: 'Direct Claro', hex: '#ffffff', tag: 'Predet.' },
+  { name: 'Papel Técnico', hex: '#f4f7fa', tag: 'Claro' },
+  { name: 'Piedra Clara', hex: '#edf0f4', tag: 'Claro' },
+  { name: 'Arena Cálida', hex: '#f7f3ea', tag: 'Claro' },
+  { name: 'Carbón Direct', hex: '#12161a', tag: 'Oscuro' },
   { name: 'Negro AMOLED', hex: '#000000', tag: 'AMOLED' },
   { name: 'Obsidiana', hex: '#10141c', tag: 'Oscuro' },
   { name: 'Grafito Cálido', hex: '#18181b', tag: 'Oscuro' },
-  { name: 'Verde Río', hex: '#0b1d17', tag: 'Oscuro' },
-  { name: 'Azul Atlántico', hex: '#0b192c', tag: 'Oscuro' },
-  { name: 'Café Espresso', hex: '#1d1511', tag: 'Oscuro' },
   { name: 'Terracota Noche', hex: '#231114', tag: 'Oscuro' },
-  { name: 'Papel Técnico', hex: '#f4f7fa', tag: 'Claro' },
-  { name: 'Blanco Puro', hex: '#ffffff', tag: 'Claro' },
-  { name: 'Arena Cálida', hex: '#f7f3ea', tag: 'Claro' },
-  { name: 'Menta Suave', hex: '#e8f8f0', tag: 'Claro' },
-  { name: 'Celeste Suave', hex: '#e8f3ff', tag: 'Claro' },
-  { name: 'Piedra Clara', hex: '#edf0f4', tag: 'Claro' }
+  { name: 'Azul Atlántico', hex: '#0b192c', tag: 'Oscuro' },
+  { name: 'Verde Río', hex: '#0b1d17', tag: 'Oscuro' },
+  { name: 'Café Espresso', hex: '#1d1511', tag: 'Oscuro' }
 ];
 
 function normalizeHexColor(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'dark') return '#12161a';
-  if (s === 'light') return '#f4f7fa';
+  if (s === 'light') return '#ffffff';
   if (/^#[0-9a-f]{6}$/.test(s)) return s;
   if (/^#[0-9a-f]{3}$/.test(s)) {
     return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
   }
-  return '#12161a';
+  return '#ffffff';
 }
 
 function hexToRgb(hex) {
@@ -2502,16 +2512,16 @@ function applyTheme(colorOrLegacy) {
         '--surface-3': '#202529',
         '--surface-hover': '#1d2125',
         '--surface-active': '#282d33',
-        '--surface-glass': 'rgba(0, 0, 0, 0.90)',
+        '--surface-glass': 'rgba(0, 0, 0, 0.92)',
         '--border': 'rgba(255, 255, 255, 0.14)',
         '--border-strong': 'rgba(255, 255, 255, 0.26)',
         '--inset-rim': 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
         '--text-1': '#ffffff',
         '--text-2': 'rgba(255, 255, 255, 0.80)',
         '--text-3': 'rgba(255, 255, 255, 0.58)',
-        '--accent': '#10b981',
-        '--accent-soft': 'rgba(16, 185, 129, 0.20)',
-        '--accent-ink': '#021b12',
+        '--accent': '#ef233c',
+        '--accent-soft': 'rgba(239, 35, 60, 0.22)',
+        '--accent-ink': '#ffffff',
         '--info': '#22d3ee',
         '--info-soft': 'rgba(34, 211, 238, 0.18)',
         '--ok': '#22c55e',
@@ -2527,22 +2537,22 @@ function applyTheme(colorOrLegacy) {
       }
     : isLight
       ? {
-          '--bg-canvas': mixHex(hex, '#0f172a', 0.06),
+          '--bg-canvas': mixHex(hex, '#0f172a', 0.045),
           '--surface-0': hex,
-          '--surface-1': mixHex(hex, '#0f172a', 0.042),
-          '--surface-2': mixHex(hex, '#0f172a', 0.085),
-          '--surface-3': mixHex(hex, '#0f172a', 0.13),
-          '--surface-hover': mixHex(hex, '#0f172a', 0.115),
-          '--surface-active': mixHex(hex, '#0f172a', 0.165),
-          '--surface-glass': `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.90)`,
-          '--border': 'rgba(12, 19, 32, 0.10)',
-          '--border-strong': 'rgba(12, 19, 32, 0.20)',
-          '--inset-rim': 'inset 0 1px 0 rgba(255, 255, 255, 0.82)',
-          '--text-1': '#0c1320',
-          '--text-2': 'rgba(12, 19, 32, 0.76)',
-          '--text-3': 'rgba(12, 19, 32, 0.56)',
-          '--accent': '#059669',
-          '--accent-soft': 'rgba(5, 150, 105, 0.14)',
+          '--surface-1': mixHex(hex, '#0f172a', 0.036),
+          '--surface-2': mixHex(hex, '#0f172a', 0.072),
+          '--surface-3': mixHex(hex, '#0f172a', 0.115),
+          '--surface-hover': mixHex(hex, '#0f172a', 0.095),
+          '--surface-active': mixHex(hex, '#0f172a', 0.145),
+          '--surface-glass': `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.95)`,
+          '--border': 'rgba(15, 23, 42, 0.09)',
+          '--border-strong': 'rgba(15, 23, 42, 0.17)',
+          '--inset-rim': 'inset 0 1px 0 rgba(255, 255, 255, 0.9)',
+          '--text-1': '#111827',
+          '--text-2': 'rgba(17, 24, 39, 0.74)',
+          '--text-3': 'rgba(17, 24, 39, 0.54)',
+          '--accent': '#c80000',
+          '--accent-soft': 'rgba(200, 0, 0, 0.11)',
           '--accent-ink': '#ffffff',
           '--info': '#0284c7',
           '--info-soft': 'rgba(2, 132, 199, 0.13)',
@@ -2550,12 +2560,12 @@ function applyTheme(colorOrLegacy) {
           '--ok-soft': 'rgba(21, 128, 61, 0.14)',
           '--warn': '#b45309',
           '--warn-soft': 'rgba(180, 83, 9, 0.14)',
-          '--late': '#be123c',
-          '--late-soft': 'rgba(190, 18, 60, 0.14)',
-          '--shadow-island': '0 18px 42px -12px rgba(12, 19, 32, 0.20), 0 4px 12px rgba(12, 19, 32, 0.08)',
-          '--shadow-float': '0 12px 30px -8px rgba(12, 19, 32, 0.17), 0 2px 6px rgba(12, 19, 32, 0.08)',
-          '--shadow-md': '0 6px 18px -4px rgba(12, 19, 32, 0.14)',
-          '--shadow-sm': '0 2px 8px rgba(12, 19, 32, 0.09)'
+          '--late': '#c80000',
+          '--late-soft': 'rgba(200, 0, 0, 0.12)',
+          '--shadow-island': '0 14px 36px -10px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(15, 23, 42, 0.08)',
+          '--shadow-float': '0 10px 26px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08)',
+          '--shadow-md': '0 6px 16px -4px rgba(15, 23, 42, 0.13)',
+          '--shadow-sm': '0 2px 7px rgba(15, 23, 42, 0.08)'
         }
       : {
           '--bg-canvas': mixHex(hex, '#000000', 0.22),
@@ -2565,16 +2575,16 @@ function applyTheme(colorOrLegacy) {
           '--surface-3': mixHex(hex, '#ffffff', 0.155),
           '--surface-hover': mixHex(hex, '#ffffff', 0.135),
           '--surface-active': mixHex(hex, '#ffffff', 0.19),
-          '--surface-glass': `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.88)`,
+          '--surface-glass': `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.92)`,
           '--border': 'rgba(255, 255, 255, 0.10)',
           '--border-strong': 'rgba(255, 255, 255, 0.20)',
           '--inset-rim': 'inset 0 1px 0 rgba(255, 255, 255, 0.065)',
           '--text-1': '#f5f7fa',
           '--text-2': 'rgba(245, 247, 250, 0.78)',
           '--text-3': 'rgba(245, 247, 250, 0.56)',
-          '--accent': '#10b981',
-          '--accent-soft': 'rgba(16, 185, 129, 0.17)',
-          '--accent-ink': '#031c13',
+          '--accent': '#e11d2e',
+          '--accent-soft': 'rgba(225, 29, 46, 0.18)',
+          '--accent-ink': '#ffffff',
           '--info': '#06b6d4',
           '--info-soft': 'rgba(6, 182, 212, 0.17)',
           '--ok': '#4ade80',
@@ -2583,21 +2593,21 @@ function applyTheme(colorOrLegacy) {
           '--warn-soft': 'rgba(251, 191, 36, 0.17)',
           '--late': '#fb7185',
           '--late-soft': 'rgba(251, 113, 133, 0.18)',
-          '--shadow-island': '0 20px 48px -12px rgba(0, 0, 0, 0.68), 0 4px 14px rgba(0, 0, 0, 0.42)',
-          '--shadow-float': '0 14px 34px -8px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.36)',
-          '--shadow-md': '0 8px 22px -4px rgba(0, 0, 0, 0.48)',
-          '--shadow-sm': '0 3px 10px rgba(0, 0, 0, 0.34)'
+          '--shadow-island': '0 18px 42px -12px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.36)',
+          '--shadow-float': '0 12px 30px -8px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32)',
+          '--shadow-md': '0 6px 18px -4px rgba(0, 0, 0, 0.44)',
+          '--shadow-sm': '0 2px 8px rgba(0, 0, 0, 0.30)'
         };
 
   for (const [prop, val] of Object.entries(vars)) {
     root.style.setProperty(prop, val);
   }
 
-  el.metaThemeColor?.setAttribute('content', hex);
+  el.metaThemeColor?.setAttribute('content', '#C80000');
   el.btnThemeToggle?.setAttribute('aria-label', `Color de fondo actual ${hex.toUpperCase()}. Tocá para cambiar`);
   if (el.themeCustomColor) el.themeCustomColor.value = hex;
   if (el.themeCustomHex) el.themeCustomHex.textContent = hex.toUpperCase();
-  setSystemBarsTheme(isLight ? 'light' : 'dark', hex);
+  setSystemBarsTheme('dark', '#a30000');
   renderThemeSwatches();
   uiExtras?.syncAutoMapStyle();
 }
@@ -2660,6 +2670,7 @@ function saveFavorites() {
   localStorage.setItem(STORAGE_FAVS_KEY, JSON.stringify(state.favorites));
   updateFavStarButton();
   renderFavorites();
+  proModules?.syncLiveBadge();
   if (!state.activeStop) {
     renderRadarWelcome();
   }
@@ -3582,7 +3593,7 @@ function resetToWelcome() {
   switchTab('radar');
   renderRadarWelcome();
   syncKeepAwake();
-  announce('Inicio de DIRECT GPS. Elegí una parada para iniciar.');
+  announce('Inicio de Direct. Elegí una parada para iniciar.');
 }
 
 // ============================================================================
@@ -5154,7 +5165,7 @@ function handleArribosListClick(e) {
           checkProximityAlerts();
         }
         if (!ok && isNative) {
-          showToast('Activá las notificaciones de DIRECT GPS para recibir el aviso con la app cerrada', 'warn', 4500);
+          showToast('Activá las notificaciones de Direct para recibir el aviso con la app cerrada', 'warn', 4500);
         }
       });
     }
@@ -7193,6 +7204,7 @@ async function refreshAllFleetBuses({ fit = false, silent = true } = {}) {
     reconcileCityFleetSim(state.allFleetBuses);
     transitMap.updateAllFleetBuses(state.allFleetBuses, { selectedBusKey: state.selectedBusKey, simulateMode: state.simulateMode });
     updateAllFleetButtonUi();
+    proModules?.syncLiveBadge();
     if (state.allFleetRosterOpen) renderAllFleetRoster();
     if (state.simulateMode && state.allFleetBuses.length > 0) {
       startSimLoop();
@@ -15039,7 +15051,7 @@ function bindEvents() {
   el.btnPwaInstall?.addEventListener('click', async () => {
     const outcome = await promptPwaInstall();
     if (outcome === 'accepted') {
-      showToast('DIRECT GPS instalado como app (PWA)', 'success', 2600);
+      showToast('Direct instalado como app (PWA)', 'success', 2600);
       el.changelogPwaBar?.classList.add('hidden');
     } else if (outcome === 'unavailable') {
       showToast('Usá el menú de tu navegador → "Instalar aplicación"', 'info', 3000);
@@ -15283,6 +15295,7 @@ function bindEvents() {
     if (e.key === '/' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       if (state.desktopCollapsed) setDesktopCollapsed(false, { silent: true });
+      proModules?.toggleSearchCapsule(true);
       el.globalSearch?.focus();
       return;
     }
@@ -15557,6 +15570,11 @@ function resumeRealtime() {
 
 // Layered back navigation (Escape / Android hardware Back / PWA history)
 async function handleNativeBack() {
+  const navDrawerEl = document.getElementById('nav-drawer');
+  if (navDrawerEl && navDrawerEl.classList.contains('is-open')) {
+    proModules?.closeDrawer();
+    return true;
+  }
   if (state.driverMode?.ledStopsOpen) {
     closeDriverLedStopsList();
     return true;
@@ -15567,6 +15585,10 @@ async function handleNativeBack() {
   }
   if (el.turnoLapsModal && !el.turnoLapsModal.classList.contains('hidden')) {
     closeTurnoCabeceraModal();
+    return true;
+  }
+  if (proModules?.isModuleOpen()) {
+    proModules.closeModule({ focusMap: true });
     return true;
   }
   const boardModeModalEl = document.getElementById('board-mode-modal');
@@ -15739,10 +15761,7 @@ async function handleDeepLink(link) {
 }
 
 async function init() {
-  const prefersLight =
-    typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-color-scheme: light)').matches;
-  const savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || (prefersLight ? '#f4f7fa' : '#12161a');
+  const savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || '#ffffff';
   applyTheme(savedTheme);
 
   const launchLink = await initNative({
@@ -15775,8 +15794,8 @@ async function init() {
   const changelogSubEl = document.getElementById('changelog-modal-sub');
   if (changelogSubEl) {
     changelogSubEl.textContent = isNative
-      ? 'DIRECT GPS · App Nativa Android'
-      : 'DIRECT GPS · Corrientes en vivo';
+      ? 'Direct · App Nativa Android'
+      : 'Direct · Corrientes en vivo';
   }
 
   loadFavorites();
@@ -15784,6 +15803,117 @@ async function init() {
   createAppUpdater({ showToast });
   bindEvents();
   updateSignalPill();
+
+  // Direct v4.0.0 Smart Move Pro Navigation Drawer, Map FAB & Operational Modules
+  proModules = createProModulesController({
+    api,
+    appVersion: APP_VERSION,
+    getLineas: () => state.lineas,
+    getActiveLineCode: () => Number(state.drill?.linea?.codigo || (state.filterLine !== 'ALL' ? state.filterLine : 0)) || 0,
+    getAllFleetBuses: () => state.allFleetBuses,
+    getLiveFleetCount: () => state.allFleetBuses.length,
+    getFavoritesCount: () => state.favorites.length,
+    isOffline: () => state.isOffline,
+    isPaused: () => state.isAppPaused,
+    getLineColor,
+    haptic,
+    getArgentinaDayKey,
+    getArgentinaSecOfDay,
+    formatScheduledSec,
+    shiftDayKey: (baseKey, offsetDays) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(baseKey || ''));
+      const baseMs = m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0) : Date.now();
+      const d = new Date(baseMs + (Number(offsetDays) || 0) * 86400_000);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    },
+    getTipoDiaForDayKey,
+    formatDayNavLabel: (dk, todayKey, offset) => formatEventsDayNavLabel(dk, todayKey, offset),
+    computeLineScheduledFleetSummary,
+    buildFlotaDayAssignments,
+    sanitizeLiveFleetAgainstSchedule,
+    openLineSabana: (linea) => {
+      if (!linea) return;
+      switchTab('lineas');
+      state.recorridoView.viewMode = 'grilla';
+      openLineRecorrido(linea, { drawOnMap: true });
+    },
+    focusUnitOnMap: (target) => {
+      if (!target) return;
+      const liveCityBus = state.allFleetBuses.find(
+        (b) =>
+          Number(b.codigoLinea) === Number(target.codigoLinea) &&
+          String(b.identificadorCoche || b.coche || '').trim() === String(target.coche || '').trim()
+      );
+      if (liveCityBus && state.allFleetMode) {
+        openAllFleetBusInspector(liveCityBus.key);
+        return;
+      }
+      locateFleetUnitOnMap({
+        codLinea: target.codigoLinea,
+        lineName: target.lineName || '',
+        coche: target.coche || '',
+        choferNombre: target.choferNombre || '',
+        choferLegajo: target.choferLegajo || '',
+        esAdaptado: Boolean(target.esAdaptado),
+        lat: target.lat ?? null,
+        lng: target.lng ?? null,
+        bandera: target.bandera || '',
+        desvioRaw: target.desvioRaw || '',
+        desvioSec: target.desvioSec || 0,
+        enLineaAhora: Boolean(target.enLineaAhora)
+      });
+    },
+    openProfile: ({ type, coche, choferNombre, choferLegajo, codigoLinea }) => {
+      const id = type === 'coche' ? coche : choferNombre || choferLegajo;
+      if (!id) return;
+      const lineObj = state.lineas.find((l) => Number(l.codigo) === Number(codigoLinea));
+      uiExtras?.openEntityProfileModal(type, id, {
+        codLinea: Number(codigoLinea) || 0,
+        lineName: lineObj?.descripcion || ''
+      });
+    },
+    isFavCar: (coche) => Boolean(uiExtras?.isEntityFavorite('coche', coche)),
+    toggleFavCar: ({ coche, codigoLinea, lineName }) => {
+      uiExtras?.toggleEntityFavorite({
+        type: 'coche',
+        id: String(coche),
+        label: `Coche #${coche}`,
+        lineName: lineName || '',
+        codLinea: Number(codigoLinea) || 0
+      });
+    },
+    isFavDriver: (nombre) => Boolean(uiExtras?.isEntityFavorite('chofer', nombre)),
+    toggleFavDriver: ({ choferNombre, choferLegajo, codigoLinea, lineName }) => {
+      uiExtras?.toggleEntityFavorite({
+        type: 'chofer',
+        id: String(choferNombre || choferLegajo),
+        label: String(choferNombre || choferLegajo),
+        sub: choferLegajo ? `Legajo ${choferLegajo}` : '',
+        lineName: lineName || '',
+        codLinea: Number(codigoLinea) || 0
+      });
+    },
+    openEvents: () => openEventsModal(),
+    openTab: (tab) => {
+      switchTab(tab);
+      if (isBottomSheetLayout() && state.sheetIndex === 0) setSheetIndex(1, { silent: true });
+    },
+    openSettings: () => openThemeModal(),
+    openAbout: () => openChangelogModal(),
+    onShowMap: () => {
+      if (isBottomSheetLayout()) setSheetIndex(0, { silent: true });
+      requestAnimationFrame(() => transitMap.invalidateSize());
+    },
+    toggleMapFocus: () => {
+      if (isBottomSheetLayout()) {
+        setSheetIndex(state.sheetIndex === 0 ? 1 : 0);
+      } else {
+        setDesktopCollapsed(!state.desktopCollapsed);
+      }
+      requestAnimationFrame(() => transitMap.invalidateSize());
+    }
+  });
 
   // Pedir al abrir la app los permisos del teléfono que aún no fueron concedidos
   setTimeout(() => {

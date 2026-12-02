@@ -2666,7 +2666,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
     }
 
     private void handleStandaloneAlert(JSONObject p) {
-        String title = p.optString("title", "DIRECT GPS");
+        String title = p.optString("title", "Direct");
         String body = p.optString("body", "");
         String speech = p.optString("speechText", "");
         boolean playSound = p.optBoolean("playSound", true);
@@ -4177,7 +4177,7 @@ public class DirectGpsTripService extends Service implements TextToSpeech.OnInit
             .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-            .setContentTitle("DIRECT GPS · " + count + " colectivos en vivo")
+            .setContentTitle("Direct · " + count + " colectivos en vivo")
             .setContentText("Ordenados por cercanía (m/km)")
             .setContentIntent(buildOpenAppIntent(null))
             .build();

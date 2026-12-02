@@ -71,7 +71,7 @@ public class DirectGpsWidgetProvider extends AppWidgetProvider {
             String distPart = dist > 0 ? " · " + SpanishTtsFormatter.formatDistance(dist) : "";
             String sub = stopName + distPart;
 
-            views.setTextViewText(R.id.widget_brand, "DIRECT GPS · SEGUIMIENTO EN VIVO");
+            views.setTextViewText(R.id.widget_brand, "DIRECT · SEGUIMIENTO EN VIVO");
             views.setTextViewText(R.id.widget_sched, sched.isEmpty() ? "" : "Prog. " + sched);
             views.setTextViewText(R.id.widget_title, title);
             views.setTextViewText(R.id.widget_eta, etaTxt);
@@ -81,7 +81,7 @@ public class DirectGpsWidgetProvider extends AppWidgetProvider {
                 launch.putExtra("dgps_stop_id", stopId);
             }
         } else {
-            views.setTextViewText(R.id.widget_brand, "DIRECT GPS · CORRIENTES");
+            views.setTextViewText(R.id.widget_brand, "DIRECT · CORRIENTES");
             views.setTextViewText(R.id.widget_sched, "GPS");
             views.setTextViewText(R.id.widget_title, "Ver colectivos en vivo");
             views.setTextViewText(R.id.widget_eta, "→");

@@ -292,12 +292,12 @@ export function renderScheduleImageToCanvas(
   const subParts = [tipoLabel, serviceLabel || 'Todos los servicios'].filter(Boolean).join(' · ');
   ctx.fillText(fitText(ctx, subParts, maxTitleW), titleX, hY + 63);
 
-  // Right Brand Mark (DIRECT GPS triangle)
+  // Right Brand Mark (Direct triangle)
   const brandRightX = hX + tableW - 18;
   ctx.textAlign = 'right';
   ctx.fillStyle = palette.accent;
   ctx.font = `800 12.5px ${FONT_SANS}`;
-  ctx.fillText('▲ DIRECT GPS', brandRightX, hY + 40);
+  ctx.fillText('▲ Direct', brandRightX, hY + 40);
   ctx.fillStyle = palette.text3;
   ctx.font = `600 11px ${FONT_SANS}`;
   ctx.fillText('Corrientes Capital', brandRightX, hY + 57);
@@ -504,7 +504,7 @@ export function renderScheduleImageToCanvas(
   ctx.textAlign = 'left';
   ctx.fillStyle = palette.text3;
   ctx.font = `600 11px ${FONT_SANS}`;
-  ctx.fillText('DIRECT GPS · Corrientes · Horarios programados oficiales', hX + 4, footY + 6);
+  ctx.fillText('Direct · Corrientes · Horarios programados oficiales', hX + 4, footY + 6);
 
   const stamp = new Date().toLocaleDateString('es-AR', {
     day: '2-digit',

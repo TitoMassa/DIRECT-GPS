@@ -1,6 +1,6 @@
 {
   "appId": "ar.corrientes.directgps",
-  "appName": "DIRECT GPS",
+  "appName": "Direct",
   "webDir": "docs",
   "server": {
     "androidScheme": "https",
@@ -9,7 +9,7 @@
   },
   "android": {
     "allowMixedContent": true,
-    "backgroundColor": "#0b0d10",
+    "backgroundColor": "#C80000",
     "captureInput": true,
     "webContentsDebuggingEnabled": false
   }

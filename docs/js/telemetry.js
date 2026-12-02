@@ -1149,7 +1149,7 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
  * Formatea un resumen de texto limpio listo para compartir por WhatsApp de un Servicio / Turno.
  */
 export function formatServiceShareText(lineName, tipoLabel, serviceSummary, blocks = []) {
-  const lines = [`🚌 *DIRECT GPS · Línea ${lineName} (${tipoLabel})*`];
+  const lines = [`🚌 *Direct · Línea ${lineName} (${tipoLabel})*`];
   if (serviceSummary) {
     lines.push(`📋 *Servicio ${serviceSummary.serviceNumber}* · ${blocks.length} ${blocks.length === 1 ? 'turno' : 'turnos'}`);
   }

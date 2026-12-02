@@ -268,7 +268,7 @@ public class DirectGpsNativePlugin extends Plugin {
             Context ctx = getContext();
             Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
             intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION);
-            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Elegí el timbre de DIRECT GPS");
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Elegí el timbre de Direct");
             intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
             intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
 
@@ -379,11 +379,11 @@ public class DirectGpsNativePlugin extends Plugin {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
-            ret.put("versionName", pi.versionName != null ? pi.versionName : "3.3.4");
+            ret.put("versionName", pi.versionName != null ? pi.versionName : "4.0.0");
             ret.put("versionCode", vCode);
         } catch (Exception e) {
-            ret.put("versionName", "3.3.4");
-            ret.put("versionCode", 334);
+            ret.put("versionName", "4.0.0");
+            ret.put("versionCode", 400);
         }
         boolean batteryIgnoring = true;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -411,11 +411,11 @@ public class DirectGpsNativePlugin extends Plugin {
             Context ctx = getContext();
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
-            ret.put("versionName", pi.versionName != null ? pi.versionName : "3.3.4");
+            ret.put("versionName", pi.versionName != null ? pi.versionName : "4.0.0");
             ret.put("versionCode", vCode);
         } catch (Exception e) {
-            ret.put("versionName", "3.3.4");
-            ret.put("versionCode", 334);
+            ret.put("versionName", "4.0.0");
+            ret.put("versionCode", 400);
         }
         call.resolve(ret);
     }

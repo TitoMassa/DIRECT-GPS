@@ -1549,7 +1549,7 @@ export function createUiExtras(ctx) {
       const shared = await shareNativeImage({
         dataUrl,
         filename: `${buildExportFileName()}.${ext}`,
-        title: `Horarios DIRECT GPS · ${expCtx.linea?.descripcion || ''}`.trim()
+        title: `Horarios Direct · ${expCtx.linea?.descripcion || ''}`.trim()
       });
       if (shared) {
         haptic('light');
@@ -1776,14 +1776,14 @@ export function createUiExtras(ctx) {
       const ok = await ensureNotificationPermission();
       if (!ok && isNative) {
         await openNativeAppSettings();
-        showToast('Activá "Notificaciones" en los ajustes de DIRECT GPS y volvé a la app.', 'info', 4200);
+        showToast('Activá "Notificaciones" en los ajustes de Direct y volvé a la app.', 'info', 4200);
       }
     } else if (permId === 'location') {
       if (isNative) {
         const res = await requestStartupPermissions();
         if (res?.location !== 'granted') {
           await openNativeAppSettings();
-          showToast('Activá "Ubicación" en los ajustes de DIRECT GPS y volvé a la app.', 'info', 4200);
+          showToast('Activá "Ubicación" en los ajustes de Direct y volvé a la app.', 'info', 4200);
         }
       } else if (navigator.geolocation) {
         await new Promise((resolve) =>
@@ -2146,7 +2146,7 @@ export function createUiExtras(ctx) {
           showToast('Notificaciones Android activadas con el timbre de tu celular', 'success', 3000);
         }
       } else {
-        showToast('Habilitá las notificaciones para DIRECT GPS desde los ajustes de Android.', 'warn', 4200);
+        showToast('Habilitá las notificaciones para Direct desde los ajustes de Android.', 'warn', 4200);
       }
     });
 
@@ -2154,7 +2154,7 @@ export function createUiExtras(ctx) {
       const demoMsg =
         'Línea ciento seis B, coche veintinueve setenta y seis, a tres minutos. Arribando, Avenida Pedro Ferré y Brasil.';
       const res = await sendNativeNotification({
-        title: '🔔 Prueba DIRECT GPS · 106B #2976',
+        title: '🔔 Prueba Direct · 106B #2976',
         body: '━━━━━━🚌────◉ Av. Pedro Ferré y Brasil\nChofer: PRUEBA · Coche #2976 · Prog. real: 14:30',
         tag: 'direct-gps-test-alert',
         speechText: demoMsg,
@@ -2338,7 +2338,7 @@ export function createUiExtras(ctx) {
     const txt = formatServiceShareText(lineName, tipoLabel, serviceSummary, blocks);
     if (navigator.share) {
       try {
-        await navigator.share({ title: `DIRECT GPS · ${lineName} S${serviceSummary?.serviceNumber || ''}`, text: txt });
+        await navigator.share({ title: `Direct · ${lineName} S${serviceSummary?.serviceNumber || ''}`, text: txt });
         return;
       } catch {
         // fall through to clipboard

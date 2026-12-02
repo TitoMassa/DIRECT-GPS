@@ -365,9 +365,9 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
       return r;
     };
     const html = await (await checkUrl('/')).text();
-    assert.ok(html.includes('DIRECT GPS'), 'index.html should contain DIRECT GPS');
+    assert.ok(html.includes('Direct'), 'index.html should contain Direct brand');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v129') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js'), 'sw.js should have direct-gps-v129, direct-gps-data-v8 & text-format.js');
+    assert.ok(sw.includes('direct-gps-v130') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js') && sw.includes('./js/pro-modules.js'), 'sw.js should have direct-gps-v130, direct-gps-data-v8, text-format.js & pro-modules.js');
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -552,7 +552,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
   assert.ok(cssSrc.includes('.fleet-roster-right:empty'), '.fleet-roster-right:empty must collapse when unused');
   assert.ok(cssSrc.includes('overflow-wrap: anywhere;'), '.fleet-roster-* text must wrap cleanly without horizontal overflow');
 
-  assert.ok(workerSrc.includes("version: '3.3.4'"), 'worker /api/health version must be 3.3.4');
+  assert.ok(workerSrc.includes("version: '4.0.0'"), 'worker /api/health version must be 4.0.0');
   assert.ok(workerSrc.includes('_saveCronMeta('), 'worker must bundle cron metadata into single row');
   assert.ok(workerSrc.includes('outside-scan-windows'), 'worker must skip horarios outside 03:00-04:30 & 15:00-16:00 ART');
   assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 90000'), 'worker must cache /api/flota-resumen DO reads for 90s');
@@ -617,7 +617,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
 
   const healthRes = await workerMod.default.fetch(new Request('https://worker.test/api/health'), {}, {});
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.version, '3.3.4');
+  assert.equal(healthJson.version, '4.0.0');
   assert.equal(healthJson.autoFleetScan.retentionDays, 3);
   assert.deepEqual(healthJson.autoHorariosScan.scheduleWindows, ['03:00-04:30 ART', '15:00-16:00 ART']);
 
@@ -1061,7 +1061,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
   const shareTxt = formatServiceShareText('904B', 'Lun–Vie', { serviceNumber: 4 }, [
     { turnoIndex: 1, startSec: 5 * 3600, endSec: 13 * 3600, lapsCount: 4, startPlace: 'Puerto', endPlace: 'Puerto', trips: [] }
   ]);
-  assert.ok(shareTxt.includes('DIRECT GPS') && shareTxt.includes('Servicio 4'));
+  assert.ok(shareTxt.includes('Direct') && shareTxt.includes('Servicio 4'));
 
   // 10e) v2.7.0 Natural Spanish TTS formatting (exact user examples + stop cleanup)
   assert.equal(formatCocheForTts('2976'), 'veintinueve setenta y seis');
@@ -2272,7 +2272,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v3.3.4'
+      'v4.0.0'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2292,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v3.3.4'",
+      "version: 'v4.0.0'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -3037,7 +3037,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   };
   const healthStatsRes = await workerMod333.default.fetch(new Request('https://worker.test/api/health?stats=1'), statsEnv, {});
   const healthStatsJson = await healthStatsRes.json();
-  assert.strictEqual(healthStatsJson.version, '3.3.4');
+  assert.strictEqual(healthStatsJson.version, '4.0.0');
   assert.ok(healthStatsJson.doStats?.ok && healthStatsJson.doStats?.stats?.doRequests >= 20, '/api/health?stats=1 must expose live DO stats');
 
   // 5) runLiveCityHubSweep DO ingest throttle: 1st sweep sends to DO, 2nd sweep (10s later, same driver) skips DO, 3rd sweep (relevo) sends immediately!
@@ -3408,7 +3408,252 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   );
 
   console.log('  ✓ Verified v3.3.4 (unified Eventos/Servicios merge, Dabrio morning shift preservation, poisoned-cache self-healing, Worker degraded=true & stale fallback, online backup banner)');
+
+  // ── v4.0.0 Direct Mega Redesign & Smart Move Pro Operational Modules Suite ──
+  const [
+    idx400,
+    css400,
+    man400,
+    strXml400,
+    capCfg400,
+    bgXml400,
+    verJson400,
+    iconSvg400,
+    proMod400
+  ] = await Promise.all([
+    fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'css', 'styles.css'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'manifest.json'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'res', 'values', 'strings.xml'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'capacitor.config.json'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'android', 'app', 'src', 'main', 'res', 'values', 'ic_launcher_background.xml'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'version.json'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'docs', 'icon.svg'), 'utf8'),
+    importLocal('docs/js/pro-modules.js')
+  ]);
+
+  // 1) Direct identity, logo, Android branding & Smart Move Pro Chrome DOM/CSS
+  assert.ok(idx400.includes('<title>Direct · Transporte en Vivo — Corrientes</title>'), 'index.html title must be Direct');
+  for (const reqTok of [
+    'id="btn-open-drawer"',
+    'id="nav-drawer"',
+    'id="pro-module-overlay"',
+    'id="btn-map-fab"',
+    'data-drawer-nav="mapa"',
+    'data-drawer-nav="estado"',
+    'data-drawer-nav="cruces"',
+    'data-drawer-nav="sabana"',
+    'data-drawer-nav="vehiculos"',
+    'data-drawer-nav="personas"',
+    'Estado actual',
+    'Cruces de puntos de paso',
+    'Sábana Horaria',
+    'Módulo vehículos',
+    'Módulo personas'
+  ]) {
+    assert.ok(idx400.includes(reqTok), `docs/index.html must include Smart Move Pro element: ${reqTok}`);
+  }
+  assert.ok(!idx400.includes('DIRECT GPS'), 'docs/index.html must have zero leftover DIRECT GPS labels');
+  assert.ok(
+    css400.includes('.nav-drawer') &&
+      css400.includes('.direct-map-fab') &&
+      css400.includes('.pro-module-overlay') &&
+      css400.includes('.pro-cruce-row') &&
+      css400.includes('--brand-crimson: #c80000'),
+    'styles.css must define Direct Crimson AppBar, Material Drawer, Map FAB, and Pro Modules styles'
+  );
+  assert.ok(!css400.includes('monospace') && !css400.includes('JetBrains'), 'styles.css must keep sober Inter font with zero monospace');
+  const manObj400 = JSON.parse(man400);
+  assert.strictEqual(manObj400.short_name, 'Direct');
+  assert.strictEqual(manObj400.theme_color, '#C80000');
+  assert.ok(strXml400.includes('<string name="app_name">Direct</string>'), 'Android strings.xml app_name must be Direct');
+  assert.ok(bgXml400.includes('#C80000'), 'Android adaptive icon background must be Direct Crimson #C80000');
+  assert.strictEqual(JSON.parse(capCfg400).appName, 'Direct');
+  assert.strictEqual(JSON.parse(verJson400).version, '4.0.0');
+  assert.strictEqual(JSON.parse(verJson400).versionCode, 400);
+  assert.ok(iconSvg400.includes('#C8000F') && iconSvg400.includes('fill-rule="evenodd"'), 'docs/icon.svg must be new Direct geometric crimson logo');
+
+  // 2) Pure unit tests for Estado actual
+  const estadoRes = proMod400.buildEstadoActualRows({
+    liveUnits: [
+      {
+        codigoLinea: 351,
+        descripcionLinea: '106B',
+        identificadorCoche: '2976',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        esAdaptado: true,
+        descripcionBandera: 'B°NUEVO-PUERTO',
+        desvio: { raw: '-04:10', seconds: -250 },
+        ultimaFechaHoraGPS: '02/12/2026 08:15:10',
+        rawLat: -27.47,
+        rawLng: -58.83
+      },
+      {
+        codigoLinea: 350,
+        descripcionLinea: '106A',
+        identificadorCoche: '2905',
+        choferNombre: 'ESTIGARRIBIA',
+        descripcionBandera: 'PUERTO-B°NUEVO',
+        desvio: { raw: '+00:20', seconds: 20 },
+        ultimaFechaHoraGPS: '02/12/2026 08:15:12',
+        rawLat: -27.46,
+        rawLng: -58.84
+      }
+    ],
+    bundleData: {
+      activeUnits: [
+        // Duplicate of live 2976 must NOT duplicate; live unit must win
+        {
+          codigoLinea: 351,
+          coche: '2976',
+          choferNombre: 'OLD DRIVER',
+          desvioRaw: '+00:00',
+          desvioSec: 0,
+          lastSeenAt: Date.now()
+        }
+      ]
+    },
+    lineas: [
+      { codigo: 351, descripcion: '106B' },
+      { codigo: 350, descripcion: '106A' }
+    ]
+  });
+  assert.strictEqual(estadoRes.kpi.total, 2, 'Estado actual must dedupe live + bundle active units cleanly');
+  assert.strictEqual(estadoRes.kpi.late, 1);
+  assert.strictEqual(estadoRes.kpi.onTime, 1);
+  assert.strictEqual(estadoRes.kpi.adapted, 1);
+  const row2976 = estadoRes.rows.find((r) => r.coche === '2976');
+  assert.strictEqual(row2976.choferNombre, 'DABRIO JUAN', 'Live unit must override stale bundle and keep driver name in ALL CAPS');
+  assert.strictEqual(row2976.bandera, 'B° Nuevo - Puerto', 'Estado actual must format bandera cleanly');
+
+  // 3) Pure unit tests for Cruces de puntos de paso on REAL Corrientes 106B Vacaciones schedule!
+  const hor106B400 = JSON.parse(await fs.readFile(path.join(DATA_DIR, 'horarios', '351.json'), 'utf8'));
+  const brs106B400 = parseRouteBranches(JSON.parse(await fs.readFile(path.join(DATA_DIR, 'recorridos', '351.json'), 'utf8')));
+  const model106B400 = buildLineScheduleModel(351, brs106B400, hor106B400, 'vacaciones');
+  model106B400.codLinea = 351;
+  const firstTrip106B = model106B400.getTripsForBranch(brs106B400[0])[0];
+  const firstStopId106B = brs106B400[0].orderedStops[0].id;
+  const crucesRes = proMod400.buildCrucesPuntosPaso({
+    model: model106B400,
+    branchIdx: 0,
+    stopId: firstStopId106B,
+    trips: [
+      {
+        tripKey: firstTrip106B.tripKey,
+        coche: '2976',
+        choferNombre: 'DABRIO JUAN',
+        choferLegajo: '4001',
+        desvioRaw: '-04:00',
+        desvioSec: -240,
+        updatedAt: Date.now()
+      }
+    ],
+    dayKey: '2026-12-02',
+    isToday: true,
+    nowSec: firstTrip106B.startSec + 60
+  });
+  assert.ok(crucesRes.rows.length >= 10, `Cruces 106B must produce complete daily crossing rows (got ${crucesRes.rows.length})`);
+  assert.ok(
+    crucesRes.quickStops.some((q) => q.label === 'Salida cabecera') &&
+      crucesRes.quickStops.some((q) => q.label === 'Llegada cabecera'),
+    'Cruces must provide Salida cabecera & Llegada cabecera quick checkpoints'
+  );
+  const firstCruce = crucesRes.rows.find((r) => r.tripKey === firstTrip106B.tripKey);
+  assert.ok(firstCruce, 'First 106B trip must appear in Cruces');
+  assert.strictEqual(firstCruce.coche, '2976');
+  assert.strictEqual(firstCruce.choferNombre, 'DABRIO JUAN');
+  // Late by -240s => estimated crossing is 240s LATER (progSec - (-240) = progSec + 240)
+  assert.strictEqual(firstCruce.estSec, firstCruce.progSec + 240, 'Late desvio -04:00 must shift estimated crossing +240s later');
+  assert.strictEqual(firstCruce.desvioStatus, 'late');
+
+  // Verify Llegada cabecera (__cabecera_fin__) checkpoint also resolves all trips' endSec
+  const crucesCabFin = proMod400.buildCrucesPuntosPaso({
+    model: model106B400,
+    branchIdx: 0,
+    stopId: '__cabecera_fin__',
+    dayKey: '2026-12-02',
+    isToday: true,
+    nowSec: 12 * 3600
+  });
+  assert.ok(crucesCabFin.rows.length >= 10, 'Llegada cabecera checkpoint must include all trips endSec crossings');
+
+  // 4) Pure unit tests for Módulo vehículos & Módulo personas global multi-line directories
+  const now400 = Date.now();
+  const sampleBundle400 = {
+    dayKey: '2026-12-02',
+    lines: {
+      '351': {
+        codigoLinea: 351,
+        descripcionLinea: '106B',
+        coches: [
+          {
+            coche: '2976',
+            esAdaptado: true,
+            vistoHoy: true,
+            enLineaAhora: true,
+            lastChoferNombre: 'DABRIO JUAN',
+            lastChoferLegajo: '4001',
+            lastBandera: 'B°NUEVO-PUERTO',
+            lastSeenAt: now400 - 60_000
+          }
+        ],
+        choferes: [
+          {
+            driverKey: 'leg:4001',
+            choferNombre: 'DABRIO JUAN',
+            choferLegajo: '4001',
+            lastCoche: '2976',
+            vistoHoy: true,
+            enLineaAhora: true,
+            lastBandera: 'B°NUEVO-PUERTO',
+            lastSeenAt: now400 - 60_000
+          }
+        ]
+      },
+      '350': {
+        codigoLinea: 350,
+        descripcionLinea: '106A',
+        coches: [
+          // Same bus #2976 ran 106A yesterday -> must dedupe into ONE entry with otherLines: ['106A']
+          {
+            coche: '2976',
+            vistoHoy: false,
+            enLineaAhora: false,
+            lastChoferNombre: 'DABRIO JUAN',
+            lastChoferLegajo: '4001',
+            lastSeenAt: now400 - 24 * 3600_000
+          }
+        ],
+        choferes: [
+          {
+            driverKey: 'name:DABRIO JUAN',
+            choferNombre: 'DABRIO JUAN',
+            choferLegajo: '',
+            lastCoche: '2905',
+            vistoHoy: false,
+            enLineaAhora: false,
+            lastSeenAt: now400 - 24 * 3600_000
+          }
+        ]
+      }
+    }
+  };
+  const vehDir = proMod400.buildGlobalVehiclesDirectory({ bundleData: sampleBundle400, liveUnits: [], nowMs: now400 });
+  assert.strictEqual(vehDir.kpi.total, 1, 'Global Vehicles must dedupe #2976 across 106B + 106A');
+  assert.strictEqual(vehDir.rows[0].lineName, '106B');
+  assert.deepStrictEqual(vehDir.rows[0].otherLines, ['106A']);
+  assert.strictEqual(vehDir.rows[0].choferNombre, 'DABRIO JUAN');
+
+  const drvDir = proMod400.buildGlobalDriversDirectory({ bundleData: sampleBundle400, liveUnits: [], nowMs: now400 });
+  assert.strictEqual(drvDir.kpi.total, 1, 'Global Drivers must dedupe DABRIO JUAN across legajo + name entries');
+  assert.strictEqual(drvDir.rows[0].choferNombre, 'DABRIO JUAN', 'Driver name must remain ALL CAPS without commas');
+  assert.deepStrictEqual(drvDir.rows[0].otherLines, ['106A']);
+  assert.deepStrictEqual(drvDir.rows[0].otherCars, ['2905']);
+
+  console.log('  ✓ Verified v4.0.0 Direct (new Direct brand & crimson logo, Smart Move Pro Drawer/AppBar/Map FAB, Estado actual, Cruces de puntos de paso, Módulo vehículos & Módulo personas)');
 }
+
 
 
 

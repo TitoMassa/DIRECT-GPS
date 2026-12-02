@@ -269,7 +269,7 @@ export async function getCurrentPosition({ enableHighAccuracy = true, timeout = 
 
 export async function shareStop({ id, nombre, codLinea = '000' }) {
   const url = buildShareUrl(id, codLinea);
-  const title = `Parada ${id} · DIRECT GPS`;
+  const title = `Parada ${id} · Direct`;
   const text = `${nombre || `Parada ${id}`} — arribos en vivo en Corrientes`;
 
   if (navigator.share) {
@@ -318,7 +318,7 @@ export async function resetNotificationRingtone() {
   return safe(() => plugin.resetNotificationRingtone(), null);
 }
 
-export async function shareNativeImage({ dataUrl, filename = 'direct-gps-horarios.png', title = 'Horarios DIRECT GPS' } = {}) {
+export async function shareNativeImage({ dataUrl, filename = 'direct-gps-horarios.png', title = 'Horarios Direct' } = {}) {
   const plugin = getDirectGpsNativePlugin();
   if (!plugin?.shareImageBase64 || !dataUrl) return false;
   const res = await safe(() => plugin.shareImageBase64({ dataUrl, filename, title }), null);
@@ -574,7 +574,7 @@ export async function showSystemNotification({
     const res = await safe(
       () =>
         plugin.sendAlertNotification({
-          title: String(title || 'DIRECT GPS'),
+          title: String(title || 'Direct'),
           body: String(body || ''),
           tag: String(tag || 'direct-gps-alert'),
           playSound: !silent,
@@ -612,12 +612,12 @@ export async function showSystemNotification({
   const reg = await getActiveSwRegistration();
   if (reg) {
     try {
-      await reg.showNotification(String(title || 'DIRECT GPS'), options);
+      await reg.showNotification(String(title || 'Direct'), options);
       return { delivered: true, usedNativeSw: true, handledSpeechNatively: false };
     } catch {
       try {
         const { actions: _a, ...basicOpts } = options;
-        await reg.showNotification(String(title || 'DIRECT GPS'), basicOpts);
+        await reg.showNotification(String(title || 'Direct'), basicOpts);
         return { delivered: true, usedNativeSw: true, handledSpeechNatively: false };
       } catch {
         // Fall through to desktop Notification API
@@ -626,7 +626,7 @@ export async function showSystemNotification({
   }
 
   try {
-    new Notification(String(title || 'DIRECT GPS'), {
+    new Notification(String(title || 'Direct'), {
       body: options.body,
       icon: options.icon,
       tag: options.tag,
@@ -722,7 +722,7 @@ function buildSilentWavBlobUrl(durationSec = 2, sampleRate = 8000) {
   return URL.createObjectURL(blob);
 }
 
-export function startBackgroundKeepAlive({ title = 'DIRECT GPS · Seguimiento activo', artist = 'Corrientes en vivo', onStop = null } = {}) {
+export function startBackgroundKeepAlive({ title = 'Direct · Seguimiento activo', artist = 'Corrientes en vivo', onStop = null } = {}) {
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
   try {
     if (!keepAliveUrl) {
@@ -743,14 +743,14 @@ export function startBackgroundKeepAlive({ title = 'DIRECT GPS · Seguimiento ac
   }
 }
 
-export function updateBackgroundSessionMetadata({ title = 'DIRECT GPS', artist = 'Seguimiento en vivo', onStop = null } = {}) {
+export function updateBackgroundSessionMetadata({ title = 'Direct', artist = 'Seguimiento en vivo', onStop = null } = {}) {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   try {
     if (typeof MediaMetadata !== 'undefined') {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: String(title || 'DIRECT GPS'),
+        title: String(title || 'Direct'),
         artist: String(artist || 'Seguimiento en vivo'),
-        album: 'DIRECT GPS · Corrientes',
+        album: 'Direct · Corrientes',
         artwork: [
           { src: './icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: './icons/icon-512.png', sizes: '512x512', type: 'image/png' }

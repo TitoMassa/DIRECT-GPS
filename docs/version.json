@@ -1,11 +1,11 @@
 {
-  "version": "3.3.4",
-  "versionCode": 334,
-  "releaseDate": "2026-12-01",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v3.3.4/DIRECT-GPS-v3.3.4-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v3.3.4",
+  "version": "4.0.0",
+  "versionCode": 400,
+  "releaseDate": "2026-12-02",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.0/DIRECT-GPS-v4.0.0-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.0",
   "notes": [
-    "Unificación total de Eventos y Servicios: ante respaldo temporal del servidor nunca más se borran los turnos y choferes ya registrados (se fusionan automáticamente los coches en vivo con el historial local guardado en el teléfono)",
-    "Corregido el falso cartel 'Sin conexión · Caché local' cuando el teléfono tiene Wi-Fi/5G: ahora muestra 'En vivo + respaldo local' y autorrepara cualquier caché previa incompleta"
+    "Nueva identidad y rediseño integral «Direct» inspirado en Smart Move Pro: nuevo logo carmesí, barra superior roja, menú lateral deslizable con arte geométrico y botón flotante circular de Mapa",
+    "Cuatro nuevos módulos operativos en vivo sin inicio de sesión: Estado actual de toda la flota, Cruces de puntos de paso (programado vs real/estimado en vivo), Módulo vehículos, Módulo personas y acceso directo a Sábana Horaria"
   ]
 }

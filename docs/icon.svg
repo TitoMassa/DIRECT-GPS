@@ -1,4 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" fill="#000000"/>
-  <path d="M64 20 L101 102 L64 82 L27 102 Z" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="directBg" x1="48" y1="36" x2="464" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E00718"/>
+      <stop offset="55%" stop-color="#C8000F"/>
+      <stop offset="100%" stop-color="#8F000B"/>
+    </linearGradient>
+    <linearGradient id="ribbonSheen" x1="80" y1="70" x2="420" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="markShadow" x="15%" y="15%" width="75%" height="75%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#520006" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <!-- Rich Crimson App Tile -->
+  <rect width="512" height="512" rx="112" fill="url(#directBg)"/>
+  <!-- Subtle layered geometric arcs echoing Direct's ribbon language -->
+  <path d="M512 160 C380 170 290 260 280 512 L512 512 Z" fill="#000000" fill-opacity="0.12"/>
+  <path d="M0 0 L340 0 C230 100 120 150 0 175 Z" fill="url(#ribbonSheen)"/>
+  <!-- Iconic Geometric "D" + Directional Arrow Emblem -->
+  <g filter="url(#markShadow)">
+    <!-- Outer architectural D silhouette -->
+    <path d="M148 118 H266 C348 118 402 174 402 256 C402 338 348 394 266 394 H148 C136 394 128 386 128 374 V138 C128 126 136 118 148 118 Z M194 176 V336 H262 C308 336 338 304 338 256 C338 208 308 176 262 176 H194 Z" fill="#FFFFFF" fill-rule="evenodd"/>
+    <!-- Forward directional chevron nested inside the D counter -->
+    <path d="M226 218 L296 256 L226 294 L244 256 Z" fill="#FFFFFF"/>
+  </g>
 </svg>

@@ -1,7 +1,7 @@
 import { isNative, getDirectGpsNativePlugin } from './native.js';
 
-export const APP_VERSION = '3.3.4';
-export const APP_VERSION_CODE = 334;
+export const APP_VERSION = '4.0.0';
+export const APP_VERSION_CODE = 400;
 export const VERSION_MANIFEST_URL = 'https://titomassa.github.io/DIRECT-GPS/version.json';
 
 const STORAGE_DISMISSED_KEY = 'directgps_update_dismissed_v1';
@@ -121,8 +121,8 @@ export function createAppUpdater({ showToast = () => {} } = {}) {
       subEl.textContent = remoteInfo.releaseDate
         ? `Publicada el ${remoteInfo.releaseDate} · ${isNative ? 'App Android' : 'App Web / PWA'}`
         : isNative
-          ? 'Nueva versión de DIRECT GPS para Android'
-          : 'Nueva versión de DIRECT GPS lista para aplicar';
+          ? 'Nueva versión de Direct para Android'
+          : 'Nueva versión de Direct lista para aplicar';
     }
     if (badgeEl) {
       badgeEl.textContent = `v${localInfo.versionName} → v${remoteInfo.version}`;
@@ -178,7 +178,7 @@ export function createAppUpdater({ showToast = () => {} } = {}) {
           }
           if (progressWrap) progressWrap.classList.add('hidden');
           showToast(
-            'Habilitá "Permitir desde esta fuente" para DIRECT GPS y volvé a tocar Descargar e instalar.',
+            'Habilitá "Permitir desde esta fuente" para Direct y volvé a tocar Descargar e instalar.',
             'warn',
             6000
           );
@@ -256,7 +256,7 @@ export function createAppUpdater({ showToast = () => {} } = {}) {
       }
 
       if (manual) {
-        showToast(`Ya tenés la última versión de DIRECT GPS (v${currentLocal.versionName})`, 'success', 3200);
+        showToast(`Ya tenés la última versión de Direct (v${currentLocal.versionName})`, 'success', 3200);
       }
       return { updateAvailable: false, local: currentLocal, remote };
     } catch {

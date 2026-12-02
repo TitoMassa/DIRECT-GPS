@@ -614,7 +614,7 @@ export class LiveTripTracker {
     // Mantener metadatos de MediaSession actualizados (bloqueo de pantalla / Android media controls)
     updateBackgroundSessionMetadata({
       title: payload.title,
-      artist: `${this.choferNombre || 'DIRECT GPS'} · Coche #${this.coche || '—'}${
+      artist: `${this.choferNombre || 'Direct'} · Coche #${this.coche || '—'}${
         this.scheduledHHMM ? ` · Prog. ${this.scheduledHHMM}` : ''
       }`,
       onStop: () => this.stop({ silent: true })
@@ -745,7 +745,7 @@ export class LiveTripTracker {
 
     setKeepAwake(true);
     startBackgroundKeepAlive({
-      title: `DIRECT GPS · ${this.lineName}`,
+      title: `Direct · ${this.lineName}`,
       artist: this.originStop.nombre,
       onStop: () => this.stop({ silent: true })
     });
