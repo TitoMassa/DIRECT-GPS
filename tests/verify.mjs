@@ -368,12 +368,12 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     assert.ok(html.includes('Direct'), 'index.html should contain Direct brand');
     const sw = await (await checkUrl('/sw.js')).text();
     assert.ok(
-      sw.includes('direct-gps-v134') &&
+      sw.includes('direct-gps-v135') &&
         sw.includes('direct-gps-data-v8') &&
         sw.includes('./js/text-format.js') &&
         sw.includes('./js/pattern-engine.js') &&
         sw.includes('./js/pro-modules.js'),
-      'sw.js should have direct-gps-v134, direct-gps-data-v8, text-format.js, pattern-engine.js & pro-modules.js'
+      'sw.js should have direct-gps-v135, direct-gps-data-v8, text-format.js, pattern-engine.js & pro-modules.js'
     );
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
@@ -561,7 +561,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
   assert.ok(cssSrc.includes('.fleet-roster-right:empty'), '.fleet-roster-right:empty must collapse when unused');
   assert.ok(cssSrc.includes('overflow-wrap: anywhere;'), '.fleet-roster-* text must wrap cleanly without horizontal overflow');
 
-  assert.ok(workerSrc.includes("version: '4.1.0'"), 'worker /api/health version must be 4.1.0');
+  assert.ok(workerSrc.includes("version: '4.1.1'"), 'worker /api/health version must be 4.1.1');
   assert.ok(workerSrc.includes('_saveCronMeta('), 'worker must bundle cron metadata into single row');
   assert.ok(workerSrc.includes('outside-scan-windows'), 'worker must skip horarios outside 03:00-04:30 & 15:00-16:00 ART');
   assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 90000'), 'worker must cache /api/flota-resumen DO reads for 90s');
@@ -626,7 +626,7 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
 
   const healthRes = await workerMod.default.fetch(new Request('https://worker.test/api/health'), {}, {});
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.version, '4.1.0');
+  assert.equal(healthJson.version, '4.1.1');
   assert.equal(healthJson.autoFleetScan.retentionDays, 14);
   assert.equal(healthJson.autoFleetScan.tripRetentionDays, 3);
   assert.deepEqual(healthJson.autoHorariosScan.scheduleWindows, ['03:00-04:30 ART', '15:00-16:00 ART']);
@@ -2282,7 +2282,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v4.1.0'
+      'v4.1.1'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2302,7 +2302,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v4.1.0'",
+      "version: 'v4.1.1'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -3049,7 +3049,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   };
   const healthStatsRes = await workerMod333.default.fetch(new Request('https://worker.test/api/health?stats=1'), statsEnv, {});
   const healthStatsJson = await healthStatsRes.json();
-  assert.strictEqual(healthStatsJson.version, '4.1.0');
+  assert.strictEqual(healthStatsJson.version, '4.1.1');
   assert.ok(healthStatsJson.doStats?.ok && healthStatsJson.doStats?.stats?.doRequests >= 20, '/api/health?stats=1 must expose live DO stats');
 
   // 5) runLiveCityHubSweep DO ingest throttle: 1st sweep sends to DO, 2nd sweep (10s later, same driver) skips DO, 3rd sweep (relevo) sends immediately!
@@ -3486,8 +3486,8 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.ok(strXml400.includes('<string name="app_name">Direct</string>'), 'Android strings.xml app_name must be Direct');
   assert.ok(bgXml400.includes('#C80000'), 'Android adaptive icon background must be Direct Crimson #C80000');
   assert.strictEqual(JSON.parse(capCfg400).appName, 'Direct');
-  assert.strictEqual(JSON.parse(verJson400).version, '4.1.0');
-  assert.strictEqual(JSON.parse(verJson400).versionCode, 410);
+  assert.strictEqual(JSON.parse(verJson400).version, '4.1.1');
+  assert.strictEqual(JSON.parse(verJson400).versionCode, 411);
   assert.ok(iconSvg400.includes('#C8000F') && iconSvg400.includes('fill-rule="evenodd"'), 'docs/icon.svg must be new Direct geometric crimson logo');
 
   // 1b) v4.0.1/v4.0.2/v4.0.3 Minimal AppBar, Drawer Quick Controls, Fixed Mobile Bar, Fullscreen Eventos & Android <select> Splash-Leak Regression Guard
@@ -4082,7 +4082,189 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   }
   assert.ok(sawTitularFrancoAlert, 'Tomorrow plan must emit titularFrancoAlert when habitual T2 reliever (GOMEZ/RUIZ) has high franco probability');
 
-  console.log('  ✓ Verified v4.1.0 Direct (Cruces removed, tiered 14d DO retention + immutable RAM archive, intelligent pattern engine: fixed shifts, service rotation, chofer/coche comodines, francos, Resto de hoy & Mañana work plans)');
+  // ── 7) v4.1.1 Critical Predictor & Ficha 14d Bugfix Regression Suite ──
+  // 7a) Bayesian multiplicative franco-cover: when habitual T2 reliever (GOMEZ CARLOS, >=70% franco) triggers
+  //     titularFrancoAlert AND available Tarde covers (SILVA MARIO / SOSA MARTIN) exist, the franco titular MUST
+  //     NOT win #1 under his own franco alert!
+  let checkedFrancoCover = false;
+  for (const srv of planTomorrow.services) {
+    for (const t of srv.turnos) {
+      if (t.status === 'predicho' && t.titularFrancoAlert?.choferNombre === 'GOMEZ CARLOS') {
+        checkedFrancoCover = true;
+        assert.notStrictEqual(
+          t.choferNombre,
+          'GOMEZ CARLOS',
+          `v4.1.1 Bayesian franco-cover: GOMEZ CARLOS (${t.titularFrancoAlert.francoPct}% franco) must yield to available cover/comodín instead of winning #1 under his own franco alert`
+        );
+      }
+    }
+  }
+  assert.ok(checkedFrancoCover, 'v4.1.1: must verify Bayesian franco-cover replacement for GOMEZ CARLOS on Friday');
+
+  // 7b) Cloudflare Worker SQL & RAM day-change / driver-swap resets (prevents yesterday's Srv 1 leaking onto today!)
+  const workerSrc411 = await fs.readFile(path.join(ROOT, 'cloudflare-worker', 'worker.js'), 'utf8');
+  assert.ok(
+    workerSrc411.includes('excluded.last_day_key != fleet_drivers.last_day_key') &&
+      workerSrc411.includes('excluded.last_coche != fleet_drivers.last_coche') &&
+      workerSrc411.includes('const canCarryService = sameDay && !driverChanged;') &&
+      workerSrc411.includes('const drvCanCarrySrv = Boolean('),
+    'v4.1.1: worker.js must reset service/turno/tripKey on day change or car/driver swap in fleet_drivers SQL, _touchLiveRam, and fallback roster'
+  );
+  // Test _touchLiveRam day-change & driver-change reset directly
+  do410._touchLiveRam(351, '2976', { choferLegajo: '10304', choferNombre: 'DABRIO JUAN', serviceNumber: 1, turnoIndex: 1, tripKey: 'B@05:00' }, '2026-12-02', Date.UTC(2026, 11, 2, 10, 0, 0));
+  const nextDayRam = do410._touchLiveRam(351, '2976', { choferLegajo: '10304', choferNombre: 'DABRIO JUAN' }, '2026-12-03', Date.UTC(2026, 11, 3, 10, 28, 0));
+  assert.strictEqual(nextDayRam.serviceNum, 0, 'v4.1.1: _touchLiveRam must NOT carry yesterday serviceNum=1 onto new day');
+  assert.strictEqual(nextDayRam.tripKey, '', 'v4.1.1: _touchLiveRam must NOT carry yesterday tripKey onto new day');
+  do410._touchLiveRam(351, '2976', { choferLegajo: '10304', choferNombre: 'DABRIO JUAN', serviceNumber: 2, turnoIndex: 1, tripKey: 'B@05:15' }, '2026-12-03', Date.UTC(2026, 11, 3, 10, 30, 0));
+  const relevoRam = do410._touchLiveRam(351, '2976', { choferLegajo: '99999', choferNombre: 'RELEVO TARDE' }, '2026-12-03', Date.UTC(2026, 11, 3, 16, 0, 0));
+  assert.strictEqual(relevoRam.serviceNum, 0, 'v4.1.1: _touchLiveRam must clear serviceNum on same-day driver handover (relevo)');
+
+  // 7c) api.js mergeFlotaLineData must NEVER copy yesterday's lastServiceNum/lastTurnoStart/lastTripKey onto today!
+  const mergedDayGuard = apiMod410.mergeFlotaLineData(
+    {
+      dayKey: '2026-12-03',
+      selectedDayKey: '2026-12-03',
+      coches: [
+        { coche: '2976', lastDayKey: '2026-12-03', lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 0), vistoHoy: true, enLineaAhora: true, lastChoferNombre: 'DABRIO JUAN', lastChoferLegajo: '10304', lastServiceNum: 0, lastTurnoIdx: 0, lastTripKey: '' }
+      ],
+      choferes: [
+        { driverKey: 'leg:10304', choferNombre: 'DABRIO JUAN', choferLegajo: '10304', lastCoche: '2976', lastDayKey: '2026-12-03', lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 0), vistoHoy: true, enLineaAhora: true, lastServiceNum: 0, lastTurnoIdx: 0, lastTurnoStart: '', lastTurnoEnd: '', lastTripKey: '' }
+      ],
+      dayObs: [],
+      todayTrips: []
+    },
+    {
+      dayKey: '2026-12-02',
+      selectedDayKey: '2026-12-02',
+      coches: [
+        { coche: '2976', lastDayKey: '2026-12-02', lastSeenAt: Date.UTC(2026, 11, 2, 14, 0, 0), vistoHoy: false, lastChoferNombre: 'DABRIO JUAN', lastChoferLegajo: '10304', lastServiceNum: 1, lastTurnoIdx: 1, lastTurnoStart: '05:00', lastTurnoEnd: '12:30', lastTripKey: 'B@05:00' }
+      ],
+      choferes: [
+        { driverKey: 'leg:10304', choferNombre: 'DABRIO JUAN', choferLegajo: '10304', lastCoche: '2976', lastDayKey: '2026-12-02', lastSeenAt: Date.UTC(2026, 11, 2, 14, 0, 0), vistoHoy: false, lastServiceNum: 1, lastTurnoIdx: 1, lastTurnoStart: '05:00', lastTurnoEnd: '12:30', lastTripKey: 'B@05:00' }
+      ],
+      dayObs: [],
+      todayTrips: []
+    }
+  );
+  assert.strictEqual(mergedDayGuard.coches[0].lastServiceNum, 0, 'v4.1.1: mergeFlotaLineData must NOT leak yesterday coche lastServiceNum onto today');
+  assert.strictEqual(mergedDayGuard.choferes[0].lastServiceNum, 0, 'v4.1.1: mergeFlotaLineData must NOT leak yesterday chofer lastServiceNum onto today');
+  assert.strictEqual(mergedDayGuard.choferes[0].lastTurnoStart, '', 'v4.1.1: mergeFlotaLineData must NOT leak yesterday lastTurnoStart onto today');
+  assert.strictEqual(mergedDayGuard.choferes[0].lastTripKey, '', 'v4.1.1: mergeFlotaLineData must NOT leak yesterday lastTripKey onto today');
+
+  // 7d) Exact DABRIO JUAN screenshot scenario:
+  //     - Stale fleet_drivers says Srv 1 · T1 (05:00–12:30) on 2026-12-03 with GPS "03/12/2026 7:28:44"
+  //     - Stray parked car #9999 in coches has lastDayKey "2026-11-28" (S 28 false orange franco bug!)
+  //     - Authoritative live resolver says Srv 2 · T1 (05:15–12:45) (confidence 4) on 2026-12-03, Srv 1 on 2026-12-02
+  const dabrioBundle = {
+    dayKey: '2026-12-03',
+    lines: {
+      '351': {
+        codigoLinea: 351,
+        descripcionLinea: '106B',
+        coches: [
+          { coche: '2976', lastDayKey: '2026-12-03', lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 44), lastChoferNombre: 'DABRIO JUAN', lastChoferLegajo: '10304', lastServiceNum: 1, lastTurnoIdx: 1, lastTurnoStart: '05:00', lastTurnoEnd: '12:30', lastGps: '03/12/2026 7:28:44', lastLat: -27.479, lastLng: -58.812, enLineaAhora: true },
+          // Stray parked car from 2026-11-28 (S 28) — MUST NOT create a false orange franco!
+          { coche: '9999', lastDayKey: '2026-11-28', lastSeenAt: Date.UTC(2026, 10, 28, 15, 0, 0), lastChoferNombre: 'OTRO CHOFER', lastChoferLegajo: '9001', lastGps: '28/11/2026 12:00:00' }
+        ],
+        choferes: [
+          { driverKey: 'leg:10304', choferNombre: 'DABRIO JUAN', choferLegajo: '10304', lastCoche: '2976', lastDayKey: '2026-12-03', lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 44), lastServiceNum: 1, lastTurnoIdx: 1, lastTurnoStart: '05:00', lastTurnoEnd: '12:30', lastGps: '03/12/2026 7:28:44', lastLat: -27.479, lastLng: -58.812, enLineaAhora: true }
+        ],
+        dayObsByDay: {
+          '2026-12-03': [
+            { dayKey: '2026-12-03', coche: '2976', driverKey: 'leg:10304', choferNombre: 'DABRIO JUAN', choferLegajo: '10304', lastServiceNum: 0, lastGps: '03/12/2026 7:28:44', lastLat: -27.479, lastLng: -58.812, firstSeenAt: Date.UTC(2026, 11, 3, 8, 15, 0), lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 44) },
+            { dayKey: '2026-12-03', coche: '2977', driverKey: 'leg:10305', choferNombre: 'PEREZ LUIS', choferLegajo: '10305', lastServiceNum: 1, lastGps: '03/12/2026 7:28:00', firstSeenAt: Date.UTC(2026, 11, 3, 8, 0, 0), lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 0) }
+          ],
+          '2026-12-02': [
+            { dayKey: '2026-12-02', coche: '2976', driverKey: 'leg:10304', choferNombre: 'DABRIO JUAN', choferLegajo: '10304', lastServiceNum: 1, lastTurnoIdx: 1, lastGps: '02/12/2026 12:25:00', firstSeenAt: Date.UTC(2026, 11, 2, 8, 0, 0), lastSeenAt: Date.UTC(2026, 11, 2, 15, 25, 0) },
+            { dayKey: '2026-12-02', coche: '2977', driverKey: 'leg:10305', choferNombre: 'PEREZ LUIS', choferLegajo: '10305', lastServiceNum: 2, lastTurnoIdx: 1, lastGps: '02/12/2026 12:30:00', firstSeenAt: Date.UTC(2026, 11, 2, 8, 15, 0), lastSeenAt: Date.UTC(2026, 11, 2, 15, 30, 0) }
+          ]
+        },
+        dayTripsByDay: {}
+      }
+    }
+  };
+  const dabrioLive = [
+    { codigoLinea: 351, descripcionLinea: '106B', identificadorCoche: '2976', coche: '2976', choferNombre: 'DABRIO JUAN', choferLegajo: '10304', bandera: 'BARRIO NUEVO - PUERTO', ultimaGps: '03/12/2026 7:28:44', lat: -27.479, lng: -58.812, desvioRaw: '-02:10', desvioSec: -130, lastSeenAt: Date.UTC(2026, 11, 3, 10, 28, 44) }
+  ];
+  const dabrioResolver = (cod, dk, obs) => {
+    if (cod === 351 && dk === '2026-12-03' && String(obs.coche) === '2976') {
+      return { serviceNumber: 2, turnoIndex: 1, startHHMM: '05:15', endHHMM: '12:45', confidence: 4 };
+    }
+    if (cod === 351 && dk === '2026-12-02' && String(obs.coche) === '2976') {
+      return { serviceNumber: 1, turnoIndex: 1, startHHMM: '05:00', endHHMM: '12:30', confidence: 2 };
+    }
+    return null;
+  };
+  const dabrioProf = buildEntitySevenDayProfile('chofer', '10304', dabrioBundle, dabrioLive, null, {
+    resolveUnitServiceForDay: dabrioResolver,
+    todayKey: '2026-12-03'
+  });
+  const dabrioTodayEntry = dabrioProf.days.find((d) => d.dayKey === '2026-12-03');
+  assert.strictEqual(dabrioTodayEntry?.entries?.length, 1, 'v4.1.1: Dabrio today entries must merge cleanly without duplicate stale Srv 1 row');
+  assert.strictEqual(dabrioTodayEntry?.entries?.[0]?.serviceNumber, 2, 'v4.1.1: Dabrio live Ficha 14d MUST show Srv 2 (NEVER stale yesterday Srv 1!)');
+  assert.strictEqual(dabrioTodayEntry?.entries?.[0]?.turnoStart, '05:15');
+  assert.strictEqual(dabrioTodayEntry?.entries?.[0]?.turnoEnd, '12:45');
+  assert.strictEqual(dabrioProf.liveNow?._resolvedServiceMeta?.serviceNumber, 2, 'v4.1.1: Live banner metadata must resolve Srv 2');
+  assert.strictEqual(dabrioProf.lastPosition?.serviceNumber, 2, 'v4.1.1: lastPosition must reflect Srv 2');
+
+  const dabrioPatterns = patternMod.analyzeFleetPatterns({
+    bundleData: dabrioBundle,
+    liveUnits: dabrioLive,
+    lineas: [{ codigo: 351, descripcion: '106B' }],
+    todayKey: '2026-12-03',
+    nowSec: 7.5 * 3600,
+    resolveUnitServiceForDay: dabrioResolver
+  });
+  const pDabrio = patternMod.getEntityPatternSummary('chofer', '10304', dabrioPatterns);
+  assert.strictEqual(pDabrio.todayServiceNum, 2, 'v4.1.1: Pattern engine must resolve Dabrio todayServiceNum=2 (NEVER stale 1!)');
+  assert.notStrictEqual(pDabrio.servicePattern.kind, 'fijo', 'v4.1.1: Dabrio doing Srv 1 -> Srv 2 must NEVER be labeled Servicio fijo');
+  const s28Cell = pDabrio.calendar14d.find((c) => c.dayKey === '2026-11-28');
+  assert.strictEqual(s28Cell?.status, 'nodata', 'v4.1.1: Stray parked car #9999 on 2026-11-28 must NOT create a false orange franco (must remain nodata)');
+
+  // 7e) 2/2 days on the same service must stay "en aprendizaje" (require >=4 days & >=78% for Servicio fijo!)
+  const twoDayFixedBundle = {
+    dayKey: '2026-12-03',
+    lines: {
+      '351': {
+        codigoLinea: 351,
+        descripcionLinea: '106B',
+        coches: [],
+        choferes: [],
+        dayObsByDay: {
+          '2026-12-02': [
+            { dayKey: '2026-12-02', coche: '2976', driverKey: 'leg:5001', choferNombre: 'TEST ROTATIVO', choferLegajo: '5001', lastServiceNum: 1, lastTurnoIdx: 1, firstSeenAt: Date.UTC(2026, 11, 2, 8, 0, 0), lastSeenAt: Date.UTC(2026, 11, 2, 15, 0, 0) },
+            { dayKey: '2026-12-02', coche: '2977', driverKey: 'leg:5002', choferNombre: 'TEST OTRO', choferLegajo: '5002', lastServiceNum: 2, lastTurnoIdx: 1, firstSeenAt: Date.UTC(2026, 11, 2, 8, 0, 0), lastSeenAt: Date.UTC(2026, 11, 2, 15, 0, 0) }
+          ],
+          '2026-12-03': [
+            { dayKey: '2026-12-03', coche: '2976', driverKey: 'leg:5001', choferNombre: 'TEST ROTATIVO', choferLegajo: '5001', lastServiceNum: 1, lastTurnoIdx: 1, firstSeenAt: Date.UTC(2026, 11, 3, 8, 0, 0), lastSeenAt: Date.UTC(2026, 11, 3, 11, 0, 0) },
+            { dayKey: '2026-12-03', coche: '2977', driverKey: 'leg:5002', choferNombre: 'TEST OTRO', choferLegajo: '5002', lastServiceNum: 2, lastTurnoIdx: 1, firstSeenAt: Date.UTC(2026, 11, 3, 8, 0, 0), lastSeenAt: Date.UTC(2026, 11, 3, 11, 0, 0) }
+          ]
+        },
+        dayTripsByDay: {}
+      }
+    }
+  };
+  const twoDayPat = patternMod.analyzeFleetPatterns({ bundleData: twoDayFixedBundle, todayKey: '2026-12-03', nowSec: 9 * 3600 });
+  const pTwoDay = patternMod.getEntityPatternSummary('chofer', '5001', twoDayPat);
+  assert.strictEqual(pTwoDay.servicePattern.kind, 'insuficiente', 'v4.1.1: 2/2 days on Srv 1 must stay insuficiente (en aprendizaje), NOT Servicio fijo');
+  assert.ok(pTwoDay.servicePattern.label.includes('en aprendizaje'), 'v4.1.1: 2/2 days label must indicate en aprendizaje');
+
+  // 7f) Single-digit morning GPS clock parsing (e.g. "03/12/2026 7:28:44" -> "07:28", NEVER "28:44"!)
+  const uiExtrasSrc411 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'ui-extras.js'), 'utf8');
+  assert.ok(
+    uiExtrasSrc411.includes('function extractGpsHHMM') && !uiExtrasSrc411.includes('match(/(\\d{2}:\\d{2})/)'),
+    'v4.1.1: ui-extras.js must use anchored extractGpsHHMM (never unanchored /(\\d{2}:\\d{2})/ that parses 7:28:44 as 28:44)'
+  );
+  const testGpsMatch = '03/12/2026 7:28:44'.match(/(?:^|\s|T)(\d{1,2}):(\d{2})(?::\d{2})?(?=$|\s|\.|Z|[+-])/);
+  assert.strictEqual(`${testGpsMatch?.[1]?.padStart(2, '0')}:${testGpsMatch?.[2]}`, '07:28', 'v4.1.1: single-digit morning GPS stamp must format as 07:28');
+  const appSrc411 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'app.js'), 'utf8');
+  assert.ok(
+    appSrc411.includes('function buildPatternServiceResolver') &&
+      appSrc411.includes('ensureScheduleAssetsLoaded: (codes) => ensureScheduleAssetsLoaded(codes)'),
+    'v4.1.1: app.js must wire buildPatternServiceResolver and ensureScheduleAssetsLoaded into both uiExtras and proModules'
+  );
+
+  console.log('  ✓ Verified v4.1.1 Direct (Dabrio Srv 2 live resolution, worker/api day-change service resets, anchored 07:28 GPS clock, nodata S 28 calendar guard, >=4d fixed-service threshold, Bayesian franco-cover relevo prediction)');
 }
 
 

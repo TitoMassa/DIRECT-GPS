@@ -73,6 +73,11 @@ function esc(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function extractGpsHHMM(raw = '') {
+  const m = String(raw || '').trim().match(/(?:^|\s|T)(\d{1,2}):(\d{2})(?::\d{2})?(?=$|\s|\.|Z|[+-])/);
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+}
+
 export function createUiExtras(ctx) {
   const {
     state,
@@ -89,6 +94,8 @@ export function createUiExtras(ctx) {
     saveFavorites,
     renderFavoritas,
     ensureLineBranchesLoaded,
+    ensureScheduleAssetsLoaded,
+    buildPatternServiceResolver,
     resolveFavEntityEnrichment,
     onDriverPhoneGps,
     onLiveTripAlight,
@@ -979,9 +986,65 @@ export function createUiExtras(ctx) {
 
   let profileOpenSeq = 0;
 
+  function collectEntityLineCodes(type, id, meta, bundle, liveUnits) {
+    const codes = new Set();
+    if (Number(meta?.codLinea) > 0) codes.add(Number(meta.codLinea));
+    const normId = String(id || '').trim().toUpperCase().replace(/^#/, '');
+    const qClean = normId.replace(/^LEG:/, '').replace(/^NAME:/, '');
+    const isCar = type === 'coche';
+    const matchDrv = (leg, nom, dk = '') => {
+      const l = String(leg || '').trim().toUpperCase();
+      const n = String(nom || '').trim().replace(/\.+$/, '').toUpperCase();
+      const k = String(dk || '').trim().toUpperCase();
+      return (l && (l === normId || l === qClean)) || (n && (n === normId || n === qClean)) || (k && k.includes(qClean));
+    };
+    for (const u of liveUnits || []) {
+      const car = String(u.identificadorCoche || u.coche || '').trim().toUpperCase();
+      if ((isCar && car === normId) || (!isCar && matchDrv(u.choferLegajo, u.choferNombre))) {
+        if (Number(u.codigoLinea) > 0) codes.add(Number(u.codigoLinea));
+      }
+    }
+    for (const [codStr, lObj] of Object.entries(bundle?.lines || {})) {
+      const cod = Number(lObj?.codigoLinea || codStr);
+      if (!cod) continue;
+      if (isCar) {
+        if ((lObj?.coches || []).some((c) => String(c.coche || '').trim().toUpperCase() === normId)) {
+          codes.add(cod);
+          continue;
+        }
+        for (const list of Object.values(lObj?.dayObsByDay || {})) {
+          if ((list || []).some((o) => String(o.coche || '').trim().toUpperCase() === normId)) {
+            codes.add(cod);
+            break;
+          }
+        }
+      } else {
+        if ((lObj?.choferes || []).some((d) => matchDrv(d.choferLegajo, d.choferNombre, d.driverKey))) {
+          codes.add(cod);
+          continue;
+        }
+        for (const list of Object.values(lObj?.dayObsByDay || {})) {
+          if ((list || []).some((o) => matchDrv(o.choferLegajo, o.choferNombre, o.driverKey))) {
+            codes.add(cod);
+            break;
+          }
+        }
+      }
+    }
+    return Array.from(codes);
+  }
+
   function renderProfileIntoModal(type, id, meta, bundle) {
     const liveUnits = getAllLiveUnits?.() || [];
-    const profile = buildEntitySevenDayProfile(type, id, bundle, liveUnits, state.catalogo?.lineByCode);
+    const todayKey = bundle?.dayKey || '';
+    const resolveUnitServiceForDay =
+      typeof buildPatternServiceResolver === 'function'
+        ? buildPatternServiceResolver({ liveUnits, todayKey })
+        : null;
+    const profile = buildEntitySevenDayProfile(type, id, bundle, liveUnits, state.catalogo?.lineByCode, {
+      resolveUnitServiceForDay,
+      todayKey
+    });
     if (!profile) {
       showToast('Sin datos históricos suficientes todavía.', 'info', 2400);
       return null;
@@ -1019,7 +1082,9 @@ export function createUiExtras(ctx) {
       const patterns = analyzeFleetPatterns({
         bundleData: bundle,
         liveUnits,
-        lineas: lineasList
+        lineas: lineasList,
+        todayKey,
+        resolveUnitServiceForDay
       });
       const pat =
         getEntityPatternSummary(type, id, patterns) ||
@@ -1150,9 +1215,7 @@ export function createUiExtras(ctx) {
                             const srv = en.serviceNumber
                               ? `Srv ${en.serviceNumber}${en.turnoIndex ? ` · T${en.turnoIndex}` : ''}${turnoSpan}`
                               : '';
-                            const gpsTime = en.lastGps
-                              ? String(en.lastGps).match(/(\d{2}:\d{2})/)?.[1] || ''
-                              : '';
+                            const gpsTime = en.lastGps ? extractGpsHHMM(en.lastGps) : '';
                             const tripsStr =
                               Array.isArray(en.tripTimes) && en.tripTimes.length > 0
                                 ? `Salidas: ${en.tripTimes.slice(0, 4).join(', ')}${en.tripTimes.length > 4 ? '…' : ''}`
@@ -1220,13 +1283,36 @@ export function createUiExtras(ctx) {
 
     let statusBannerHtml = '';
     if (profile.liveNow) {
+      const ln = profile.liveNow;
+      const lm = ln._resolvedServiceMeta || ln._serviceMeta || null;
+      const liveTurnoSpan =
+        lm?.turnoStart && lm?.turnoEnd
+          ? ` (${lm.turnoStart}–${lm.turnoEnd})`
+          : lm?.startHHMM && lm?.endHHMM
+            ? ` (${lm.startHHMM}–${lm.endHHMM})`
+            : '';
+      const liveSrv = lm?.serviceNumber
+        ? `Srv ${lm.serviceNumber}${lm.turnoIndex ? ` · T${lm.turnoIndex}` : ''}${liveTurnoSpan}`
+        : '';
+      const liveBand = formatBanderaName(ln.realBandera || ln.descripcionBandera || ln.bandera || ln.lastBandera || '');
+      const liveDesv = ln.desvio?.label || ln.desvio?.raw || ln.desvioRaw || ln.lastDesvioRaw || '';
+      const livePartner =
+        type === 'chofer' && (ln.identificadorCoche || ln.coche)
+          ? `Coche #${String(ln.identificadorCoche || ln.coche).trim()}`
+          : type === 'coche' && ln.choferNombre
+            ? ln.choferNombre
+            : '';
+      const liveDetailParts = [
+        liveSrv,
+        livePartner,
+        liveBand || (!liveSrv ? 'En servicio' : ''),
+        liveDesv ? `Desvío ${liveDesv}` : ''
+      ].filter(Boolean);
       statusBannerHtml = `
         <div class="profile-live-banner">
           <div>
-            <strong>● En línea ahora · Línea ${esc(profile.liveNow.descripcionLinea || '')}</strong>
-            <div>${esc(formatBanderaName(profile.liveNow.realBandera || profile.liveNow.descripcionBandera || '') || 'En servicio')}${
-              profile.liveNow.desvio?.label ? ` · Desvío ${esc(profile.liveNow.desvio.label)}` : ''
-            }</div>
+            <strong>● En línea ahora · Línea ${esc(ln.descripcionLinea || '')}</strong>
+            <div>${esc(liveDetailParts.join(' · '))}</div>
           </div>
           <button type="button" id="btn-profile-locate-live" class="primary-action-btn seg-btn-xs">Ver en mapa</button>
         </div>
@@ -1316,10 +1402,45 @@ export function createUiExtras(ctx) {
     const currentBundle = getOfflineBundleData?.() || null;
     const hasBundleLines = Boolean(currentBundle?.lines && Object.keys(currentBundle.lines).length > 0);
 
+    const hydrateSchedulesAndRerender = async (bundleForRender) => {
+      if (typeof ensureScheduleAssetsLoaded !== 'function') return;
+      const liveUnits = getAllLiveUnits?.() || [];
+      const codes = collectEntityLineCodes(type, id, meta, bundleForRender, liveUnits);
+      const missing = codes.filter(
+        (c) => !state.routeBranchesCache?.has(c) || !state.horariosArchiveCache?.has(c)
+      );
+      if (missing.length === 0) return;
+      try {
+        await ensureScheduleAssetsLoaded(missing);
+        if (mySeq !== profileOpenSeq || profileModal.classList.contains('hidden')) return;
+        renderProfileIntoModal(type, id, meta, bundleForRender);
+      } catch {
+        // Non-fatal: keep already-rendered profile
+      }
+    };
+
     if (hasBundleLines) {
+      // If schedule assets for target line(s) aren't loaded yet, fetch them quickly (local static JSON)
+      // before first paint if possible, or hydrate & re-render immediately
+      const liveUnits = getAllLiveUnits?.() || [];
+      const targetCodes = collectEntityLineCodes(type, id, meta, currentBundle, liveUnits);
+      const missingSched = targetCodes.filter(
+        (c) => !state.routeBranchesCache?.has(c) || !state.horariosArchiveCache?.has(c)
+      );
+      if (missingSched.length > 0 && typeof ensureScheduleAssetsLoaded === 'function') {
+        await Promise.race([
+          ensureScheduleAssetsLoaded(missingSched).catch(() => {}),
+          new Promise((r) => setTimeout(r, 350))
+        ]);
+        if (mySeq !== profileOpenSeq) return;
+      }
+
       const rendered = renderProfileIntoModal(type, id, meta, currentBundle);
       if (!rendered) return;
       profileModal.classList.remove('hidden');
+
+      // Finish hydrating any remaining schedule assets (e.g. if >350ms on slow storage)
+      hydrateSchedulesAndRerender(currentBundle);
 
       // If no days matched in the memory snapshot, silently refresh the 14-day bundle once and re-render if still open
       if (rendered.days.length === 0 && typeof api?.getOfflineBundleCached === 'function') {
@@ -1327,6 +1448,8 @@ export function createUiExtras(ctx) {
           const fresh = await api.getOfflineBundleCached({ maxAgeMs: 60000, force: true });
           if (mySeq !== profileOpenSeq || profileModal.classList.contains('hidden')) return;
           if (fresh?.data?.lines && Object.keys(fresh.data.lines).length > 0) {
+            await hydrateSchedulesAndRerender(fresh.data);
+            if (mySeq !== profileOpenSeq || profileModal.classList.contains('hidden')) return;
             renderProfileIntoModal(type, id, meta, fresh.data);
           }
         } catch {
@@ -1355,7 +1478,14 @@ export function createUiExtras(ctx) {
       }
     }
     if (mySeq !== profileOpenSeq || profileModal.classList.contains('hidden')) return;
-    renderProfileIntoModal(type, id, meta, loadedBundle || getOfflineBundleData?.() || null);
+    const finalBundle = loadedBundle || getOfflineBundleData?.() || null;
+    const liveUnits = getAllLiveUnits?.() || [];
+    const targetCodes = collectEntityLineCodes(type, id, meta, finalBundle, liveUnits);
+    if (targetCodes.length > 0 && typeof ensureScheduleAssetsLoaded === 'function') {
+      await ensureScheduleAssetsLoaded(targetCodes).catch(() => {});
+      if (mySeq !== profileOpenSeq || profileModal.classList.contains('hidden')) return;
+    }
+    renderProfileIntoModal(type, id, meta, finalBundle);
   }
 
   // ── 6. Customizable Schedule Image Exporter (PNG / JPG — Ida/Vuelta + Paradas) ──

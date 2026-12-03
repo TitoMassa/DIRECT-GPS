@@ -97,7 +97,7 @@ function cleanLegajo(raw = '') {
 }
 
 function parseGpsServiceSec(raw = '') {
-  const m = String(raw || '').trim().match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  const m = String(raw || '').trim().match(/(?:^|\s|T)(\d{1,2}):(\d{2})(?::(\d{2}))?(?=$|\s|\.|Z|[+-])/);
   if (!m) return null;
   const hh = parseInt(m[1], 10);
   const mm = parseInt(m[2], 10);
@@ -277,9 +277,9 @@ function detectDriverServicePattern(serviceRecords = [], lineTotalServices = 0) 
     };
   }
 
-  // 1) Fixed-service exception (>= 72% concentration on 1 service with >= 2 days, or 100% on 2+ days)
+  // 1) Fixed-service exception (rare domain rule: drivers rotate services daily, so require >=4 days & >=78% on 1 service!)
   const topShare = topCnt / seq.length;
-  if ((seq.length >= 3 && topShare >= 0.72) || (seq.length === 2 && topCnt === 2)) {
+  if (seq.length >= 4 && topShare >= 0.78) {
     return {
       kind: 'fijo',
       fixedServiceNum: topSrv,
@@ -291,6 +291,20 @@ function detectDriverServicePattern(serviceRecords = [], lineTotalServices = 0) 
       distinctServices,
       serviceFreqs: freqMap,
       label: `Servicio fijo (Srv ${topSrv} · ${topCnt}/${seq.length}d)`
+    };
+  }
+  if (seq.length < 4 && topCnt === seq.length) {
+    return {
+      kind: 'insuficiente',
+      fixedServiceNum: 0,
+      cycleStep: 0,
+      cycleMode: 'none',
+      cycleAccuracyPct: 0,
+      lastServiceNum: last.serviceNum,
+      lastServiceDayKey: last.dayKey,
+      distinctServices,
+      serviceFreqs: freqMap,
+      label: `Últimos ${seq.length}d en Srv ${topSrv} (en aprendizaje)`
     };
   }
 
@@ -832,15 +846,27 @@ export function analyzeFleetPatterns({
 
   // Pass 2: Ingest ALL shift observations into a deduplicated (dayKey, cod, coche, driverKey) map
   const obsMap = new Map();
-  const cityDayObsCount = new Map(); // dayKey -> count
+  const cityDayObsCount = new Map(); // dayKey -> count (real daily archive + live only; NEVER stale roster!)
   const lineDayObsCount = new Map(); // cod -> Map(dayKey -> count)
+  const cityDayCars = new Map(); // dayKey -> Set(coche)
+  const lineDayCars = new Map(); // cod -> Map(dayKey -> Set(coche))
 
-  const recordCoverage = (dayKey, cod) => {
+  const recordCoverage = (dayKey, cod, car) => {
     cityDayObsCount.set(dayKey, (cityDayObsCount.get(dayKey) || 0) + 1);
+    if (car) {
+      if (!cityDayCars.has(dayKey)) cityDayCars.set(dayKey, new Set());
+      cityDayCars.get(dayKey).add(car);
+    }
     if (cod) {
       if (!lineDayObsCount.has(cod)) lineDayObsCount.set(cod, new Map());
       const lm = lineDayObsCount.get(cod);
       lm.set(dayKey, (lm.get(dayKey) || 0) + 1);
+      if (car) {
+        if (!lineDayCars.has(cod)) lineDayCars.set(cod, new Map());
+        const lcm = lineDayCars.get(cod);
+        if (!lcm.has(dayKey)) lcm.set(dayKey, new Set());
+        lcm.get(dayKey).add(car);
+      }
     }
   };
 
@@ -856,6 +882,7 @@ export function analyzeFleetPatterns({
     lastSec = null,
     serviceNum = 0,
     turnoIdx = 0,
+    serviceConfidence = 0,
     tripKey = '',
     enLineaAhora = false,
     lastSeenAt = 0,
@@ -864,7 +891,8 @@ export function analyzeFleetPatterns({
     lng = null,
     lastGps = '',
     desvioRaw = '',
-    desvioSec = 0
+    desvioSec = 0,
+    countForCoverage = true
   }) => {
     const dk = String(dayKey || '').slice(0, 10);
     const cod = Number(codigoLinea);
@@ -873,14 +901,19 @@ export function analyzeFleetPatterns({
 
     const drv = resolveCanonicalDriver(choferLegajo, choferNombre, driverKeyRaw);
     const dKey = drv ? drv.driverKey : '_car';
-    recordCoverage(dk, cod);
+    if (countForCoverage) {
+      recordCoverage(dk, cod, car);
+    }
 
     let effSrv = Number(serviceNum) || 0;
     let effTurno = Number(turnoIdx) || 0;
+    let effConf = effSrv > 0 ? Number(serviceConfidence) || 1 : 0;
     let effCortado = false;
-    if (effSrv === 0 && typeof resolveUnitServiceForDay === 'function') {
+    if (typeof resolveUnitServiceForDay === 'function') {
       const resolved = resolveUnitServiceForDay(cod, dk, {
         coche: car,
+        choferNombre: drv?.choferNombre || choferNombre || '',
+        choferLegajo: drv?.choferLegajo || choferLegajo || '',
         tripKey,
         lastTripKey: tripKey,
         lat,
@@ -893,12 +926,17 @@ export function analyzeFleetPatterns({
         lastGps,
         desvioRaw,
         desvioSec,
+        enLineaAhora: Boolean(enLineaAhora),
         lastSeenAt
       });
       if (resolved?.serviceNumber) {
-        effSrv = Number(resolved.serviceNumber) || 0;
-        effTurno = Number(resolved.turnoIndex) || effTurno;
-        effCortado = Boolean(resolved.isCortado || resolved.resumesFromCortado);
+        const resConf = Number(resolved.confidence) || 2;
+        if (resConf >= effConf) {
+          effSrv = Number(resolved.serviceNumber) || 0;
+          effTurno = Number(resolved.turnoIndex) || effTurno;
+          effConf = resConf;
+          effCortado = Boolean(resolved.isCortado || resolved.resumesFromCortado);
+        }
       }
     }
 
@@ -922,6 +960,7 @@ export function analyzeFleetPatterns({
         lastSec: lSec,
         serviceNum: effSrv,
         turnoIdx: effTurno,
+        serviceConfidence: effConf,
         isCortado: effCortado,
         tripKey: tripKey || '',
         enLineaAhora: Boolean(enLineaAhora),
@@ -936,10 +975,15 @@ export function analyzeFleetPatterns({
     prev.isCortado = Boolean(prev.isCortado || effCortado);
     if (fSec !== null && (prev.firstSec === null || fSec < prev.firstSec)) prev.firstSec = fSec;
     if (lSec !== null && (prev.lastSec === null || lSec > prev.lastSec)) prev.lastSec = lSec;
-    if (effSrv > 0 && (!prev.serviceNum || (Number(lastSeenAt) || 0) >= prev.lastSeenAt)) {
+    if (
+      effSrv > 0 &&
+      (effConf > (prev.serviceConfidence || 0) ||
+        (effConf === (prev.serviceConfidence || 0) && (!prev.serviceNum || (Number(lastSeenAt) || 0) >= prev.lastSeenAt)))
+    ) {
       prev.serviceNum = effSrv;
+      prev.serviceConfidence = effConf;
       if (effTurno > 0) prev.turnoIdx = effTurno;
-    } else if (!prev.turnoIdx && effTurno > 0) {
+    } else if (!prev.turnoIdx && effTurno > 0 && (!prev.serviceNum || prev.serviceNum === effSrv)) {
       prev.turnoIdx = effTurno;
     }
     if (tripKey && !prev.tripKey) prev.tripKey = tripKey;
@@ -970,6 +1014,7 @@ export function analyzeFleetPatterns({
           lastSec: lSec,
           serviceNum: o.lastServiceNum,
           turnoIdx: o.lastTurnoIdx,
+          serviceConfidence: Number(o.lastServiceNum) > 0 ? 1 : 0,
           tripKey: o.lastTripKey,
           lastSeenAt: o.lastSeenAt,
           bandera: o.lastBandera,
@@ -977,7 +1022,8 @@ export function analyzeFleetPatterns({
           lng: o.lastLng,
           lastGps: o.lastGps,
           desvioRaw: o.lastDesvioRaw,
-          desvioSec: o.lastDesvioSec
+          desvioSec: o.lastDesvioSec,
+          countForCoverage: true
         });
       }
     }
@@ -999,24 +1045,29 @@ export function analyzeFleetPatterns({
           esAdaptado: t.esAdaptado,
           firstSec: tSec,
           lastSec: parseGpsServiceSec(t.ultimaGps) ?? tSec,
+          serviceConfidence: 0,
           tripKey: t.tripKey,
           lastSeenAt: t.updatedAt,
           lat: t.lat,
           lng: t.lng,
           lastGps: t.ultimaGps,
           desvioRaw: t.desvioRaw,
-          desvioSec: t.desvioSec
+          desvioSec: t.desvioSec,
+          countForCoverage: true
         });
       }
     }
 
-    // 2c) Roster coches & choferes (fills any latest-day records missing from dayObs)
+    // 2c) Roster coches & choferes (fills entity identity/metadata only; NEVER pollutes daily
+    //     fleet coverage or injects stale cross-day lastServiceNum onto effToday!)
+    const hasResolver = typeof resolveUnitServiceForDay === 'function';
     for (const c of lObj?.coches || []) {
       const dk = c.lastDayKey || (c.vistoHoy ? effToday : '');
       if (!dk || !dayWindowSet.has(dk)) continue;
       const fSec =
         c.lastDayKey === effToday ? msToServiceSec(c.firstSeenAt) : parseGpsServiceSec(c.lastGps) ?? msToServiceSec(c.lastSeenAt);
       const lSec = parseGpsServiceSec(c.lastGps) ?? msToServiceSec(c.lastSeenAt) ?? fSec;
+      const allowPersisted = dk !== effToday && !hasResolver;
       upsertObs({
         dayKey: dk,
         codigoLinea: cod,
@@ -1026,9 +1077,10 @@ export function analyzeFleetPatterns({
         esAdaptado: c.esAdaptado,
         firstSec: fSec,
         lastSec: lSec,
-        serviceNum: c.lastServiceNum,
-        turnoIdx: c.lastTurnoIdx,
-        tripKey: c.lastTripKey,
+        serviceNum: allowPersisted ? c.lastServiceNum : 0,
+        turnoIdx: allowPersisted ? c.lastTurnoIdx : 0,
+        serviceConfidence: allowPersisted && Number(c.lastServiceNum) > 0 ? 1 : 0,
+        tripKey: dk === effToday ? '' : c.lastTripKey,
         enLineaAhora: Boolean(dk === effToday && c.enLineaAhora),
         lastSeenAt: c.lastSeenAt,
         bandera: c.lastBandera,
@@ -1036,13 +1088,15 @@ export function analyzeFleetPatterns({
         lng: c.lastLng,
         lastGps: c.lastGps,
         desvioRaw: c.lastDesvioRaw,
-        desvioSec: c.lastDesvioSec
+        desvioSec: c.lastDesvioSec,
+        countForCoverage: false
       });
     }
     for (const d of lObj?.choferes || []) {
       const dk = d.lastDayKey || (d.vistoHoy ? effToday : '');
       if (!dk || !dayWindowSet.has(dk) || !d.lastCoche) continue;
       const lSec = parseGpsServiceSec(d.lastGps) ?? msToServiceSec(d.lastSeenAt);
+      const allowPersisted = dk !== effToday && !hasResolver;
       upsertObs({
         dayKey: dk,
         codigoLinea: cod,
@@ -1053,9 +1107,10 @@ export function analyzeFleetPatterns({
         esAdaptado: d.lastEsAdaptado,
         firstSec: lSec,
         lastSec: lSec,
-        serviceNum: d.lastServiceNum,
-        turnoIdx: d.lastTurnoIdx,
-        tripKey: d.lastTripKey,
+        serviceNum: allowPersisted ? d.lastServiceNum : 0,
+        turnoIdx: allowPersisted ? d.lastTurnoIdx : 0,
+        serviceConfidence: allowPersisted && Number(d.lastServiceNum) > 0 ? 1 : 0,
+        tripKey: dk === effToday ? '' : d.lastTripKey,
         enLineaAhora: Boolean(dk === effToday && d.enLineaAhora),
         lastSeenAt: d.lastSeenAt,
         bandera: d.lastBandera,
@@ -1063,17 +1118,20 @@ export function analyzeFleetPatterns({
         lng: d.lastLng,
         lastGps: d.lastGps,
         desvioRaw: d.lastDesvioRaw,
-        desvioSec: d.lastDesvioSec
+        desvioSec: d.lastDesvioSec,
+        countForCoverage: false
       });
     }
   }
 
-  // 2d) Overlay fresh live 10s units onto effToday
+  // 2d) Overlay fresh live 10s units onto effToday (highest authority — confidence 4!)
   for (const u of liveUnits || []) {
     const cod = Number(u.codigoLinea);
     const car = String(u.identificadorCoche || u.coche || '').trim();
     if (!cod || !car) continue;
     const lSec = parseGpsServiceSec(u.ultimaFechaHoraGPS || u.ultimaGps || u.lastGps) ?? effNowSec;
+    const ownLiveSrv = Number(u._serviceMeta?.serviceNumber || u.serviceNumber) || 0;
+    const ownLiveTurno = Number(u._serviceMeta?.turnoIndex || u.turnoIndex) || 0;
     upsertObs({
       dayKey: effToday,
       codigoLinea: cod,
@@ -1083,9 +1141,10 @@ export function analyzeFleetPatterns({
       esAdaptado: Boolean(u.esAdaptado || u.lastEsAdaptado),
       firstSec: lSec,
       lastSec: lSec,
-      serviceNum: Number(u._serviceMeta?.serviceNumber || u.serviceNumber || u.lastServiceNum) || 0,
-      turnoIdx: Number(u._serviceMeta?.turnoIndex || u.turnoIndex || u.lastTurnoIdx) || 0,
-      tripKey: u.lastTripKey || u.tripKey || '',
+      serviceNum: ownLiveSrv,
+      turnoIdx: ownLiveTurno,
+      serviceConfidence: ownLiveSrv > 0 ? 4 : 0,
+      tripKey: '',
       enLineaAhora: true,
       lastSeenAt: Number(u.lastSeenAt) || nowMs,
       bandera: u.realBandera || u.descripcionBandera || u.bandera || u.lastBandera || '',
@@ -1093,7 +1152,8 @@ export function analyzeFleetPatterns({
       lng: u.rawLng ?? u.lng ?? u.lastLng ?? null,
       lastGps: u.ultimaFechaHoraGPS || u.ultimaGps || u.lastGps || '',
       desvioRaw: u.desvio?.raw || u.desvioRaw || u.lastDesvioRaw || '',
-      desvioSec: Number(u.desvio?.seconds ?? u.desvioSec ?? u.lastDesvioSec) || 0
+      desvioSec: Number(u.desvio?.seconds ?? u.desvioSec ?? u.lastDesvioSec) || 0,
+      countForCoverage: true
     });
   }
 
@@ -1118,7 +1178,27 @@ export function analyzeFleetPatterns({
     observations.push({ ...o, tipoDia, shift, ageDays, recencyWeight });
   }
 
-  const observedDays = dayWindow.filter((dk) => (cityDayObsCount.get(dk) || 0) > 0);
+  const isDayMonitored = (cod, dk, isMultiLine = false) => {
+    const cCars = cityDayCars.get(dk)?.size || 0;
+    const lCars = cod ? lineDayCars.get(cod)?.get(dk)?.size || 0 : 0;
+    const rawOk = isMultiLine
+      ? cCars >= 3
+      : lCars >= 2 || cCars >= 10 || (lCars >= 1 && cCars >= 3);
+    if (!rawOk) return false;
+    // Prevent isolated pre-archive glitch days (e.g. a single stray record before continuous logging began)
+    // from creating false orange francos when the following day has zero fleet coverage!
+    if (dk < effToday && lCars < 2 && cCars < 10) {
+      const nextDk = shiftDayKeyIso(dk, 1);
+      const nextCityCars = cityDayCars.get(nextDk)?.size || 0;
+      const nextLineCars = cod ? lineDayCars.get(cod)?.get(nextDk)?.size || 0 : 0;
+      if (nextCityCars === 0 && nextLineCars === 0) return false;
+    }
+    return true;
+  };
+
+  const observedDays = dayWindow.filter(
+    (dk) => (cityDayCars.get(dk)?.size || 0) >= 2 || (cityDayObsCount.get(dk) || 0) >= 2
+  );
   const observedDaysCount = observedDays.length;
 
   // Pass 3: Build Relevo Handover Graph (same day, same line, same car, Driver A -> Driver B)
@@ -1260,6 +1340,7 @@ export function analyzeFleetPatterns({
         todayShift: '',
         todayServiceNum: 0,
         todayTurnoIdx: 0,
+        todayServiceConf: 0,
         lastSeenAt: 0,
         daysMap: new Map(), // dayKey -> Array<obs>
         lineDays: new Map(), // cod -> Set(dayKey)
@@ -1301,21 +1382,28 @@ export function analyzeFleetPatterns({
         dayKey: o.dayKey,
         serviceNum: o.serviceNum,
         turnoIdx: o.turnoIdx,
-        weight: o.recencyWeight
+        // Higher confidence (live=4, tripKey=3, GPS=2) wins over persisted dayObs=1 on the same day
+        weight: o.recencyWeight * (1 + (Number(o.serviceConfidence) || 1) * 10)
       });
     }
 
     if (o.dayKey === effToday) {
       drvAcc.workedToday = true;
+      const oConf = Number(o.serviceConfidence) || (o.serviceNum > 0 ? 1 : 0);
       if (o.enLineaAhora || o.lastSeenAt >= drvAcc.lastSeenAt) {
         drvAcc.todayLineCode = o.codigoLinea;
         drvAcc.todayLineName = o.lineName;
         drvAcc.todayCoche = o.coche;
         drvAcc.todayShift = o.shift;
-        if (o.serviceNum > 0) {
-          drvAcc.todayServiceNum = o.serviceNum;
-          drvAcc.todayTurnoIdx = o.turnoIdx;
-        }
+      }
+      if (
+        o.serviceNum > 0 &&
+        (oConf > drvAcc.todayServiceConf ||
+          (oConf === drvAcc.todayServiceConf && (o.enLineaAhora || o.lastSeenAt >= drvAcc.lastSeenAt)))
+      ) {
+        drvAcc.todayServiceNum = o.serviceNum;
+        drvAcc.todayTurnoIdx = o.turnoIdx;
+        drvAcc.todayServiceConf = oConf;
       }
       if (o.enLineaAhora) drvAcc.enLineaAhora = true;
     }
@@ -1416,12 +1504,13 @@ export function analyzeFleetPatterns({
           ? `Habitual ${primaryLine.lineName} · coche #${primaryCar.coche} (${Math.round(primaryCar.share * 100)}%)`
           : `Habitual ${primaryLine.lineName}`;
 
-    // 14-day attendance calendar (marking days without line/fleet coverage as 'nodata' — never false franco!)
-    const primaryLineDayCov = lineDayObsCount.get(primaryLine.codigoLinea) || new Map();
+    // 14-day attendance calendar (marking days without real daily fleet coverage as 'nodata' — never false franco!)
     const calendar14d = dayWindow.map((dk) => {
       const entries = acc.daysMap.get(dk);
       if (entries && entries.length > 0) {
-        const main = [...entries].sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0))[0];
+        const main = [...entries].sort(
+          (a, b) => (b.serviceConfidence || 0) - (a.serviceConfidence || 0) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0)
+        )[0];
         return {
           dayKey: dk,
           dow: dayKeyToDow(dk),
@@ -1434,9 +1523,7 @@ export function analyzeFleetPatterns({
           serviceNum: main.serviceNum || 0
         };
       }
-      const lineHasData = (primaryLineDayCov.get(dk) || 0) > 0;
-      const cityHasData = (cityDayObsCount.get(dk) || 0) > 0;
-      const isCovered = isMultiLineComodin ? cityHasData : lineHasData || (cityDayObsCount.get(dk) || 0) >= 20;
+      const isCovered = isDayMonitored(primaryLine.codigoLinea, dk, isMultiLineComodin);
       return {
         dayKey: dk,
         dow: dayKeyToDow(dk),
@@ -1624,7 +1711,6 @@ export function analyzeFleetPatterns({
         ? `Pareja fija en ${primaryLine.lineName}: ${topManana.choferNombre.split(' ')[0]} (M) + ${topTarde.choferNombre.split(' ')[0]} (T)`
         : `Titular habitual en ${primaryLine.lineName} (${Math.round(primaryLine.share * 100)}%)`;
 
-    const primaryLineDayCov = lineDayObsCount.get(primaryLine.codigoLinea) || new Map();
     const calendar14d = dayWindow.map((dk) => {
       const entries = acc.dayMap.get(dk);
       if (entries && entries.length > 0) {
@@ -1639,7 +1725,7 @@ export function analyzeFleetPatterns({
           driversCount: new Set(entries.filter((x) => x.hasDriver).map((x) => x.driverKey)).size
         };
       }
-      const isCovered = (primaryLineDayCov.get(dk) || 0) > 0 || (cityDayObsCount.get(dk) || 0) >= 20;
+      const isCovered = isDayMonitored(primaryLine.codigoLinea, dk, isComodin);
       return {
         dayKey: dk,
         dow: dayKeyToDow(dk),
@@ -2028,6 +2114,8 @@ export function predictLineWorkPlan({
       if (shiftCompat < 0.12 && d.shiftProfile.shiftConsistencyPct >= 80) continue; // Fixed opposite-shift guard!
 
       const workProb = Math.max(0.05, 1 - ld.franco.probabilityPct / 100);
+      // Bayesian multiplicative availability: high-franco drivers (>=55%) genuinely yield to available covers!
+      const availFactor = ld.franco.probabilityPct >= 55 ? Math.pow(workProb, 1.35) : workProb;
       const lineLoyalty = ld.isLineNative ? 0.45 + 0.55 * ld.onLineShare : d.isComodin ? 0.36 : 0.05;
       if (lineLoyalty < 0.1) continue;
 
@@ -2036,13 +2124,14 @@ export function predictLineWorkPlan({
       const srvMatch = scoreServiceMatchForDriver(drvLinePat, slot.srv.serviceNumber, effTargetDay, totalServices, workedYestSrv);
 
       const recencyBoost = Math.min(0.35, ld.onLineDays * 0.05);
-      const rawScore =
+      const affinityScore =
+        0.55 +
         shiftCompat * 1.15 +
-        workProb * 0.95 +
-        lineLoyalty * 0.85 +
-        srvMatch.score * 0.72 +
+        lineLoyalty * 0.9 +
+        srvMatch.score * 0.85 +
         recencyBoost +
-        (d.isComodin && !ld.isLineNative ? -0.15 : 0);
+        (d.isComodin && !ld.isLineNative ? -0.12 : 0);
+      const rawScore = Math.max(0.05, affinityScore * availFactor);
 
       const reasons = [];
       reasons.push(`Turno ${d.shiftProfile.shiftLabel} (${d.shiftProfile.shiftConsistencyPct}%)`);
@@ -2095,7 +2184,7 @@ export function predictLineWorkPlan({
     pendingStarts.splice(bestIdx, 1);
 
     const { slot, avail } = bestTop;
-    const calibrated = calibrateCandidateProbabilities(avail.slice(0, 6), { observedDays, maxCeiling: 91, temperature: 0.30 });
+    const calibrated = calibrateCandidateProbabilities(avail.slice(0, 6), { observedDays, maxCeiling: 91, temperature: 0.34 });
     const winner = calibrated[0];
     assignedStartDrivers.add(winner.driverKey);
     claimedDriversByShift[slot.shift]?.add(winner.driverKey);
@@ -2114,11 +2203,16 @@ export function predictLineWorkPlan({
     });
   }
 
-  // Phase 2: Predict ALL T2 (and subsequent) Relevo / Continuation turnos conditioned on T1!
-  const relevoSlots = [];
-  for (const srv of schedServices) {
-    const turnos = srv.turnos || [];
-    for (let ti = 1; ti < turnos.length; ti++) {
+  // Phase 2: Predict ALL T2 (and subsequent T3+) Relevo / Continuation turnos tier-by-tier!
+  const predictedRelevoByBlock = new Map();
+  const assignedRelevoDrivers = new Set();
+  const maxTurnos = schedServices.reduce((m, srv) => Math.max(m, (srv.turnos || []).length), 0);
+
+  for (let ti = 1; ti < maxTurnos; ti++) {
+    const tierSlots = [];
+    for (const srv of schedServices) {
+      const turnos = srv.turnos || [];
+      if (turnos.length <= ti) continue;
       const blk = turnos[ti];
       const prevBlk = turnos[ti - 1];
       const conf = confirmedByBlockId.get(blk.blockId);
@@ -2127,13 +2221,14 @@ export function predictLineWorkPlan({
       if (isPastToday) continue;
 
       const prevConf = confirmedByBlockId.get(prevBlk.blockId) || null;
-      const prevPred = predictedStartByBlock.get(prevBlk.blockId) || null;
+      const prevPred =
+        ti === 1 ? predictedStartByBlock.get(prevBlk.blockId) || null : predictedRelevoByBlock.get(prevBlk.blockId) || null;
       const prevDriverKey = prevConf?.driverKey || prevPred?.winner?.driverKey || '';
       const prevDriverName = prevConf?.choferNombre || prevPred?.winner?.choferNombre || '';
       const prevCar = prevConf?.coche || prevPred?.car?.coche || '';
       const prevIsConfirmed = Boolean(prevConf);
 
-      relevoSlots.push({
+      tierSlots.push({
         srv,
         blk,
         prevBlk,
@@ -2146,189 +2241,202 @@ export function predictLineWorkPlan({
         prevIsConfirmed
       });
     }
-  }
+    if (tierSlots.length === 0) continue;
 
-  // Score every (relevoSlot, candidate) using direct handover graph + car affinity + franco intelligence!
-  const relevoCandidatesByBlock = new Map();
-  const titularFrancoAlertByBlock = new Map();
+    // Score every (relevoSlot, candidate) using Bayesian multiplicative availability + handover graph + car affinity!
+    const relevoCandidatesByBlock = new Map();
+    const titularFrancoAlertByBlock = new Map();
 
-  for (const slot of relevoSlots) {
-    const prevDriverProfile = slot.prevDriverKey ? patterns.driversByKey.get(slot.prevDriverKey) : null;
-    const prevCarProfile = slot.prevCar ? patterns.carsByNum.get(slot.prevCar) : null;
-    const directEdges = slot.prevDriverKey ? patterns.relevoForward.get(slot.prevDriverKey) : null;
+    for (const slot of tierSlots) {
+      const prevDriverProfile = slot.prevDriverKey ? patterns.driversByKey.get(slot.prevDriverKey) : null;
+      const prevCarProfile = slot.prevCar ? patterns.carsByNum.get(slot.prevCar) : null;
+      const directEdges = slot.prevDriverKey ? patterns.relevoForward.get(slot.prevDriverKey) : null;
 
-    // Check if the habitual relieving partner (or car's habitual Tarde titular) is likely on FRANCO!
-    let habitualPartner = null;
-    if (prevDriverProfile?.usualRelievers?.length > 0) {
-      habitualPartner = prevDriverProfile.usualRelievers[0];
-    } else if (prevCarProfile?.fixedPair?.tarde && prevCarProfile.fixedPair.tarde.driverKey !== slot.prevDriverKey) {
-      habitualPartner = prevCarProfile.fixedPair.tarde;
-    }
-    if (habitualPartner) {
-      const hEntry = lineDrivers.find((x) => x.profile.driverKey === habitualPartner.driverKey);
-      if (hEntry && hEntry.franco.probabilityPct >= 52) {
-        titularFrancoAlertByBlock.set(slot.blk.blockId, {
-          driverKey: hEntry.profile.driverKey,
-          choferNombre: hEntry.profile.choferNombre,
-          francoPct: hEntry.franco.probabilityPct,
-          reason: hEntry.franco.reasons[0] || 'Probable franco'
+      // Check if the habitual relieving partner (or car's habitual Tarde titular) is likely on FRANCO!
+      let habitualPartner = null;
+      if (prevDriverProfile?.usualRelievers?.length > 0) {
+        habitualPartner = prevDriverProfile.usualRelievers[0];
+      } else if (prevCarProfile?.fixedPair?.tarde && prevCarProfile.fixedPair.tarde.driverKey !== slot.prevDriverKey) {
+        habitualPartner = prevCarProfile.fixedPair.tarde;
+      }
+      let francoAlert = null;
+      if (habitualPartner) {
+        const hEntry = lineDrivers.find((x) => x.profile.driverKey === habitualPartner.driverKey);
+        if (hEntry && hEntry.franco.probabilityPct >= 52) {
+          francoAlert = {
+            driverKey: hEntry.profile.driverKey,
+            choferNombre: hEntry.profile.choferNombre,
+            francoPct: hEntry.franco.probabilityPct,
+            reason: hEntry.franco.reasons[0] || 'Probable franco'
+          };
+          titularFrancoAlertByBlock.set(slot.blk.blockId, francoAlert);
+        }
+      }
+
+      const cands = [];
+      for (const ld of lineDrivers) {
+        const d = ld.profile;
+        if (!isTomorrow && liveBusyDriversOtherLines.has(d.driverKey)) continue;
+        // Same driver only allowed if this is a weekday cortado resume (same driver returns for afternoon piece)
+        if (d.driverKey === slot.prevDriverKey && !slot.isCortadoResume) continue;
+        if (claimedDriversByShift.all.has(d.driverKey) && !(slot.isCortadoResume && d.driverKey === slot.prevDriverKey)) {
+          continue;
+        }
+        // On today-rest, exclude anyone who ALREADY worked today (unless cortado resume)
+        if (!isTomorrow && todayWorkedDrivers.has(d.driverKey) && !slot.isCortadoResume) continue;
+
+        const shiftCompat =
+          slot.isCortadoResume && d.driverKey === slot.prevDriverKey
+            ? 1.0
+            : getShiftCompatibility(d.shiftProfile, slot.shift);
+        if (shiftCompat < 0.12 && d.shiftProfile.shiftConsistencyPct >= 80) continue;
+
+        const workProb = Math.max(0.05, 1 - ld.franco.probabilityPct / 100);
+        const availFactor = ld.franco.probabilityPct >= 55 ? Math.pow(workProb, 1.35) : workProb;
+        const lineLoyalty = ld.isLineNative ? 0.42 + 0.58 * ld.onLineShare : d.isComodin ? 0.42 : 0.04;
+        if (lineLoyalty < 0.1) continue;
+
+        // Signal 1: Direct historical handover (prevDriver -> d)
+        const edge = directEdges?.get(d.driverKey) || null;
+        const directHandoverScore = edge ? Math.min(1.85, 0.75 + edge.weight * 0.48 + edge.count * 0.16) : 0;
+
+        // Signal 2: Affinity with the exact car (slot.prevCar)
+        const carAffinityRec = slot.prevCar ? d.carsBreakdown.find((x) => x.coche === slot.prevCar) : null;
+        const carAffinityScore = carAffinityRec
+          ? Math.min(1.25, 0.45 + carAffinityRec.share * 0.65 + carAffinityRec.days * 0.07)
+          : 0;
+
+        // Signal 3: Car's detected fixed Tarde titular
+        const isCarFixedTarde = Boolean(prevCarProfile?.fixedPair?.tarde?.driverKey === d.driverKey);
+        const fixedPairBoost = isCarFixedTarde ? 0.55 : 0;
+
+        // Signal 4: Comodín franco-cover boost when habitual partner is likely on franco!
+        const hasFrancoAlert = Boolean(francoAlert);
+        const comodinCoverBoost =
+          hasFrancoAlert && (d.isComodin || d.isLineComodin) && ld.franco.probabilityPct < 45 ? 0.65 : 0;
+
+        // Signal 5: Cortado same-driver return
+        const cortadoSameBoost = slot.isCortadoResume && d.driverKey === slot.prevDriverKey ? 1.45 : 0;
+
+        const affinityScore =
+          0.45 +
+          directHandoverScore +
+          carAffinityScore +
+          fixedPairBoost +
+          comodinCoverBoost +
+          cortadoSameBoost +
+          shiftCompat * 1.1 +
+          lineLoyalty * 0.65;
+        // Bayesian multiplicative availability: if habitual partner has 80% franco (availFactor ~0.11),
+        // an available cover/comodín (~0.90) naturally wins #1 and the franco titular drops to Alternativas!
+        const rawScore = Math.max(0.05, affinityScore * availFactor);
+
+        const reasons = [];
+        if (cortadoSameBoost > 0) {
+          reasons.push('Retoma su corte habitual');
+        } else if (hasFrancoAlert && (d.isComodin || d.isLineComodin) && ld.franco.probabilityPct < 45) {
+          reasons.push('Comodín cubre franco del titular');
+        } else if (edge) {
+          reasons.push(`Relevó a ${slot.prevDriverName.split(' ')[0]} ${edge.count} ${edge.count === 1 ? 'vez' : 'veces'}`);
+        } else if (carAffinityRec) {
+          reasons.push(`Habitual en coche #${slot.prevCar} (${carAffinityRec.days}d)`);
+        }
+        reasons.push(`Turno ${d.shiftProfile.shiftLabel} (${d.shiftProfile.shiftConsistencyPct}%)`);
+        if (d.isComodin && !reasons.some((r) => r.includes('Comodín'))) reasons.push('Chofer comodín');
+
+        cands.push({
+          driverKey: d.driverKey,
+          choferNombre: d.choferNombre,
+          choferLegajo: d.choferLegajo,
+          isComodin: d.isComodin,
+          isLineComodin: d.isLineComodin,
+          shiftLabel: d.shiftProfile.shiftLabel,
+          francoPct: ld.franco.probabilityPct,
+          rawScore,
+          reasons: reasons.slice(0, 3),
+          profile: d
         });
       }
+      cands.sort((a, b) => b.rawScore - a.rawScore);
+      relevoCandidatesByBlock.set(slot.blk.blockId, cands);
     }
 
-    const cands = [];
-    for (const ld of lineDrivers) {
-      const d = ld.profile;
-      if (!isTomorrow && liveBusyDriversOtherLines.has(d.driverKey)) continue;
-      // Same driver only allowed if this is a weekday cortado resume (same driver returns for afternoon piece)
-      if (d.driverKey === slot.prevDriverKey && !slot.isCortadoResume) continue;
-      if (claimedDriversByShift.all.has(d.driverKey) && !(slot.isCortadoResume && d.driverKey === slot.prevDriverKey)) {
-        continue;
+    // Global 1-to-1 greedy highest-confidence matching across this tier's relevo slots
+    const pendingRelevos = [...tierSlots];
+
+    while (pendingRelevos.length > 0) {
+      let bestIdx = -1;
+      let bestTop = null;
+      let bestPriority = -Infinity;
+
+      for (let i = 0; i < pendingRelevos.length; i++) {
+        const slot = pendingRelevos[i];
+        const avail = (relevoCandidatesByBlock.get(slot.blk.blockId) || []).filter(
+          (c) => !assignedRelevoDrivers.has(c.driverKey)
+        );
+        if (avail.length === 0) continue;
+        const margin = avail.length > 1 ? avail[0].rawScore - avail[1].rawScore : 0.45;
+        // Confirmed T1 relevos (today-rest) get top priority
+        const prio = avail[0].rawScore + margin * 0.7 + (slot.prevIsConfirmed ? 0.5 : 0);
+        if (prio > bestPriority) {
+          bestPriority = prio;
+          bestIdx = i;
+          bestTop = { slot, avail };
+        }
       }
-      // On today-rest, exclude anyone who ALREADY worked today (unless cortado resume)
-      if (!isTomorrow && todayWorkedDrivers.has(d.driverKey) && !slot.isCortadoResume) continue;
 
-      const shiftCompat = slot.isCortadoResume && d.driverKey === slot.prevDriverKey
-        ? 1.0
-        : getShiftCompatibility(d.shiftProfile, slot.shift);
-      if (shiftCompat < 0.12 && d.shiftProfile.shiftConsistencyPct >= 80) continue;
+      if (bestIdx < 0 || !bestTop) break;
+      pendingRelevos.splice(bestIdx, 1);
 
-      const workProb = Math.max(0.05, 1 - ld.franco.probabilityPct / 100);
-      const lineLoyalty = ld.isLineNative ? 0.42 + 0.58 * ld.onLineShare : d.isComodin ? 0.42 : 0.04;
-      if (lineLoyalty < 0.1) continue;
+      const { slot, avail } = bestTop;
+      const calibrated = calibrateCandidateProbabilities(avail.slice(0, 6), {
+        observedDays,
+        maxCeiling: slot.prevIsConfirmed ? 94 : 89,
+        temperature: 0.34
+      });
+      const winner = calibrated[0];
+      assignedRelevoDrivers.add(winner.driverKey);
+      claimedDriversByShift[slot.shift]?.add(winner.driverKey);
+      claimedDriversByShift.all.add(winner.driverKey);
 
-      // Signal 1: Direct historical handover (prevDriver -> d)
-      const edge = directEdges?.get(d.driverKey) || null;
-      const directHandoverScore = edge ? Math.min(1.85, 0.75 + edge.weight * 0.48 + edge.count * 0.16) : 0;
-
-      // Signal 2: Affinity with the exact car (slot.prevCar)
-      const carAffinityRec = slot.prevCar ? d.carsBreakdown.find((x) => x.coche === slot.prevCar) : null;
-      const carAffinityScore = carAffinityRec
-        ? Math.min(1.25, 0.45 + carAffinityRec.share * 0.65 + carAffinityRec.days * 0.07)
-        : 0;
-
-      // Signal 3: Car's detected fixed Tarde titular
-      const isCarFixedTarde = Boolean(prevCarProfile?.fixedPair?.tarde?.driverKey === d.driverKey);
-      const fixedPairBoost = isCarFixedTarde ? 0.55 : 0;
-
-      // Signal 4: Comodín franco-cover boost when habitual partner is likely on franco!
-      const hasFrancoAlert = titularFrancoAlertByBlock.has(slot.blk.blockId);
-      const comodinCoverBoost = hasFrancoAlert && (d.isComodin || d.isLineComodin) && ld.franco.probabilityPct < 45 ? 0.48 : 0;
-
-      // Signal 5: Cortado same-driver return
-      const cortadoSameBoost = slot.isCortadoResume && d.driverKey === slot.prevDriverKey ? 1.45 : 0;
-
-      const rawScore =
-        directHandoverScore +
-        carAffinityScore +
-        fixedPairBoost +
-        comodinCoverBoost +
-        cortadoSameBoost +
-        shiftCompat * 1.1 +
-        workProb * 1.05 +
-        lineLoyalty * 0.65;
-
-      const reasons = [];
-      if (cortadoSameBoost > 0) {
-        reasons.push('Retoma su corte habitual');
-      } else if (edge) {
-        reasons.push(`Relevó a ${slot.prevDriverName.split(' ')[0]} ${edge.count} ${edge.count === 1 ? 'vez' : 'veces'}`);
-      } else if (carAffinityRec) {
-        reasons.push(`Habitual en coche #${slot.prevCar} (${carAffinityRec.days}d)`);
-      } else if (hasFrancoAlert && (d.isComodin || d.isLineComodin)) {
-        reasons.push('Comodín cubre franco del titular');
+      // Predict car for relevo: on relevo-en-linea, almost always continues with prevCar!
+      let carObj = null;
+      let carAlts = [];
+      if (slot.prevCar && (slot.isRelevo || slot.isCortadoResume)) {
+        const prevCarProf = patterns.carsByNum.get(slot.prevCar);
+        const contPct = Math.min(
+          95,
+          Math.round((prevCarProf?.handoverContinuityPct || 84) * (slot.prevIsConfirmed ? 1.04 : 0.96))
+        );
+        carObj = {
+          coche: slot.prevCar,
+          esAdaptado: Boolean(prevCarProf?.esAdaptado),
+          isComodin: Boolean(prevCarProf?.isComodin),
+          probabilityPct: contPct,
+          reason: slot.prevIsConfirmed ? 'Continúa mismo coche en línea' : `Continúa coche del T${ti}`
+        };
+      } else {
+        const carPred = predictCarForDriver(winner.profile, slot.prevCar, true);
+        carObj = carPred.primary;
+        carAlts = carPred.alternatives;
       }
-      reasons.push(`Turno ${d.shiftProfile.shiftLabel} (${d.shiftProfile.shiftConsistencyPct}%)`);
-      if (d.isComodin && !reasons.some((r) => r.includes('Comodín'))) reasons.push('Chofer comodín');
 
-      cands.push({
-        driverKey: d.driverKey,
-        choferNombre: d.choferNombre,
-        choferLegajo: d.choferLegajo,
-        isComodin: d.isComodin,
-        isLineComodin: d.isLineComodin,
-        shiftLabel: d.shiftProfile.shiftLabel,
-        francoPct: ld.franco.probabilityPct,
-        rawScore,
-        reasons: reasons.slice(0, 3),
-        profile: d
+      const rawAlert = titularFrancoAlertByBlock.get(slot.blk.blockId) || null;
+      const finalAlert =
+        rawAlert && rawAlert.driverKey === winner.driverKey
+          ? { ...rawAlert, reason: `${rawAlert.reason} · único relevo disponible` }
+          : rawAlert;
+
+      predictedRelevoByBlock.set(slot.blk.blockId, {
+        winner,
+        alternatives: calibrated.slice(1, 3),
+        car: carObj,
+        carAlternatives: carAlts,
+        titularFrancoAlert: finalAlert,
+        relievesDriverName: slot.prevDriverName,
+        relievesDriverKey: slot.prevDriverKey
       });
     }
-    cands.sort((a, b) => b.rawScore - a.rawScore);
-    relevoCandidatesByBlock.set(slot.blk.blockId, cands);
-  }
-
-  // Global 1-to-1 greedy highest-confidence matching across all relevo slots
-  const predictedRelevoByBlock = new Map();
-  const pendingRelevos = [...relevoSlots];
-  const assignedRelevoDrivers = new Set();
-
-  while (pendingRelevos.length > 0) {
-    let bestIdx = -1;
-    let bestTop = null;
-    let bestPriority = -Infinity;
-
-    for (let i = 0; i < pendingRelevos.length; i++) {
-      const slot = pendingRelevos[i];
-      const avail = (relevoCandidatesByBlock.get(slot.blk.blockId) || []).filter(
-        (c) => !assignedRelevoDrivers.has(c.driverKey)
-      );
-      if (avail.length === 0) continue;
-      const margin = avail.length > 1 ? avail[0].rawScore - avail[1].rawScore : 0.45;
-      // Confirmed T1 relevos (today-rest) get top priority
-      const prio = avail[0].rawScore + margin * 0.7 + (slot.prevIsConfirmed ? 0.5 : 0);
-      if (prio > bestPriority) {
-        bestPriority = prio;
-        bestIdx = i;
-        bestTop = { slot, avail };
-      }
-    }
-
-    if (bestIdx < 0 || !bestTop) break;
-    pendingRelevos.splice(bestIdx, 1);
-
-    const { slot, avail } = bestTop;
-    const calibrated = calibrateCandidateProbabilities(avail.slice(0, 6), {
-      observedDays,
-      maxCeiling: slot.prevIsConfirmed ? 94 : 89,
-      temperature: 0.30
-    });
-    const winner = calibrated[0];
-    assignedRelevoDrivers.add(winner.driverKey);
-    claimedDriversByShift[slot.shift]?.add(winner.driverKey);
-    claimedDriversByShift.all.add(winner.driverKey);
-
-    // Predict car for T2: on relevo-en-linea, almost always continues with prevCar!
-    let carObj = null;
-    let carAlts = [];
-    if (slot.prevCar && (slot.isRelevo || slot.isCortadoResume)) {
-      const prevCarProf = patterns.carsByNum.get(slot.prevCar);
-      const contPct = Math.min(
-        95,
-        Math.round((prevCarProf?.handoverContinuityPct || 84) * (slot.prevIsConfirmed ? 1.04 : 0.96))
-      );
-      carObj = {
-        coche: slot.prevCar,
-        esAdaptado: Boolean(prevCarProf?.esAdaptado),
-        isComodin: Boolean(prevCarProf?.isComodin),
-        probabilityPct: contPct,
-        reason: slot.prevIsConfirmed ? 'Continúa mismo coche en línea' : 'Continúa coche del T1'
-      };
-    } else {
-      const carPred = predictCarForDriver(winner.profile, slot.prevCar, true);
-      carObj = carPred.primary;
-      carAlts = carPred.alternatives;
-    }
-
-    predictedRelevoByBlock.set(slot.blk.blockId, {
-      winner,
-      alternatives: calibrated.slice(1, 3),
-      car: carObj,
-      carAlternatives: carAlts,
-      titularFrancoAlert: titularFrancoAlertByBlock.get(slot.blk.blockId) || null,
-      relievesDriverName: slot.prevDriverName,
-      relievesDriverKey: slot.prevDriverKey
-    });
   }
 
   // Assemble clean Service-by-Service Work Plan output

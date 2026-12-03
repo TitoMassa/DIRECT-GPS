@@ -65,8 +65,11 @@ function formatClockArt(ms) {
 
 function extractGpsClock(raw = '', fallbackMs = 0) {
   const s = String(raw || '').trim();
-  const m = s.match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
-  if (m) return m[1];
+  const m = s.match(/(?:^|\s|T)(\d{1,2}):(\d{2})(?::(\d{2}))?(?=$|\s|\.|Z|[+-])/);
+  if (m) {
+    const hh = m[1].padStart(2, '0');
+    return m[3] ? `${hh}:${m[2]}:${m[3]}` : `${hh}:${m[2]}`;
+  }
   return formatClockArt(fallbackMs);
 }
 
@@ -793,17 +796,24 @@ export function createProModulesController(deps) {
 
   function getCachedPatterns() {
     const todayKey = deps.getArgentinaDayKey();
-    const key = `${todayKey}|${modState.bundleSavedAt}|${modState.liveUnits.length}|${Math.floor(Date.now() / 60000)}`;
+    const nowSec = deps.getArgentinaSecOfDay();
+    const schedSig = typeof deps.getScheduleAssetsSig === 'function' ? deps.getScheduleAssetsSig() : 0;
+    const key = `${todayKey}|${modState.bundleSavedAt}|${modState.liveUnits.length}|${schedSig}|${Math.floor(Date.now() / 60000)}`;
     if (modState.patternsCache && modState.patternsCacheKey === key) {
       return modState.patternsCache;
     }
+    const resolveUnitServiceForDay =
+      typeof deps.buildPatternServiceResolver === 'function'
+        ? deps.buildPatternServiceResolver({ liveUnits: modState.liveUnits, todayKey, nowSec })
+        : null;
     const patterns = analyzeFleetPatterns({
       bundleData: modState.bundleData,
       liveUnits: modState.liveUnits,
       lineas: deps.getLineas?.() || [],
       todayKey,
-      nowSec: deps.getArgentinaSecOfDay(),
-      nowMs: Date.now()
+      nowSec,
+      nowMs: Date.now(),
+      resolveUnitServiceForDay
     });
     modState.patternsCacheKey = key;
     modState.patternsCache = patterns;
@@ -824,9 +834,15 @@ export function createProModulesController(deps) {
     const targetDayKey = isTomorrow ? shiftDayKeyIso(todayKey, 1) : todayKey;
     const targetTipo = deps.getTipoDiaForDayKey(targetDayKey);
 
+    // Preload local static schedule assets (recorridos + horarios) for selected line so
+    // analyzeFleetPatterns resolves Dabrio & fleet services accurately across all 14 days (zero Worker cost!)
+    if (typeof deps.ensureScheduleAssetsLoaded === 'function') {
+      await deps.ensureScheduleAssetsLoaded([cod]).catch(() => {});
+    }
+
     const [schedSummary, lineRes] = await Promise.all([
       deps.computeLineScheduledFleetSummary(cod, targetTipo, targetDayKey),
-      !isTomorrow && (forceLine || !modState.predLineData || Number(modState.predLineData.codigoLinea) !== cod)
+      forceLine || !modState.predLineData || Number(modState.predLineData.codigoLinea) !== cod
         ? deps.api.flotaLinea(cod, '', { live: true }).catch(() => null)
         : Promise.resolve(null)
     ]);
@@ -838,7 +854,7 @@ export function createProModulesController(deps) {
       modState.bundleIsOffline = Boolean(lineRes.isOfflineCache);
       modState.bundleIsFallback = Boolean(lineRes.isServerFallback && !lineRes.isOfflineCache);
       modState.bundleSavedAt = Number(lineRes.savedAt) || Date.now();
-    } else if (!isTomorrow && modState.bundleData?.lines?.[String(cod)]) {
+    } else if (modState.bundleData?.lines?.[String(cod)]) {
       const bl = modState.bundleData.lines[String(cod)];
       modState.predLineData = {
         codigoLinea: cod,
@@ -849,6 +865,9 @@ export function createProModulesController(deps) {
         choferes: bl.choferes || []
       };
     }
+    // Invalidate patterns cache so freshly loaded schedule assets & live line data take effect immediately
+    modState.patternsCacheKey = '';
+    modState.patternsCache = null;
   }
 
   function renderStatusSubtitle(prefix) {
@@ -1012,31 +1031,85 @@ export function createProModulesController(deps) {
     const ld = modState.predLineData || {};
     const mergedCoches = Array.isArray(ld.coches) ? [...ld.coches] : [];
     const byNum = new Map(mergedCoches.map((c) => [String(c.coche), c]));
+    const normDrv = (s) => String(s || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const drvMap = new Map();
+    for (const d of Array.isArray(ld.choferes) ? ld.choferes : []) {
+      const k = d.choferLegajo
+        ? `leg:${String(d.choferLegajo).trim().toUpperCase()}`
+        : `name:${normDrv(d.choferNombre)}`;
+      drvMap.set(k, { ...d });
+    }
+
     for (const u of modState.liveUnits || []) {
       if (Number(u.codigoLinea) !== Number(codLinea)) continue;
       const num = String(u.identificadorCoche || u.coche || '').trim();
       if (!num) continue;
       const prev = byNum.get(num);
+      const liveBand = String(u.realBandera || u.descripcionBandera || u.bandera || prev?.lastBandera || '').trim();
+      const liveGps = String(u.ultimaFechaHoraGPS || u.ultimaGps || u.lastGps || prev?.lastGps || '').trim();
+      const liveLat = Number.isFinite(Number(u.rawLat ?? u.lat)) ? Number(u.rawLat ?? u.lat) : prev?.lastLat ?? null;
+      const liveLng = Number.isFinite(Number(u.rawLng ?? u.lng)) ? Number(u.rawLng ?? u.lng) : prev?.lastLng ?? null;
+      const liveDesvRaw = String(u.desvio?.raw || u.desvioRaw || prev?.lastDesvioRaw || '').trim();
+      const liveDesvSec = Number(u.desvio?.seconds ?? u.desvioSec ?? prev?.lastDesvioSec) || 0;
+      const liveTs = Math.max(Number(u.lastSeenAt) || 0, Number(prev?.lastSeenAt) || 0, Date.now());
+      const liveNom = String(u.choferNombre || prev?.lastChoferNombre || '').trim();
+      const liveLeg = String(u.choferLegajo || prev?.lastChoferLegajo || '').trim();
+
       byNum.set(num, {
         ...(prev || {}),
         coche: num,
         esAdaptado: Boolean(u.esAdaptado || prev?.esAdaptado),
         vistoHoy: true,
         enLineaAhora: true,
-        lastChoferNombre: u.choferNombre || prev?.lastChoferNombre || '',
-        lastChoferLegajo: u.choferLegajo || prev?.lastChoferLegajo || '',
-        lastBandera: u.realBandera || u.descripcionBandera || prev?.lastBandera || '',
-        lastGps: u.ultimaFechaHoraGPS || prev?.lastGps || '',
-        lastLat: Number.isFinite(Number(u.rawLat ?? u.lat)) ? Number(u.rawLat ?? u.lat) : prev?.lastLat ?? null,
-        lastLng: Number.isFinite(Number(u.rawLng ?? u.lng)) ? Number(u.rawLng ?? u.lng) : prev?.lastLng ?? null,
-        lastDesvioRaw: u.desvio?.raw || u.desvioRaw || prev?.lastDesvioRaw || '',
-        lastDesvioSec: Number(u.desvio?.seconds ?? u.desvioSec ?? prev?.lastDesvioSec) || 0,
-        lastSeenAt: Math.max(Number(u.lastSeenAt) || 0, Number(prev?.lastSeenAt) || 0, Date.now()),
+        lastChoferNombre: liveNom,
+        lastChoferLegajo: liveLeg,
+        lastBandera: liveBand,
+        lastGps: liveGps,
+        lastLat: liveLat,
+        lastLng: liveLng,
+        lastDesvioRaw: liveDesvRaw,
+        lastDesvioSec: liveDesvSec,
+        gpsTrail: u.gpsTrail || prev?.gpsTrail,
+        // Clear any stale roster service/trip metadata on live cars so Hungarian matching is 100% authoritative!
+        lastTripKey: '',
+        lastServiceNum: 0,
+        lastTurnoIdx: 0,
+        lastTurnoStart: '',
+        lastTurnoEnd: '',
+        lastSeenAt: liveTs,
         lastDayKey: todayKey
       });
+
+      if (liveLeg || liveNom) {
+        const dKey = liveLeg ? `leg:${liveLeg.toUpperCase()}` : `name:${normDrv(liveNom)}`;
+        const prevDrv = drvMap.get(dKey) || null;
+        drvMap.set(dKey, {
+          ...(prevDrv || {}),
+          driverKey: prevDrv?.driverKey || dKey,
+          choferNombre: liveNom || prevDrv?.choferNombre || '',
+          choferLegajo: liveLeg || prevDrv?.choferLegajo || '',
+          lastCoche: num,
+          lastEsAdaptado: Boolean(u.esAdaptado || prevDrv?.lastEsAdaptado),
+          vistoHoy: true,
+          enLineaAhora: true,
+          lastBandera: liveBand,
+          lastGps: liveGps,
+          lastLat: liveLat,
+          lastLng: liveLng,
+          lastDesvioRaw: liveDesvRaw,
+          lastDesvioSec: liveDesvSec,
+          lastTripKey: '',
+          lastServiceNum: 0,
+          lastTurnoIdx: 0,
+          lastTurnoStart: '',
+          lastTurnoEnd: '',
+          lastSeenAt: liveTs,
+          lastDayKey: todayKey
+        });
+      }
     }
     const cochesList = Array.from(byNum.values());
-    const choferesList = Array.isArray(ld.choferes) ? ld.choferes : [];
+    const choferesList = Array.from(drvMap.values());
     const sanitized =
       typeof deps.sanitizeLiveFleetAgainstSchedule === 'function'
         ? deps.sanitizeLiveFleetAgainstSchedule(cochesList, choferesList, model, nowSec)

@@ -1023,14 +1023,26 @@ export class FleetMemory {
     const obsMs = parseGpsStampMs(ultimaGps) || nowMs;
     const prevObsMs = prev?.obsMs || 0;
     const fresher = !prev || obsMs >= prevObsMs;
+    const effDayKey = dayKey || prev?.dayKey || getArgentinaDayKey(nowMs);
+    const sameDay = Boolean(prev && prev.dayKey === effDayKey);
+    const inLeg = String(u.choferLegajo || '').trim().toUpperCase();
+    const prevLeg = String(prev?.choferLegajo || '').trim().toUpperCase();
+    const inNom = String(u.choferNombre || '').trim().toUpperCase();
+    const prevNom = String(prev?.choferNombre || '').trim().toUpperCase();
+    const driverChanged = Boolean(
+      prev &&
+        ((inLeg && prevLeg && inLeg !== prevLeg) ||
+          (!inLeg && !prevLeg && inNom && prevNom && inNom !== prevNom))
+    );
+    const canCarryService = sameDay && !driverChanged;
     const entry = {
       codigoLinea: cod,
       coche,
-      dayKey: dayKey || prev?.dayKey || getArgentinaDayKey(nowMs),
-      tripKey: String(u.tripKey || '').trim() || (prev?.dayKey === dayKey ? prev?.tripKey || '' : ''),
-      choferNombre: String(u.choferNombre || '').trim() || prev?.choferNombre || '',
-      choferLegajo: String(u.choferLegajo || '').trim() || prev?.choferLegajo || '',
-      choferRaw: String(u.choferRaw || u.identificadorChofer || '').trim() || prev?.choferRaw || '',
+      dayKey: effDayKey,
+      tripKey: String(u.tripKey || '').trim() || (canCarryService ? prev?.tripKey || '' : ''),
+      choferNombre: String(u.choferNombre || '').trim() || (sameDay ? prev?.choferNombre || '' : ''),
+      choferLegajo: String(u.choferLegajo || '').trim() || (sameDay ? prev?.choferLegajo || '' : ''),
+      choferRaw: String(u.choferRaw || u.identificadorChofer || '').trim() || (sameDay ? prev?.choferRaw || '' : ''),
       esAdaptado: Boolean(u.esAdaptado || prev?.esAdaptado),
       desvioSec:
         fresher && String(u.desvioRaw || u.desvioHorario || '').trim()
@@ -1049,8 +1061,8 @@ export class FleetMemory {
       lat: fresher && lat !== null ? lat : prev?.lat ?? lat,
       lng: fresher && lng !== null ? lng : prev?.lng ?? lng,
       stopId: String(u.stopId || '').trim().toUpperCase() || prev?.stopId || '',
-      serviceNum: Number(u.serviceNumber) > 0 ? Math.round(Number(u.serviceNumber)) : (prev?.dayKey === dayKey ? prev?.serviceNum || 0 : 0),
-      turnoIdx: Number(u.turnoIndex) > 0 ? Math.round(Number(u.turnoIndex)) : (prev?.dayKey === dayKey ? prev?.turnoIdx || 0 : 0),
+      serviceNum: Number(u.serviceNumber) > 0 ? Math.round(Number(u.serviceNumber)) : (canCarryService ? prev?.serviceNum || 0 : 0),
+      turnoIdx: Number(u.turnoIndex) > 0 ? Math.round(Number(u.turnoIndex)) : (canCarryService ? prev?.turnoIdx || 0 : 0),
       obsMs: Math.max(obsMs, prevObsMs),
       updatedAt: nowMs
     };
@@ -1828,13 +1840,62 @@ export class FleetMemory {
             last_lng = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_lng IS NOT NULL THEN excluded.last_lng ELSE COALESCE(fleet_drivers.last_lng, excluded.last_lng) END,
             last_desvio_sec = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_sec ELSE fleet_drivers.last_desvio_sec END,
             last_desvio_raw = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND excluded.last_desvio_raw != '' THEN excluded.last_desvio_raw ELSE fleet_drivers.last_desvio_raw END,
-            last_trip_key = CASE WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key ELSE fleet_drivers.last_trip_key END,
-            last_service_num = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_service_num ELSE fleet_drivers.last_service_num END,
-            last_turno_idx = CASE WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx ELSE fleet_drivers.last_turno_idx END,
-            last_turno_start = CASE WHEN excluded.last_turno_start != '' THEN excluded.last_turno_start ELSE fleet_drivers.last_turno_start END,
-            last_turno_end = CASE WHEN excluded.last_turno_end != '' THEN excluded.last_turno_end ELSE fleet_drivers.last_turno_end END,
-            last_lap_num = CASE WHEN excluded.last_lap_num > 0 THEN excluded.last_lap_num ELSE fleet_drivers.last_lap_num END,
-            last_shift_laps = CASE WHEN excluded.last_shift_laps > 0 THEN excluded.last_shift_laps ELSE fleet_drivers.last_shift_laps END,
+            last_trip_key = CASE
+              WHEN excluded.last_trip_key != '' THEN excluded.last_trip_key
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN ''
+              ELSE fleet_drivers.last_trip_key
+            END,
+            last_service_num = CASE
+              WHEN excluded.last_service_num > 0 THEN excluded.last_service_num
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN 0
+              ELSE fleet_drivers.last_service_num
+            END,
+            last_turno_idx = CASE
+              WHEN excluded.last_service_num > 0 THEN excluded.last_turno_idx
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN 0
+              ELSE fleet_drivers.last_turno_idx
+            END,
+            last_turno_start = CASE
+              WHEN excluded.last_turno_start != '' THEN excluded.last_turno_start
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN ''
+              ELSE fleet_drivers.last_turno_start
+            END,
+            last_turno_end = CASE
+              WHEN excluded.last_turno_end != '' THEN excluded.last_turno_end
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN ''
+              ELSE fleet_drivers.last_turno_end
+            END,
+            last_lap_num = CASE
+              WHEN excluded.last_lap_num > 0 THEN excluded.last_lap_num
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN 0
+              ELSE fleet_drivers.last_lap_num
+            END,
+            last_shift_laps = CASE
+              WHEN excluded.last_shift_laps > 0 THEN excluded.last_shift_laps
+              WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at AND (
+                excluded.last_day_key != fleet_drivers.last_day_key OR
+                (excluded.last_coche != '' AND fleet_drivers.last_coche != '' AND excluded.last_coche != fleet_drivers.last_coche)
+              ) THEN 0
+              ELSE fleet_drivers.last_shift_laps
+            END,
             first_seen_at = MIN(fleet_drivers.first_seen_at, excluded.first_seen_at),
             last_day_key = CASE WHEN excluded.last_seen_at >= fleet_drivers.last_seen_at THEN excluded.last_day_key ELSE fleet_drivers.last_day_key END,
             last_seen_at = MAX(fleet_drivers.last_seen_at, excluded.last_seen_at),
@@ -4368,13 +4429,18 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
   const carKey = `${cod}:${coche}`;
   const prevCar = fallbackRosterCars.get(carKey);
   const isNewerCar = !prevCar || obsMs >= prevCar.lastSeenAt;
+  const carSameDay = Boolean(prevCar && prevCar.lastDayKey === effectiveDayKey);
+  const carCanCarrySrv = Boolean(
+    carSameDay &&
+      (!driver?.nombre || !prevCar.lastChoferNombre || driver.nombre === prevCar.lastChoferNombre)
+  );
   fallbackRosterCars.set(carKey, {
     codigoLinea: cod,
     descripcionLinea: descLinea || prevCar?.descripcionLinea || LINE_NAMES_BY_CODE[cod] || `L${cod}`,
     coche,
     esAdaptado: esAdaptado || Boolean(prevCar?.esAdaptado),
-    lastChoferNombre: (isNewerCar && driver?.nombre) || prevCar?.lastChoferNombre || '',
-    lastChoferLegajo: (isNewerCar && driver?.legajo) || prevCar?.lastChoferLegajo || '',
+    lastChoferNombre: (isNewerCar && driver?.nombre) || (carSameDay ? prevCar?.lastChoferNombre : '') || '',
+    lastChoferLegajo: (isNewerCar && driver?.legajo) || (carSameDay ? prevCar?.lastChoferLegajo : '') || '',
     lastBandera: (isNewerCar && bandera) || prevCar?.lastBandera || '',
     lastGps: (isNewerCar && ultimaGps) || prevCar?.lastGps || '',
     lastStopId: (isNewerCar && stopId) || prevCar?.lastStopId || '',
@@ -4382,9 +4448,9 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
     lastLng: (isNewerCar && lng !== null) ? lng : prevCar?.lastLng ?? lng,
     lastDesvioSec: (isNewerCar && desvioRaw) ? desvioSec : prevCar?.lastDesvioSec || 0,
     lastDesvioRaw: (isNewerCar && desvioRaw) || prevCar?.lastDesvioRaw || '',
-    lastTripKey: tripKey || prevCar?.lastTripKey || '',
-    lastServiceNum: serviceNum > 0 ? serviceNum : prevCar?.lastServiceNum || 0,
-    lastTurnoIdx: serviceNum > 0 ? turnoIdx : prevCar?.lastTurnoIdx || 0,
+    lastTripKey: tripKey || (carCanCarrySrv ? prevCar?.lastTripKey : '') || '',
+    lastServiceNum: serviceNum > 0 ? serviceNum : carCanCarrySrv ? prevCar?.lastServiceNum || 0 : 0,
+    lastTurnoIdx: serviceNum > 0 ? turnoIdx : carCanCarrySrv ? prevCar?.lastTurnoIdx || 0 : 0,
     firstSeenAt: prevCar ? Math.min(prevCar.firstSeenAt, obsMs) : obsMs,
     lastSeenAt: prevCar ? Math.max(prevCar.lastSeenAt, obsMs) : obsMs,
     lastDayKey: isNewerCar ? effectiveDayKey : prevCar.lastDayKey,
@@ -4399,6 +4465,11 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
       if (!prevDrv) prevDrv = legacy;
     }
     const isNewerDrv = !prevDrv || obsMs >= prevDrv.lastSeenAt;
+    const drvCanCarrySrv = Boolean(
+      prevDrv &&
+        prevDrv.lastDayKey === effectiveDayKey &&
+        (!coche || !prevDrv.lastCoche || coche === prevDrv.lastCoche)
+    );
     fallbackRosterDrivers.set(`${cod}:${driver.driverKey}`, {
       codigoLinea: cod,
       descripcionLinea: descLinea || prevDrv?.descripcionLinea || LINE_NAMES_BY_CODE[cod] || `L${cod}`,
@@ -4414,9 +4485,9 @@ function upsertFallbackRosterUnit(u, nowMs = Date.now(), explicitDayKey = '') {
       lastLng: (isNewerDrv && lng !== null) ? lng : prevDrv?.lastLng ?? lng,
       lastDesvioSec: (isNewerDrv && desvioRaw) ? desvioSec : prevDrv?.lastDesvioSec || 0,
       lastDesvioRaw: (isNewerDrv && desvioRaw) || prevDrv?.lastDesvioRaw || '',
-      lastTripKey: tripKey || prevDrv?.lastTripKey || '',
-      lastServiceNum: serviceNum > 0 ? serviceNum : prevDrv?.lastServiceNum || 0,
-      lastTurnoIdx: serviceNum > 0 ? turnoIdx : prevDrv?.lastTurnoIdx || 0,
+      lastTripKey: tripKey || (drvCanCarrySrv ? prevDrv?.lastTripKey : '') || '',
+      lastServiceNum: serviceNum > 0 ? serviceNum : drvCanCarrySrv ? prevDrv?.lastServiceNum || 0 : 0,
+      lastTurnoIdx: serviceNum > 0 ? turnoIdx : drvCanCarrySrv ? prevDrv?.lastTurnoIdx || 0 : 0,
       firstSeenAt: prevDrv ? Math.min(prevDrv.firstSeenAt, obsMs) : obsMs,
       lastSeenAt: prevDrv ? Math.max(prevDrv.lastSeenAt, obsMs) : obsMs,
       lastDayKey: isNewerDrv ? effectiveDayKey : prevDrv.lastDayKey,
@@ -5148,7 +5219,7 @@ export default {
         }
         return jsonResponse({
           ok: true,
-          version: '4.1.0',
+          version: '4.1.1',
           service: 'DIRECT GPS · Cloudflare SOAP Proxy',
           fleetMemory: env?.FLEET_MEMORY ? 'durable-object-sqlite' : 'memory',
           autoFleetScan: {

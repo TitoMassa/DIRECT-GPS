@@ -460,6 +460,16 @@ const el = {
 
 const CHANGELOG_ENTRIES = [
   {
+    version: 'v4.1.1',
+    date: '03/12/2026 · 08:30 hs',
+    items: [
+      '<strong>Servicio real en vivo y en los 14 días corregido de raíz (adiós al arrastre del servicio de ayer):</strong> se corrigió el bug en Cloudflare Durable Objects (<code>fleet_drivers</code>), caché local y motor de patrones que podía arrastrar el servicio del día anterior (p. ej. <em>Srv 1</em> de ayer en vez de <em>Srv 2</em> actual). Ahora la Ficha 14d y el Predictor resuelven siempre el servicio real contra el modelo horario local (con prioridad en vivo 1-a-1) tanto para hoy como para todo el historial de 14 días.',
+      '<strong>Horario Últ. GPS y banner en vivo corregidos:</strong> se arregló el parseo de horas de un dígito por la mañana (ahora muestra <code>Últ. GPS 07:28</code> en lugar de <code>28:44</code>) y el banner verde <em>En línea ahora</em> muestra servicio, turno, interno, bandera y desvío reales.',
+      '<strong>Calendario 14d sin falsos francos y detección precisa de patrones:</strong> los días previos sin archivo continuo (p. ej. registros aislados de unidades estacionadas) ya no pintan falsos francos en naranja, y el rótulo <em>Servicio fijo</em> ahora exige ≥4 días reales (≥78%) en lugar de asumir servicio fijo con solo 2 días.',
+      '<strong>Relevos y cobertura de francos con lógica bayesiana real:</strong> cuando el titular habitual tiene alta probabilidad de franco, el predictor cede el puesto al comodín/reemplazo disponible y avisa el motivo, procesando además relevos escalonados en servicios de 3 turnos.'
+    ]
+  },
+  {
     version: 'v4.1.0',
     date: '03/12/2026 · 02:15 hs',
     items: [
@@ -2184,6 +2194,8 @@ const uiExtras = createUiExtras({
   saveFavorites: () => saveFavorites(),
   renderFavoritas: () => renderFavorites(),
   ensureLineBranchesLoaded: (codes) => ensureBranchesLoaded(codes),
+  ensureScheduleAssetsLoaded: (codes) => ensureScheduleAssetsLoaded(codes),
+  buildPatternServiceResolver: (opts) => buildPatternServiceResolver(opts),
   resolveFavEntityEnrichment: (ent, seed) => resolveFavEntityLiveEnrichment(ent, seed),
   onDriverPhoneGps: (fix) => handleDriverPhoneGpsUpdate(fix),
   onLiveTripAlight: () => {
@@ -3756,6 +3768,180 @@ function buildEffectiveLineScheduleModel(codLinea, branches, dayKey = getArgenti
   }
   const model = buildLineScheduleModel(Number(codLinea), branches, resolved.horariosFile, resolved.tipoDia);
   return { model, resolved };
+}
+
+function getScheduleAssetsSig() {
+  return `${state.routeBranchesCache.size}:${state.horariosArchiveCache.size}:${state.liveHorariosSig || ''}`;
+}
+
+/**
+ * Builds a fast, zero-network synchronous schedule service resolver for pattern analysis and Ficha 14d.
+ * Uses local static horarios/<cod>.json + recorridos/<cod>.json cached in memory:
+ *  - Tier 4 (confidence 4): live 1-to-1 Hungarian match (`matchFreeFleetUnitsToModel`) on todayKey
+ *  - Tier 3 (confidence 3): exact validated `tripKey` lookup in `model.tripByKey`
+ *  - Tier 2 (confidence 2): spatial-temporal GPS + bandera + desvío match (`resolveUnitScheduleMeta`)
+ */
+function buildPatternServiceResolver({ liveUnits = [], todayKey = getArgentinaDayKey(), nowSec = getArgentinaSecOfDay() } = {}) {
+  const effToday = /^\d{4}-\d{2}-\d{2}$/.test(String(todayKey || '')) ? todayKey : getArgentinaDayKey();
+  const effNowSec = nowSec > 0 ? nowSec : getArgentinaSecOfDay();
+  const modelCache = new Map(); // `${cod}:${dayKey}` -> model | null
+  const liveMatchCache = new Map(); // cod -> Map(coche -> meta)
+
+  const liveByLine = new Map();
+  for (const u of Array.isArray(liveUnits) ? liveUnits : []) {
+    const cod = Number(u?.codigoLinea);
+    const car = String(u?.identificadorCoche || u?.coche || '').trim().toUpperCase();
+    if (!cod || !car) continue;
+    if (!liveByLine.has(cod)) liveByLine.set(cod, []);
+    liveByLine.get(cod).push({
+      ...u,
+      coche: car,
+      identificadorCoche: car,
+      lat: u.rawLat ?? u.lat ?? u.lastLat ?? null,
+      lng: u.rawLng ?? u.lng ?? u.lastLng ?? null,
+      bandera: u.realBandera || u.descripcionBandera || u.bandera || u.lastBandera || '',
+      ultimaFechaHoraGPS: u.ultimaFechaHoraGPS || u.ultimaGps || u.lastGps || '',
+      desvioRaw: u.desvio?.raw || u.desvioRaw || u.lastDesvioRaw || '',
+      desvioSec: Number(u.desvio?.seconds ?? u.desvioSec ?? u.lastDesvioSec) || 0,
+      enLineaAhora: true
+    });
+  }
+
+  const getModel = (cod, dayKey) => {
+    const num = Number(cod);
+    if (!num) return null;
+    const dk = /^\d{4}-\d{2}-\d{2}$/.test(String(dayKey || '')) ? dayKey : effToday;
+    const key = `${num}:${dk}`;
+    if (modelCache.has(key)) return modelCache.get(key);
+    const branches = state.routeBranchesCache.get(num) || [];
+    if (!branches.length || !state.horariosArchiveCache.has(num)) {
+      modelCache.set(key, null);
+      return null;
+    }
+    const { model } = buildEffectiveLineScheduleModel(num, branches, dk);
+    modelCache.set(key, model || null);
+    return model || null;
+  };
+
+  const getLiveMatches = (cod, model) => {
+    const num = Number(cod);
+    if (liveMatchCache.has(num)) return liveMatchCache.get(num);
+    const units = liveByLine.get(num) || [];
+    const matched =
+      model && units.length > 0
+        ? matchFreeFleetUnitsToModel(model, units, effNowSec, state.lastRealGpsByUnit)
+        : new Map();
+    liveMatchCache.set(num, matched);
+    return matched;
+  };
+
+  const formatMeta = (meta, confidence) => {
+    if (!meta || !Number(meta.serviceNumber)) return null;
+    const bi = meta.blockInfo || null;
+    return {
+      serviceNumber: Number(meta.serviceNumber),
+      turnoIndex: Number(meta.turnoIndex || bi?.turnoIndex) || 0,
+      startHHMM: String(meta.startHHMM || (bi?.startSec != null ? formatSecHHMM(bi.startSec) : '') || '').trim(),
+      endHHMM: String(meta.endHHMM || (bi?.endSec != null ? formatSecHHMM(bi.endSec) : '') || '').trim(),
+      isCortado: Boolean(meta.isCortado || bi?.isCortado),
+      resumesFromCortado: Boolean(meta.resumesFromCortado || bi?.resumesFromCortado),
+      tripKey: String(meta.tripKey || '').trim(),
+      confidence
+    };
+  };
+
+  return function resolveUnitServiceForDay(codLinea, dayKey, obs = {}) {
+    const num = Number(codLinea);
+    if (!num) return null;
+    const dk = /^\d{4}-\d{2}-\d{2}$/.test(String(dayKey || '')) ? dayKey : effToday;
+    const model = getModel(num, dk);
+    if (!model) return null;
+
+    const car = String(obs.coche || obs.identificadorCoche || '').trim().toUpperCase();
+    const isToday = dk === effToday;
+
+    // Tier 4: Live global Hungarian match on effToday (matches the live map 100%!)
+    if (isToday && car) {
+      const liveMap = getLiveMatches(num, model);
+      const liveMeta = liveMap.get(car);
+      if (liveMeta?.serviceNumber) {
+        const liveUnit = (liveByLine.get(num) || []).find((u) => u.coche === car);
+        const obsLeg = String(obs.choferLegajo || '').trim().toUpperCase();
+        const liveLeg = String(liveUnit?.choferLegajo || '').trim().toUpperCase();
+        const obsNom = String(obs.choferNombre || '').trim().toUpperCase();
+        const liveNom = String(liveUnit?.choferNombre || '').trim().toUpperCase();
+        const sameDriver =
+          (!obsLeg && !obsNom) ||
+          (obsLeg && liveLeg && obsLeg === liveLeg) ||
+          (!obsLeg && !liveLeg && obsNom && liveNom && obsNom === liveNom);
+        if (sameDriver) {
+          return formatMeta(liveMeta, 4);
+        }
+      }
+    }
+
+    const gpsRaw = String(obs.ultimaGps || obs.lastGps || obs.ultimaFechaHoraGPS || '').trim();
+    const gpsClock = parseGpsStampSecOfDay(gpsRaw);
+    const seenMs = Number(obs.lastSeenAt) || 0;
+    const seenClock =
+      seenMs > 0
+        ? (() => {
+            const art = new Date(seenMs - 3 * 3600_000);
+            return art.getUTCHours() * 3600 + art.getUTCMinutes() * 60 + art.getUTCSeconds();
+          })()
+        : null;
+    const evalSec = gpsClock !== null ? gpsClock : seenClock !== null ? seenClock : isToday ? effNowSec : 12 * 3600;
+
+    // Tier 3: Exact validated tripKey lookup (only when consistent with obs clock, never stale cross-day tripKey!)
+    const tk = String(obs.tripKey || obs.lastTripKey || '').trim();
+    if (tk && model.tripByKey?.has(tk)) {
+      const tr = model.tripByKey.get(tk);
+      const bi = tr?.blockInfo || (tr?.blockId ? model.blockInfoById?.get(tr.blockId) : null);
+      if (tr && bi) {
+        const evalSvcSec = evalSec < 3 * 3600 ? evalSec + 86400 : evalSec;
+        const fitsClock = evalSvcSec >= tr.startSec - 25 * 60 && evalSvcSec <= tr.endSec + 35 * 60;
+        if (fitsClock || (gpsClock === null && seenClock === null)) {
+          return formatMeta(
+            {
+              tripKey: tr.tripKey,
+              blockInfo: bi,
+              serviceNumber: bi.serviceNumber,
+              turnoIndex: bi.turnoIndex,
+              isCortado: bi.isCortado,
+              resumesFromCortado: bi.resumesFromCortado,
+              startHHMM: formatSecHHMM(bi.startSec),
+              endHHMM: formatSecHHMM(bi.endSec)
+            },
+            3
+          );
+        }
+      }
+    }
+
+    // Tier 2: Spatial-temporal projection against day's schedule model (strips any stale lastServiceNum!)
+    const lat = parseFloat(obs.lat ?? obs.lastLat);
+    const lng = parseFloat(obs.lng ?? obs.lastLng);
+    const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && (Math.abs(lat) > 0.01 || Math.abs(lng) > 0.01);
+    if (!hasCoords) return null;
+    const resolved = resolveUnitScheduleMeta(
+      model,
+      {
+        coche: car,
+        lat,
+        lng,
+        bandera: obs.bandera || obs.lastBandera || '',
+        ultimaFechaHoraGPS: gpsRaw,
+        desvioRaw: obs.desvioRaw || obs.lastDesvioRaw || '',
+        desvioSec: Number(obs.desvioSec ?? obs.lastDesvioSec) || 0,
+        lastSeenAt: seenMs,
+        enLineaAhora: Boolean(isToday && obs.enLineaAhora),
+        vistoHoy: isToday
+      },
+      evalSec,
+      isToday && obs.enLineaAhora ? state.lastRealGpsByUnit : null
+    );
+    return formatMeta(resolved, 2);
+  };
 }
 
 function computeLiveHorariosSig(daysObj = {}) {
@@ -15782,6 +15968,9 @@ async function init() {
     computeLineScheduledFleetSummary,
     buildFlotaDayAssignments,
     sanitizeLiveFleetAgainstSchedule,
+    ensureScheduleAssetsLoaded: (codes) => ensureScheduleAssetsLoaded(codes),
+    buildPatternServiceResolver: (opts) => buildPatternServiceResolver(opts),
+    getScheduleAssetsSig: () => getScheduleAssetsSig(),
     openLineSabana: (linea) => {
       if (!linea) return;
       switchTab('lineas');

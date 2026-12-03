@@ -1673,6 +1673,12 @@ export function mergeFlotaLineData(
     const effVistoHoy = Boolean(pVistoHoy || prev.vistoHoy || effLastDayKey === todayKey);
     const effActive = Boolean(effVistoHoy && (pActive || (prev.enLineaAhora && prevTs >= activeCutoff)));
 
+    const carSameDay = Boolean(fresher.lastDayKey && older.lastDayKey && fresher.lastDayKey === older.lastDayKey);
+    const carDrvF = String(fresher.lastChoferLegajo || fresher.lastChoferNombre || '').trim().toUpperCase();
+    const carDrvO = String(older.lastChoferLegajo || older.lastChoferNombre || '').trim().toUpperCase();
+    const carCanCarrySrv = carSameDay && (!carDrvF || !carDrvO || carDrvF === carDrvO);
+    const hasFresherCarSrv = Number(fresher.lastServiceNum) > 0;
+
     cochesMap.set(id, {
       ...older,
       ...fresher,
@@ -1680,8 +1686,8 @@ export function mergeFlotaLineData(
       esAdaptado: Boolean(c.esAdaptado || prev.esAdaptado),
       vistoHoy: effVistoHoy,
       enLineaAhora: effActive,
-      lastChoferNombre: fresher.lastChoferNombre || older.lastChoferNombre || '',
-      lastChoferLegajo: fresher.lastChoferLegajo || older.lastChoferLegajo || '',
+      lastChoferNombre: fresher.lastChoferNombre || (carSameDay ? older.lastChoferNombre : '') || '',
+      lastChoferLegajo: fresher.lastChoferLegajo || (carSameDay ? older.lastChoferLegajo : '') || '',
       lastBandera: fresher.lastBandera || older.lastBandera || '',
       lastGps: fresher.lastGps || older.lastGps || '',
       lastStopId: fresher.lastStopId || older.lastStopId || '',
@@ -1689,11 +1695,25 @@ export function mergeFlotaLineData(
       lastLng: fresher.lastLng ?? older.lastLng ?? null,
       lastDesvioRaw: fresher.lastDesvioRaw || older.lastDesvioRaw || '',
       lastDesvioSec: fresher.lastDesvioRaw ? Number(fresher.lastDesvioSec) || 0 : Number(older.lastDesvioSec) || 0,
-      lastTripKey: fresher.lastTripKey || older.lastTripKey || '',
-      lastServiceNum: Number(fresher.lastServiceNum) || Number(older.lastServiceNum) || 0,
-      lastTurnoIdx: Number(fresher.lastServiceNum)
+      lastTripKey: fresher.lastTripKey || (carCanCarrySrv ? older.lastTripKey : '') || '',
+      lastServiceNum: hasFresherCarSrv ? Number(fresher.lastServiceNum) : carCanCarrySrv ? Number(older.lastServiceNum) || 0 : 0,
+      lastTurnoIdx: hasFresherCarSrv
         ? Number(fresher.lastTurnoIdx) || 0
-        : Number(older.lastTurnoIdx) || 0,
+        : carCanCarrySrv
+          ? Number(older.lastTurnoIdx) || 0
+          : 0,
+      lastTurnoStart: hasFresherCarSrv
+        ? fresher.lastTurnoStart || ''
+        : carCanCarrySrv
+          ? fresher.lastTurnoStart || older.lastTurnoStart || ''
+          : '',
+      lastTurnoEnd: hasFresherCarSrv
+        ? fresher.lastTurnoEnd || ''
+        : carCanCarrySrv
+          ? fresher.lastTurnoEnd || older.lastTurnoEnd || ''
+          : '',
+      lastLapNum: hasFresherCarSrv ? Number(fresher.lastLapNum) || 0 : carCanCarrySrv ? Number(older.lastLapNum) || 0 : 0,
+      lastShiftLaps: hasFresherCarSrv ? Number(fresher.lastShiftLaps) || 0 : carCanCarrySrv ? Number(older.lastShiftLaps) || 0 : 0,
       dirBandera: fresher.dirBandera || older.dirBandera || '',
       firstSeenAt: effFirstSeenAt,
       lastSeenAt: effLastSeenAt,
@@ -1776,6 +1796,11 @@ export function mergeFlotaLineData(
         : Number(d.firstSeenAt) || Number(prev.firstSeenAt) || effLastSeenAt;
     const effVistoHoy = Boolean(pVistoHoy || prev.vistoHoy || effLastDayKey === todayKey);
     const effActive = Boolean(effVistoHoy && (pActive || (prev.enLineaAhora && prevTs >= activeCutoff)));
+    const drvSameDay = Boolean(fresher.lastDayKey && older.lastDayKey && fresher.lastDayKey === older.lastDayKey);
+    const drvCarF = String(fresher.lastCoche || '').trim().toUpperCase();
+    const drvCarO = String(older.lastCoche || '').trim().toUpperCase();
+    const drvCanCarrySrv = drvSameDay && (!drvCarF || !drvCarO || drvCarF === drvCarO);
+    const hasFresherDrvSrv = Number(fresher.lastServiceNum) > 0;
 
     choferesMap.set(slotKey, {
       ...older,
@@ -1794,11 +1819,25 @@ export function mergeFlotaLineData(
       lastLng: fresher.lastLng ?? older.lastLng ?? null,
       lastDesvioRaw: fresher.lastDesvioRaw || older.lastDesvioRaw || '',
       lastDesvioSec: fresher.lastDesvioRaw ? Number(fresher.lastDesvioSec) || 0 : Number(older.lastDesvioSec) || 0,
-      lastTripKey: fresher.lastTripKey || older.lastTripKey || '',
-      lastServiceNum: Number(fresher.lastServiceNum) || Number(older.lastServiceNum) || 0,
-      lastTurnoIdx: Number(fresher.lastServiceNum)
+      lastTripKey: fresher.lastTripKey || (drvCanCarrySrv ? older.lastTripKey : '') || '',
+      lastServiceNum: hasFresherDrvSrv ? Number(fresher.lastServiceNum) : drvCanCarrySrv ? Number(older.lastServiceNum) || 0 : 0,
+      lastTurnoIdx: hasFresherDrvSrv
         ? Number(fresher.lastTurnoIdx) || 0
-        : Number(older.lastTurnoIdx) || 0,
+        : drvCanCarrySrv
+          ? Number(older.lastTurnoIdx) || 0
+          : 0,
+      lastTurnoStart: hasFresherDrvSrv
+        ? fresher.lastTurnoStart || ''
+        : drvCanCarrySrv
+          ? fresher.lastTurnoStart || older.lastTurnoStart || ''
+          : '',
+      lastTurnoEnd: hasFresherDrvSrv
+        ? fresher.lastTurnoEnd || ''
+        : drvCanCarrySrv
+          ? fresher.lastTurnoEnd || older.lastTurnoEnd || ''
+          : '',
+      lastLapNum: hasFresherDrvSrv ? Number(fresher.lastLapNum) || 0 : drvCanCarrySrv ? Number(older.lastLapNum) || 0 : 0,
+      lastShiftLaps: hasFresherDrvSrv ? Number(fresher.lastShiftLaps) || 0 : drvCanCarrySrv ? Number(older.lastShiftLaps) || 0 : 0,
       firstSeenAt: effFirstSeenAt,
       lastSeenAt: effLastSeenAt,
       lastDayKey: effLastDayKey,

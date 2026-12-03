@@ -609,9 +609,20 @@ export function findOppositeStop(activeStop, catalogo, routeBranchesCache) {
  * fusionando todas las fuentes del offlineBundle (dayObsByDay, dayTripsByDay, coches/choferes) + datos en vivo.
  * Incluye choferes/coches asociados, turnos, servicios, horarios/salidas y última posición GPS (global y diaria).
  */
-export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBuses = [], lineByCode = null) {
+export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBuses = [], lineByCode = null, opts = {}) {
   const normId = String(queryId || '').trim().toUpperCase();
   if (!normId) return null;
+
+  const resolveUnitServiceForDay =
+    typeof opts?.resolveUnitServiceForDay === 'function' ? opts.resolveUnitServiceForDay : null;
+  const getArgServiceDay = () => {
+    const d = new Date(Date.now() - 6 * 3600_000);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  };
+  const effToday =
+    (/^\d{4}-\d{2}-\d{2}$/.test(String(opts?.todayKey || '')) ? opts.todayKey : '') ||
+    (/^\d{4}-\d{2}-\d{2}$/.test(String(offlineBundle?.dayKey || '')) ? offlineBundle.dayKey : '') ||
+    getArgServiceDay();
 
   const isCar = type === 'coche';
   const daysMap = new Map(); // dayKey -> Array<entry>
@@ -655,33 +666,81 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
     companionsMap.set(label, prev);
   };
 
+  const resolveServiceForObs = (cod, dayKey, obs, fallback = {}) => {
+    const fbSrv = Number(fallback.serviceNumber) || 0;
+    const fbTurno = Number(fallback.turnoIndex) || 0;
+    const fbStart = String(fallback.turnoStart || '').trim();
+    const fbEnd = String(fallback.turnoEnd || '').trim();
+    const fbConf = fbSrv > 0 ? Number(fallback.confidence) || 1 : 0;
+
+    if (resolveUnitServiceForDay && cod && dayKey) {
+      const r = resolveUnitServiceForDay(cod, dayKey, obs);
+      if (r && Number(r.serviceNumber) > 0) {
+        const rConf = Number(r.confidence) || 2;
+        if (rConf >= fbConf) {
+          return {
+            serviceNumber: Number(r.serviceNumber),
+            turnoIndex: Number(r.turnoIndex) || 0,
+            turnoStart: String(r.startHHMM || r.turnoStart || '').trim(),
+            turnoEnd: String(r.endHHMM || r.turnoEnd || '').trim(),
+            _srvConf: rConf
+          };
+        }
+      }
+    }
+    return {
+      serviceNumber: fbSrv,
+      turnoIndex: fbTurno,
+      turnoStart: fbStart,
+      turnoEnd: fbEnd,
+      _srvConf: fbConf
+    };
+  };
+
   const considerLastPosition = (cand) => {
     if (!cand) return;
     const ts = Number(cand.lastSeenAt) || 0;
     const hasCoords = isValidCoord(cand.lat, cand.lng);
+    const candConf = Number(cand._srvConf) || (Number(cand.serviceNumber) > 0 ? 1 : 0);
     if (!lastPosition) {
-      if (hasCoords || cand.lastGps || cand.bandera) lastPosition = { ...cand };
+      if (hasCoords || cand.lastGps || cand.bandera) lastPosition = { ...cand, _srvConf: candConf };
       return;
     }
     const prevHasCoords = isValidCoord(lastPosition.lat, lastPosition.lng);
     const prevTs = Number(lastPosition.lastSeenAt) || 0;
-    const isNewer = ts > prevTs || (ts === prevTs && hasCoords && !prevHasCoords);
+    const prevConf = Number(lastPosition._srvConf) || (Number(lastPosition.serviceNumber) > 0 ? 1 : 0);
+    const sameDayLine = Boolean(cand.dayKey && cand.dayKey === lastPosition.dayKey && cand.codigoLinea === lastPosition.codigoLinea);
+    const isNewer = Boolean(cand.enLineaAhora && !lastPosition.enLineaAhora) || ts > prevTs || (ts === prevTs && hasCoords && !prevHasCoords);
     if (isNewer && (hasCoords || !prevHasCoords)) {
+      const keepPrevSrv = sameDayLine && prevConf > candConf;
       lastPosition = {
         ...lastPosition,
         ...cand,
         lat: hasCoords ? Number(cand.lat) : lastPosition.lat,
         lng: hasCoords ? Number(cand.lng) : lastPosition.lng,
-        serviceNumber: Number(cand.serviceNumber) || (ts === prevTs ? lastPosition.serviceNumber : 0),
-        turnoIndex: Number(cand.turnoIndex) || (ts === prevTs ? lastPosition.turnoIndex : 0),
-        turnoStart: cand.turnoStart || (ts === prevTs ? lastPosition.turnoStart : ''),
-        turnoEnd: cand.turnoEnd || (ts === prevTs ? lastPosition.turnoEnd : '')
+        serviceNumber: keepPrevSrv ? lastPosition.serviceNumber : Number(cand.serviceNumber) || (sameDayLine ? lastPosition.serviceNumber : 0),
+        turnoIndex: keepPrevSrv ? lastPosition.turnoIndex : Number(cand.turnoIndex) || (sameDayLine ? lastPosition.turnoIndex : 0),
+        turnoStart: keepPrevSrv ? lastPosition.turnoStart : cand.turnoStart || (sameDayLine && (!cand.serviceNumber || cand.serviceNumber === lastPosition.serviceNumber) ? lastPosition.turnoStart : ''),
+        turnoEnd: keepPrevSrv ? lastPosition.turnoEnd : cand.turnoEnd || (sameDayLine && (!cand.serviceNumber || cand.serviceNumber === lastPosition.serviceNumber) ? lastPosition.turnoEnd : ''),
+        _srvConf: keepPrevSrv ? prevConf : candConf > 0 ? candConf : sameDayLine ? prevConf : 0
       };
-    } else if (ts === prevTs || (cand.dayKey && cand.dayKey === lastPosition.dayKey && cand.codigoLinea === lastPosition.codigoLinea)) {
-      if (!lastPosition.serviceNumber && cand.serviceNumber) lastPosition.serviceNumber = Number(cand.serviceNumber);
-      if (!lastPosition.turnoIndex && cand.turnoIndex) lastPosition.turnoIndex = Number(cand.turnoIndex);
-      if (!lastPosition.turnoStart && cand.turnoStart) lastPosition.turnoStart = cand.turnoStart;
-      if (!lastPosition.turnoEnd && cand.turnoEnd) lastPosition.turnoEnd = cand.turnoEnd;
+    } else if (ts === prevTs || sameDayLine) {
+      if (candConf > prevConf && Number(cand.serviceNumber) > 0) {
+        lastPosition.serviceNumber = Number(cand.serviceNumber);
+        lastPosition.turnoIndex = Number(cand.turnoIndex) || 0;
+        lastPosition.turnoStart = cand.turnoStart || '';
+        lastPosition.turnoEnd = cand.turnoEnd || '';
+        lastPosition._srvConf = candConf;
+      } else if (
+        Number(cand.serviceNumber) > 0 &&
+        (!lastPosition.serviceNumber || Number(cand.serviceNumber) === Number(lastPosition.serviceNumber))
+      ) {
+        if (!lastPosition.serviceNumber) lastPosition.serviceNumber = Number(cand.serviceNumber);
+        if (!lastPosition.turnoIndex && cand.turnoIndex) lastPosition.turnoIndex = Number(cand.turnoIndex);
+        if (!lastPosition.turnoStart && cand.turnoStart) lastPosition.turnoStart = cand.turnoStart;
+        if (!lastPosition.turnoEnd && cand.turnoEnd) lastPosition.turnoEnd = cand.turnoEnd;
+        lastPosition._srvConf = Math.max(prevConf, candConf);
+      }
       if (!lastPosition.bandera && cand.bandera) lastPosition.bandera = cand.bandera;
       if (!lastPosition.lastGps && cand.lastGps) lastPosition.lastGps = cand.lastGps;
       if (!prevHasCoords && hasCoords) {
@@ -693,9 +752,10 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
 
   const extractTripHHMM = (turnoHora, tripKey) => {
     const h = String(turnoHora || '').trim();
-    if (/^\d{2}:\d{2}/.test(h)) return h.slice(0, 5);
-    const m = String(tripKey || '').match(/@(\d{2}:\d{2})/);
-    return m ? m[1] : '';
+    const hm = h.match(/^(\d{1,2}):(\d{2})/);
+    if (hm) return `${hm[1].padStart(2, '0')}:${hm[2]}`;
+    const m = String(tripKey || '').match(/@(\d{1,2}):(\d{2})/);
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
   };
 
   const addDayEntry = (dayKey, entry) => {
@@ -704,13 +764,19 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
     const list = daysMap.get(dayKey);
     const normComp = String(entry.companion || '').trim();
     const isUnknownComp = !normComp || normComp.includes('s/d');
+    const inConf = Number(entry._srvConf) || (Number(entry.serviceNumber) > 0 ? 1 : 0);
     const exists = list.find((e) => {
       if (e.codigoLinea !== entry.codigoLinea) return false;
       const sameComp = e.companion === normComp || isUnknownComp || !e.companion || e.companion.includes('s/d');
       if (!sameComp) return false;
-      // Merge if same service/turno, or if either entry lacks a serviceNumber yet
-      if (e.serviceNumber && entry.serviceNumber && e.serviceNumber !== entry.serviceNumber) return false;
-      if (e.turnoIndex && entry.turnoIndex && e.turnoIndex !== entry.turnoIndex) return false;
+      const exConf = Number(e._srvConf) || (Number(e.serviceNumber) > 0 ? 1 : 0);
+      // Only split same-day same-companion entries when BOTH have high-confidence distinct services/turnos
+      // (e.g. a real split shift / cortado or two confirmed trips on different services). Low-confidence
+      // roster/dayObs records MUST merge so authoritative live/schedule resolution replaces stale values!
+      if (exConf >= 3 && inConf >= 3) {
+        if (e.serviceNumber && entry.serviceNumber && e.serviceNumber !== entry.serviceNumber) return false;
+        if (e.turnoIndex && entry.turnoIndex && e.turnoIndex !== entry.turnoIndex) return false;
+      }
       return true;
     });
 
@@ -718,9 +784,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
     if (!exists) {
       list.push({
         ...entry,
+        _srvConf: inConf,
         tripTimes: Array.from(new Set(incomingTimes)).sort()
       });
     } else {
+      const exConf = Number(exists._srvConf) || (Number(exists.serviceNumber) > 0 ? 1 : 0);
       if ((exists.companion?.includes('s/d') || !exists.companion) && normComp && !isUnknownComp) {
         exists.companion = normComp;
       }
@@ -728,17 +796,33 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
       if (!exists.choferNombre && entry.choferNombre) exists.choferNombre = entry.choferNombre;
       if (!exists.choferLegajo && entry.choferLegajo) exists.choferLegajo = entry.choferLegajo;
       if (entry.esAdaptado) exists.esAdaptado = true;
-      if (!exists.serviceNumber && entry.serviceNumber) exists.serviceNumber = Number(entry.serviceNumber);
-      if (!exists.turnoIndex && entry.turnoIndex) exists.turnoIndex = Number(entry.turnoIndex);
-      if (!exists.turnoStart && entry.turnoStart) exists.turnoStart = entry.turnoStart;
-      if (!exists.turnoEnd && entry.turnoEnd) exists.turnoEnd = entry.turnoEnd;
+
+      if (entry.serviceNumber && inConf > exConf) {
+        // Higher-confidence source replaces stale or weaker service/turno metadata completely
+        exists.serviceNumber = Number(entry.serviceNumber);
+        exists.turnoIndex = Number(entry.turnoIndex) || 0;
+        exists.turnoStart = entry.turnoStart || '';
+        exists.turnoEnd = entry.turnoEnd || '';
+        exists._srvConf = inConf;
+      } else if (
+        entry.serviceNumber &&
+        (!exists.serviceNumber || Number(entry.serviceNumber) === Number(exists.serviceNumber))
+      ) {
+        if (!exists.serviceNumber) exists.serviceNumber = Number(entry.serviceNumber);
+        if (!exists.turnoIndex && entry.turnoIndex) exists.turnoIndex = Number(entry.turnoIndex);
+        if (!exists.turnoStart && entry.turnoStart) exists.turnoStart = entry.turnoStart;
+        if (!exists.turnoEnd && entry.turnoEnd) exists.turnoEnd = entry.turnoEnd;
+        exists._srvConf = Math.max(exConf, inConf);
+      }
+
       if (incomingTimes.length > 0) {
         exists.tripTimes = Array.from(new Set([...(exists.tripTimes || []), ...incomingTimes])).sort();
       }
       if ((entry.firstSeenAt || 0) > 0 && (!exists.firstSeenAt || entry.firstSeenAt < exists.firstSeenAt)) {
         exists.firstSeenAt = entry.firstSeenAt;
       }
-      const incomingNewer = (entry.lastSeenAt || 0) >= (exists.lastSeenAt || 0);
+      const incomingNewer = Boolean(entry.enLineaAhora && !exists.enLineaAhora) || (entry.lastSeenAt || 0) >= (exists.lastSeenAt || 0);
+      if (entry.enLineaAhora) exists.enLineaAhora = true;
       if (incomingNewer) {
         if (entry.lastSeenAt) exists.lastSeenAt = entry.lastSeenAt;
         if (entry.bandera) exists.bandera = entry.bandera;
@@ -763,14 +847,13 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
     }
   };
 
-  // 1) Scan live buses first
+  // 1) Scan live buses first (authoritative real-time service & telemetry on effToday!)
   for (const b of liveBuses || []) {
     const carId = String(b.identificadorCoche || b.coche || '').trim().toUpperCase();
     const drvName = String(b.choferNombre || '').trim();
     const drvLeg = String(b.choferLegajo || '').trim().toUpperCase();
     const match = isCar ? carId === normId : matchesDriver(drvLeg, drvName);
     if (!match) continue;
-    liveNow = b;
     if (b.esAdaptado) esAdaptado = true;
     if (!isCar && drvName) {
       title = drvName;
@@ -781,6 +864,88 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
     linesSet.add(lineName);
     const liveTs = Number(b.lastSeenAt) || Date.now();
     if (liveTs > lastSeenAt) lastSeenAt = liveTs;
+
+    const liveLat = isValidCoord(b.rawLat ?? b.lat ?? b.lastLat, b.rawLng ?? b.lng ?? b.lastLng)
+      ? Number(b.rawLat ?? b.lat ?? b.lastLat)
+      : null;
+    const liveLng = liveLat !== null ? Number(b.rawLng ?? b.lng ?? b.lastLng) : null;
+    const liveBand = String(b.realBandera || b.descripcionBandera || b.bandera || b.lastBandera || '').trim();
+    const liveGps = String(b.ultimaFechaHoraGPS || b.ultimaGps || b.lastGps || '').trim();
+    const liveDesvRaw = String(b.desvio?.raw || b.desvioRaw || b.lastDesvioRaw || '').trim();
+    const liveDesvSec = Number(b.desvio?.seconds ?? b.desvioSec ?? b.lastDesvioSec) || 0;
+
+    // Prefer already-enriched live _serviceMeta or explicit live serviceNumber (never stale lastServiceNum!)
+    const ownLiveSrv = Number(b._serviceMeta?.serviceNumber || b.serviceNumber) || 0;
+    const ownLiveTurno = Number(b._serviceMeta?.turnoIndex || b.turnoIndex) || 0;
+    const ownLiveStart = String(b._serviceMeta?.startHHMM || b.turnoStart || '').trim();
+    const ownLiveEnd = String(b._serviceMeta?.endHHMM || b.turnoEnd || '').trim();
+
+    const srvMeta = resolveServiceForObs(
+      cod,
+      effToday,
+      {
+        coche: carId,
+        choferNombre: drvName,
+        choferLegajo: drvLeg,
+        lat: liveLat,
+        lng: liveLng,
+        bandera: liveBand,
+        ultimaGps: liveGps,
+        desvioRaw: liveDesvRaw,
+        desvioSec: liveDesvSec,
+        enLineaAhora: true,
+        lastSeenAt: liveTs
+      },
+      {
+        serviceNumber: ownLiveSrv,
+        turnoIndex: ownLiveTurno,
+        turnoStart: ownLiveStart,
+        turnoEnd: ownLiveEnd,
+        confidence: ownLiveSrv > 0 ? 4 : 0
+      }
+    );
+
+    liveNow = {
+      ...b,
+      descripcionLinea: lineName,
+      _resolvedServiceMeta: srvMeta.serviceNumber > 0 ? srvMeta : null
+    };
+
+    const companion = isCar
+      ? drvName
+        ? `${drvName}${drvLeg ? ` (${drvLeg})` : ''}`
+        : 'Chofer s/d'
+      : carId
+        ? `Coche #${carId}`
+        : 'Coche s/d';
+
+    addDayEntry(effToday, {
+      dayKey: effToday,
+      codigoLinea: cod,
+      lineName,
+      coche: carId,
+      choferNombre: drvName,
+      choferLegajo: drvLeg,
+      esAdaptado: Boolean(b.esAdaptado),
+      serviceNumber: srvMeta.serviceNumber,
+      turnoIndex: srvMeta.turnoIndex,
+      turnoStart: srvMeta.turnoStart,
+      turnoEnd: srvMeta.turnoEnd,
+      _srvConf: srvMeta._srvConf,
+      bandera: liveBand,
+      lastGps: liveGps,
+      lastStopId: b.lastStopId || '',
+      lat: liveLat,
+      lng: liveLng,
+      desvioRaw: liveDesvRaw,
+      desvioSec: liveDesvSec,
+      companion,
+      tripTimes: [],
+      lastSeenAt: liveTs,
+      firstSeenAt: liveTs,
+      enLineaAhora: true
+    });
+
     considerLastPosition({
       codigoLinea: cod,
       lineName,
@@ -788,30 +953,31 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
       choferNombre: drvName,
       choferLegajo: drvLeg,
       esAdaptado: Boolean(b.esAdaptado),
-      lat: b.rawLat ?? b.lat ?? b.lastLat ?? null,
-      lng: b.rawLng ?? b.lng ?? b.lastLng ?? null,
-      bandera: b.realBandera || b.descripcionBandera || b.lastBandera || '',
-      lastGps: b.ultimaFechaHoraGPS || b.lastGps || '',
+      lat: liveLat,
+      lng: liveLng,
+      bandera: liveBand,
+      lastGps: liveGps,
       lastStopId: b.lastStopId || '',
-      desvioRaw: b.desvio?.raw || b.lastDesvioRaw || '',
-      desvioSec: b.desvio?.seconds ?? b.lastDesvioSec ?? 0,
-      serviceNumber: Number(b.serviceNumber || b.lastServiceNum) || 0,
-      turnoIndex: Number(b.turnoIndex || b.lastTurnoIdx) || 0,
-      turnoStart: b.turnoStart || b.lastTurnoStart || '',
-      turnoEnd: b.turnoEnd || b.lastTurnoEnd || '',
-      dayKey: offlineBundle?.dayKey || '',
+      desvioRaw: liveDesvRaw,
+      desvioSec: liveDesvSec,
+      serviceNumber: srvMeta.serviceNumber,
+      turnoIndex: srvMeta.turnoIndex,
+      turnoStart: srvMeta.turnoStart,
+      turnoEnd: srvMeta.turnoEnd,
+      _srvConf: srvMeta._srvConf,
+      dayKey: effToday,
       lastSeenAt: liveTs,
       enLineaAhora: true
     });
   }
 
-  // 2) Scan 7-day offlineBundle across ALL lines (dayObsByDay + dayTripsByDay + coches/choferes roster)
+  // 2) Scan 14-day offlineBundle across ALL lines (dayObsByDay + dayTripsByDay + coches/choferes roster)
   const bundleLines = offlineBundle?.lines || {};
   for (const [codStr, lineObj] of Object.entries(bundleLines)) {
     const cod = Number(codStr);
     const lineName = lineObj?.descripcionLinea || lineByCode?.get(cod)?.descripcion || `L${cod}`;
 
-    // 2a) Per-day observations (fleet_daily_obs — primary 7-day archive)
+    // 2a) Per-day observations (fleet_daily_obs — primary 14-day archive)
     const obsByDay = lineObj?.dayObsByDay || {};
     for (const [dayKey, obsList] of Object.entries(obsByDay)) {
       for (const o of obsList || []) {
@@ -844,8 +1010,29 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
 
         const latVal = isValidCoord(o.lastLat, o.lastLng) ? Number(o.lastLat) : null;
         const lngVal = isValidCoord(o.lastLat, o.lastLng) ? Number(o.lastLng) : null;
-        const srvNum = Number(o.lastServiceNum) || 0;
-        const turnoIdx = Number(o.lastTurnoIdx) || 0;
+        const srvMeta = resolveServiceForObs(
+          cod,
+          dayKey,
+          {
+            coche: oCar,
+            choferNombre: oNom,
+            choferLegajo: oLeg,
+            tripKey: o.lastTripKey || '',
+            lat: latVal,
+            lng: lngVal,
+            bandera: o.lastBandera || '',
+            ultimaGps: o.lastGps || '',
+            desvioRaw: o.lastDesvioRaw || '',
+            desvioSec: Number(o.lastDesvioSec) || 0,
+            enLineaAhora: false,
+            lastSeenAt: seenMs
+          },
+          {
+            serviceNumber: Number(o.lastServiceNum) || 0,
+            turnoIndex: Number(o.lastTurnoIdx) || 0,
+            confidence: 1
+          }
+        );
 
         addDayEntry(dayKey, {
           dayKey,
@@ -855,10 +1042,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
           choferNombre: oNom,
           choferLegajo: oLeg,
           esAdaptado: Boolean(o.esAdaptado),
-          serviceNumber: srvNum,
-          turnoIndex: turnoIdx,
-          turnoStart: '',
-          turnoEnd: '',
+          serviceNumber: srvMeta.serviceNumber,
+          turnoIndex: srvMeta.turnoIndex,
+          turnoStart: srvMeta.turnoStart,
+          turnoEnd: srvMeta.turnoEnd,
+          _srvConf: srvMeta._srvConf,
           bandera: o.lastBandera || '',
           lastGps: o.lastGps || '',
           lastStopId: o.lastStopId || '',
@@ -886,10 +1074,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
           lastStopId: o.lastStopId || '',
           desvioRaw: o.lastDesvioRaw || '',
           desvioSec: Number(o.lastDesvioSec) || 0,
-          serviceNumber: srvNum,
-          turnoIndex: turnoIdx,
-          turnoStart: '',
-          turnoEnd: '',
+          serviceNumber: srvMeta.serviceNumber,
+          turnoIndex: srvMeta.turnoIndex,
+          turnoStart: srvMeta.turnoStart,
+          turnoEnd: srvMeta.turnoEnd,
+          _srvConf: srvMeta._srvConf,
           dayKey,
           lastSeenAt: seenMs,
           enLineaAhora: false
@@ -931,6 +1120,25 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
         const latVal = isValidCoord(t.lat, t.lng) ? Number(t.lat) : null;
         const lngVal = isValidCoord(t.lat, t.lng) ? Number(t.lng) : null;
         const tripBandera = String(t.tripKey || '').split('@')[0] || '';
+        const srvMeta = resolveServiceForObs(
+          cod,
+          dayKey,
+          {
+            coche: tCar,
+            choferNombre: tNom,
+            choferLegajo: tLeg,
+            tripKey: t.tripKey || '',
+            lat: latVal,
+            lng: lngVal,
+            bandera: tripBandera,
+            ultimaGps: t.ultimaGps || '',
+            desvioRaw: t.desvioRaw || '',
+            desvioSec: Number(t.desvioSec) || 0,
+            enLineaAhora: false,
+            lastSeenAt: updMs
+          },
+          { serviceNumber: 0, turnoIndex: 0, confidence: 0 }
+        );
 
         addDayEntry(dayKey, {
           dayKey,
@@ -940,10 +1148,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
           choferNombre: tNom,
           choferLegajo: tLeg,
           esAdaptado: Boolean(t.esAdaptado),
-          serviceNumber: 0,
-          turnoIndex: 0,
-          turnoStart: '',
-          turnoEnd: '',
+          serviceNumber: srvMeta.serviceNumber,
+          turnoIndex: srvMeta.turnoIndex,
+          turnoStart: srvMeta.turnoStart,
+          turnoEnd: srvMeta.turnoEnd,
+          _srvConf: srvMeta._srvConf,
           bandera: tripBandera,
           lastGps: t.ultimaGps || '',
           lastStopId: t.stopId || '',
@@ -971,10 +1180,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
           lastStopId: t.stopId || '',
           desvioRaw: t.desvioRaw || '',
           desvioSec: Number(t.desvioSec) || 0,
-          serviceNumber: 0,
-          turnoIndex: 0,
-          turnoStart: '',
-          turnoEnd: '',
+          serviceNumber: srvMeta.serviceNumber,
+          turnoIndex: srvMeta.turnoIndex,
+          turnoStart: srvMeta.turnoStart,
+          turnoEnd: srvMeta.turnoEnd,
+          _srvConf: srvMeta._srvConf,
           dayKey,
           lastSeenAt: updMs,
           enLineaAhora: false
@@ -982,7 +1192,8 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
       }
     }
 
-    // 2c) Roster coches/choferes (enriches turnoStart–turnoEnd, exact service/turno, and last known GPS)
+    // 2c) Roster coches/choferes (enriches last known GPS & past-day turno metadata;
+    //     NEVER trusts unvalidated cross-day roster lastServiceNum on effToday when live/resolver exists!)
     if (isCar) {
       for (const c of lineObj?.coches || []) {
         if (String(c.coche || '').trim().toUpperCase() !== normId) continue;
@@ -997,6 +1208,34 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
         const latVal = isValidCoord(c.lastLat, c.lastLng) ? Number(c.lastLat) : null;
         const lngVal = isValidCoord(c.lastLat, c.lastLng) ? Number(c.lastLng) : null;
         const dk = c.lastDayKey || '';
+        const allowRosterFallback = !resolveUnitServiceForDay && !(dk === effToday && liveNow);
+        const srvMeta = resolveServiceForObs(
+          cod,
+          dk,
+          {
+            coche: normId,
+            choferNombre: cNom,
+            choferLegajo: cLeg,
+            tripKey: dk === effToday ? '' : c.lastTripKey || '',
+            lat: latVal,
+            lng: lngVal,
+            bandera: c.lastBandera || '',
+            ultimaGps: c.lastGps || '',
+            desvioRaw: c.lastDesvioRaw || '',
+            desvioSec: Number(c.lastDesvioSec) || 0,
+            enLineaAhora: Boolean(dk === effToday && c.enLineaAhora),
+            lastSeenAt: seenMs
+          },
+          allowRosterFallback
+            ? {
+                serviceNumber: Number(c.lastServiceNum) || 0,
+                turnoIndex: Number(c.lastTurnoIdx) || 0,
+                turnoStart: c.lastTurnoStart || '',
+                turnoEnd: c.lastTurnoEnd || '',
+                confidence: 1
+              }
+            : { serviceNumber: 0, turnoIndex: 0, confidence: 0 }
+        );
 
         if (dk) {
           addDayEntry(dk, {
@@ -1007,10 +1246,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
             choferNombre: cNom,
             choferLegajo: cLeg,
             esAdaptado: Boolean(c.esAdaptado),
-            serviceNumber: Number(c.lastServiceNum) || 0,
-            turnoIndex: Number(c.lastTurnoIdx) || 0,
-            turnoStart: c.lastTurnoStart || '',
-            turnoEnd: c.lastTurnoEnd || '',
+            serviceNumber: srvMeta.serviceNumber,
+            turnoIndex: srvMeta.turnoIndex,
+            turnoStart: srvMeta.turnoStart,
+            turnoEnd: srvMeta.turnoEnd,
+            _srvConf: srvMeta._srvConf,
             bandera: c.lastBandera || '',
             lastGps: c.lastGps || '',
             lastStopId: c.lastStopId || '',
@@ -1040,13 +1280,14 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
           lastStopId: c.lastStopId || '',
           desvioRaw: c.lastDesvioRaw || '',
           desvioSec: Number(c.lastDesvioSec) || 0,
-          serviceNumber: Number(c.lastServiceNum) || 0,
-          turnoIndex: Number(c.lastTurnoIdx) || 0,
-          turnoStart: c.lastTurnoStart || '',
-          turnoEnd: c.lastTurnoEnd || '',
+          serviceNumber: srvMeta.serviceNumber,
+          turnoIndex: srvMeta.turnoIndex,
+          turnoStart: srvMeta.turnoStart,
+          turnoEnd: srvMeta.turnoEnd,
+          _srvConf: srvMeta._srvConf,
           dayKey: dk,
           lastSeenAt: seenMs,
-          enLineaAhora: Boolean(c.enLineaAhora)
+          enLineaAhora: Boolean(dk === effToday && c.enLineaAhora)
         });
       }
     } else {
@@ -1066,6 +1307,34 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
         const latVal = isValidCoord(d.lastLat, d.lastLng) ? Number(d.lastLat) : null;
         const lngVal = isValidCoord(d.lastLat, d.lastLng) ? Number(d.lastLng) : null;
         const dk = d.lastDayKey || '';
+        const allowRosterFallback = !resolveUnitServiceForDay && !(dk === effToday && liveNow);
+        const srvMeta = resolveServiceForObs(
+          cod,
+          dk,
+          {
+            coche: dCar,
+            choferNombre: dNom,
+            choferLegajo: dLeg,
+            tripKey: dk === effToday ? '' : d.lastTripKey || '',
+            lat: latVal,
+            lng: lngVal,
+            bandera: d.lastBandera || '',
+            ultimaGps: d.lastGps || '',
+            desvioRaw: d.lastDesvioRaw || '',
+            desvioSec: Number(d.lastDesvioSec) || 0,
+            enLineaAhora: Boolean(dk === effToday && d.enLineaAhora),
+            lastSeenAt: seenMs
+          },
+          allowRosterFallback
+            ? {
+                serviceNumber: Number(d.lastServiceNum) || 0,
+                turnoIndex: Number(d.lastTurnoIdx) || 0,
+                turnoStart: d.lastTurnoStart || '',
+                turnoEnd: d.lastTurnoEnd || '',
+                confidence: 1
+              }
+            : { serviceNumber: 0, turnoIndex: 0, confidence: 0 }
+        );
 
         if (dk) {
           addDayEntry(dk, {
@@ -1076,10 +1345,11 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
             choferNombre: dNom,
             choferLegajo: dLeg,
             esAdaptado: Boolean(d.lastEsAdaptado),
-            serviceNumber: Number(d.lastServiceNum) || 0,
-            turnoIndex: Number(d.lastTurnoIdx) || 0,
-            turnoStart: d.lastTurnoStart || '',
-            turnoEnd: d.lastTurnoEnd || '',
+            serviceNumber: srvMeta.serviceNumber,
+            turnoIndex: srvMeta.turnoIndex,
+            turnoStart: srvMeta.turnoStart,
+            turnoEnd: srvMeta.turnoEnd,
+            _srvConf: srvMeta._srvConf,
             bandera: d.lastBandera || '',
             lastGps: d.lastGps || '',
             lastStopId: d.lastStopId || '',
@@ -1109,13 +1379,14 @@ export function buildEntitySevenDayProfile(type, queryId, offlineBundle, liveBus
           lastStopId: d.lastStopId || '',
           desvioRaw: d.lastDesvioRaw || '',
           desvioSec: Number(d.lastDesvioSec) || 0,
-          serviceNumber: Number(d.lastServiceNum) || 0,
-          turnoIndex: Number(d.lastTurnoIdx) || 0,
-          turnoStart: d.lastTurnoStart || '',
-          turnoEnd: d.lastTurnoEnd || '',
+          serviceNumber: srvMeta.serviceNumber,
+          turnoIndex: srvMeta.turnoIndex,
+          turnoStart: srvMeta.turnoStart,
+          turnoEnd: srvMeta.turnoEnd,
+          _srvConf: srvMeta._srvConf,
           dayKey: dk,
           lastSeenAt: seenMs,
-          enLineaAhora: Boolean(d.enLineaAhora)
+          enLineaAhora: Boolean(dk === effToday && d.enLineaAhora)
         });
       }
     }

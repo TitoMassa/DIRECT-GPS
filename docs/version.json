@@ -1,12 +1,12 @@
 {
-  "version": "4.1.0",
-  "versionCode": 410,
+  "version": "4.1.1",
+  "versionCode": 411,
   "releaseDate": "2026-12-03",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.1.0/DIRECT-GPS-v4.1.0-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.1.0",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.1.1/DIRECT-GPS-v4.1.1-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.1.1",
   "notes": [
-    "Nuevo módulo «Predicción y patrones» con historial de 14 días: predice en % el plan de trabajo del resto de hoy (relevos y coches) y de mañana (inicios, relevos y coches), francos probables con calendario visual 14d, y detección automática de choferes y coches comodines",
-    "Durable Objects optimizados para guardar 14 días de historial de coches, choferes y turnos diarios cuidando la cuota gratuita de Cloudflare (archivo histórico inmutable en RAM + retención escalonada)",
-    "Se eliminó la función «Cruces de puntos de paso» y se actualizaron todas las fichas históricas a 14 días con resumen de patrones detectados"
+    "Predictor y Ficha 14d corregidos de raíz: nunca más arrastra el servicio del día anterior (Srv 1 vs Srv 2 en vivo) en Cloudflare Worker, caché local, historial diario ni motor de patrones",
+    "Resolución horaria autoritativa en vivo y en los 14 días (con modelo local de horarios y recorridos), corrigiendo también el horario Últ. GPS (ej. 07:28 en vez de 28:44), falsos francos en días sin archivo (S 28) y el cartel «Servicio fijo» con solo 2 días",
+    "Predicción bayesiana de relevos y cobertura de francos: cuando el titular habitual tiene alta probabilidad de franco, el sistema cede el lugar al comodín/reemplazo disponible en vez de predecir al titular con franco"
   ]
 }
