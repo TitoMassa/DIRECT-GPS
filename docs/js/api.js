@@ -1940,7 +1940,7 @@ export function mergeFlotaLineData(
     dayKey: todayKey,
     selectedDayKey,
     isHistoricalDay,
-    retentionDays: Number(primary.retentionDays || secondary.retentionDays) || 3,
+    retentionDays: Number(primary.retentionDays || secondary.retentionDays) || 14,
     daysWithData,
     meta,
     capacity,
@@ -1957,6 +1957,14 @@ export function mergeFlotaLineData(
   };
 }
 
+function shiftIsoDayKeyLocal(dayKey, deltaDays) {
+  const m = String(dayKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  dt.setUTCDate(dt.getUTCDate() + (Number(deltaDays) || 0));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 export function mergeOfflineBundleData(
   primaryBundle,
   secondaryBundle,
@@ -1967,6 +1975,11 @@ export function mergeOfflineBundleData(
   if (!secondaryBundle) return primaryBundle;
 
   const todayKey = primaryBundle.dayKey || secondaryBundle.dayKey || getArgentinaDayKeyLocal(nowMs);
+  const obsRetentionDays = Math.max(3, Number(primaryBundle.retentionDays || secondaryBundle.retentionDays) || 14);
+  const tripRetentionDays = Math.max(1, Number(primaryBundle.tripRetentionDays || secondaryBundle.tripRetentionDays) || 3);
+  const minObsDayKey = shiftIsoDayKeyLocal(todayKey, -(obsRetentionDays - 1));
+  const minTripDayKey = shiftIsoDayKeyLocal(todayKey, -(tripRetentionDays - 1));
+
   const pLines = primaryBundle.lines && typeof primaryBundle.lines === 'object' ? primaryBundle.lines : {};
   const sLines = secondaryBundle.lines && typeof secondaryBundle.lines === 'object' ? secondaryBundle.lines : {};
   const allCodes = new Set([...Object.keys(sLines), ...Object.keys(pLines)]);
@@ -2017,10 +2030,21 @@ export function mergeOfflineBundleData(
       nowMs
     });
 
-    const dayTripsByDay = { ...(sLine.dayTripsByDay || {}), ...(pLine.dayTripsByDay || {}) };
-    dayTripsByDay[todayKey] = mergedToday.todayTrips;
-    const dayObsByDay = { ...(sLine.dayObsByDay || {}), ...(pLine.dayObsByDay || {}) };
-    dayObsByDay[todayKey] = mergedToday.dayObs;
+    const rawDayTripsByDay = { ...(sLine.dayTripsByDay || {}), ...(pLine.dayTripsByDay || {}) };
+    rawDayTripsByDay[todayKey] = mergedToday.todayTrips;
+    const dayTripsByDay = {};
+    for (const [dk, arr] of Object.entries(rawDayTripsByDay)) {
+      if (!minTripDayKey || dk >= minTripDayKey) dayTripsByDay[dk] = arr;
+    }
+
+    const rawDayObsByDay = { ...(sLine.dayObsByDay || {}), ...(pLine.dayObsByDay || {}) };
+    rawDayObsByDay[todayKey] = mergedToday.dayObs;
+    const dayObsByDay = {};
+    for (const [dk, arr] of Object.entries(rawDayObsByDay)) {
+      if (!minObsDayKey || dk >= minObsDayKey) dayObsByDay[dk] = arr;
+    }
+
+    const daysWithData = (mergedToday.daysWithData || []).filter((dk) => !minObsDayKey || dk >= minObsDayKey);
 
     mergedLines[codKey] = {
       ...sLine,
@@ -2028,7 +2052,7 @@ export function mergeOfflineBundleData(
       codigoLinea: Number(pLine.codigoLinea || sLine.codigoLinea || codKey),
       descripcionLinea: mergedToday.descripcionLinea,
       capacity: mergedToday.capacity,
-      daysWithData: mergedToday.daysWithData,
+      daysWithData,
       coches: mergedToday.coches,
       choferes: mergedToday.choferes,
       dayTripsByDay,
@@ -2040,6 +2064,8 @@ export function mergeOfflineBundleData(
     ...secondaryBundle,
     ...primaryBundle,
     dayKey: todayKey,
+    retentionDays: obsRetentionDays,
+    tripRetentionDays,
     lines: mergedLines,
     activeUnits:
       Array.isArray(primaryBundle.activeUnits) && primaryBundle.activeUnits.length > 0
@@ -2122,7 +2148,7 @@ function buildLinePayloadFromBundle(b, bunTs, codLinea, cleanDay, cat) {
     dayKey: bundleToday,
     selectedDayKey,
     isHistoricalDay: selectedDayKey !== bundleToday,
-    retentionDays: b.retentionDays || 3,
+    retentionDays: b.retentionDays || 14,
     daysWithData: Array.isArray(lineObj?.daysWithData) ? lineObj.daysWithData : [bundleToday],
     meta: b.meta || {},
     capacity: lineObj?.capacity || null,
@@ -2205,7 +2231,7 @@ async function readOfflineFlotaLinea(codLinea, dayKey = '') {
         dayKey: bundleToday,
         selectedDayKey,
         isHistoricalDay: selectedDayKey !== bundleToday,
-        retentionDays: b.retentionDays || 3,
+        retentionDays: b.retentionDays || 14,
         daysWithData: [bundleToday],
         meta: b.meta || {},
         capacity: null,

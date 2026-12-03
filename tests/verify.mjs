@@ -367,7 +367,14 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
     const html = await (await checkUrl('/')).text();
     assert.ok(html.includes('Direct'), 'index.html should contain Direct brand');
     const sw = await (await checkUrl('/sw.js')).text();
-    assert.ok(sw.includes('direct-gps-v133') && sw.includes('direct-gps-data-v8') && sw.includes('./js/text-format.js') && sw.includes('./js/pro-modules.js'), 'sw.js should have direct-gps-v133, direct-gps-data-v8, text-format.js & pro-modules.js');
+    assert.ok(
+      sw.includes('direct-gps-v134') &&
+        sw.includes('direct-gps-data-v8') &&
+        sw.includes('./js/text-format.js') &&
+        sw.includes('./js/pattern-engine.js') &&
+        sw.includes('./js/pro-modules.js'),
+      'sw.js should have direct-gps-v134, direct-gps-data-v8, text-format.js, pattern-engine.js & pro-modules.js'
+    );
     assert.ok(sw.includes('notificationclick') && sw.includes("addEventListener('push'"), 'sw.js must handle push & notificationclick actions');
     for (const asset of [
       '/icons/icon-192.png',
@@ -375,6 +382,7 @@ console.log('6. Testing local server.js HTTP endpoints, SW v98, and v2.7.0 asset
       '/icons/icon-maskable-512.png',
       '/icons/apple-touch-icon.png',
       '/js/holidays.js',
+      '/js/pattern-engine.js',
       '/js/tts.js',
       '/js/schedule-image.js',
       '/js/telemetry.js',
@@ -541,18 +549,19 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
   const htmlSrc = await fs.readFile(path.join(ROOT, 'docs', 'index.html'), 'utf8');
   const cssSrc = await fs.readFile(path.join(ROOT, 'docs', 'css', 'styles.css'), 'utf8');
 
-  assert.ok(workerSrc.includes('const ROSTER_RETENTION_DAYS = 3;'), 'worker.js must use 3-day retention');
-  assert.ok(serverSrc.includes('const ROSTER_RETENTION_DAYS = 3;'), 'server.js must use 3-day retention');
-  assert.ok(appSrc.includes('const EVENTS_MAX_PAST_DAYS = 3;'), 'app.js must allow 7 days past events');
+  assert.ok(workerSrc.includes('const ROSTER_RETENTION_DAYS = 14;'), 'worker.js must use 14-day roster retention');
+  assert.ok(workerSrc.includes('const TRIP_ASSIGNMENTS_RETENTION_DAYS = 3;'), 'worker.js must use tiered 3-day trip retention');
+  assert.ok(serverSrc.includes('const ROSTER_RETENTION_DAYS = 14;'), 'server.js must use 14-day roster retention');
+  assert.ok(appSrc.includes('const EVENTS_MAX_PAST_DAYS = 14;'), 'app.js must allow 14 days past events');
   assert.ok(appSrc.includes("version: 'v2.6.0'"), 'app.js CHANGELOG_ENTRIES must include v2.6.0');
-  assert.ok(apiSrc.includes('retentionDays: b.retentionDays || 3'), 'api.js fallback retentionDays must be 3');
-  assert.ok(htmlSrc.includes('hasta 7 días atrás'), 'index.html tooltip must reflect 7 days');
+  assert.ok(apiSrc.includes('retentionDays: b.retentionDays || 14'), 'api.js fallback retentionDays must be 14');
+  assert.ok(htmlSrc.includes('hasta 14 días atrás'), 'index.html tooltip must reflect 14 days');
 
   assert.ok(cssSrc.includes('grid-template-columns: minmax(0, 1fr);'), '.modal-backdrop must constrain CSS grid column track');
   assert.ok(cssSrc.includes('.fleet-roster-right:empty'), '.fleet-roster-right:empty must collapse when unused');
   assert.ok(cssSrc.includes('overflow-wrap: anywhere;'), '.fleet-roster-* text must wrap cleanly without horizontal overflow');
 
-  assert.ok(workerSrc.includes("version: '4.0.3'"), 'worker /api/health version must be 4.0.3');
+  assert.ok(workerSrc.includes("version: '4.1.0'"), 'worker /api/health version must be 4.1.0');
   assert.ok(workerSrc.includes('_saveCronMeta('), 'worker must bundle cron metadata into single row');
   assert.ok(workerSrc.includes('outside-scan-windows'), 'worker must skip horarios outside 03:00-04:30 & 15:00-16:00 ART');
   assert.ok(workerSrc.includes('FLOTA_RESUMEN_TTL_MS = 90000'), 'worker must cache /api/flota-resumen DO reads for 90s');
@@ -617,8 +626,9 @@ console.log('9. Testing 7-day retention, Cloudflare DO SQLite write optimization
 
   const healthRes = await workerMod.default.fetch(new Request('https://worker.test/api/health'), {}, {});
   const healthJson = await healthRes.json();
-  assert.equal(healthJson.version, '4.0.3');
-  assert.equal(healthJson.autoFleetScan.retentionDays, 3);
+  assert.equal(healthJson.version, '4.1.0');
+  assert.equal(healthJson.autoFleetScan.retentionDays, 14);
+  assert.equal(healthJson.autoFleetScan.tripRetentionDays, 3);
   assert.deepEqual(healthJson.autoHorariosScan.scheduleWindows, ['03:00-04:30 ART', '15:00-16:00 ART']);
 
   const rec904B = JSON.parse(await fs.readFile(path.join(DATA_DIR, 'recorridos', '1038.json'), 'utf8'));
@@ -2272,7 +2282,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       'id="btn-led-alight"',
       'id="turno-laps-modal"',
       'data-sched-time-fmt="ss"',
-      'v4.0.3'
+      'v4.1.0'
     ]) {
       assert.ok(idxHtml322.includes(tok), `docs/index.html must include ${tok}`);
     }
@@ -2292,7 +2302,7 @@ console.log('10. Testing v2.6.1 features (Night Map zero-API, Holidays, Schedule
       assert.ok(uiExtras321.includes(tok), `docs/js/ui-extras.js must include ${tok}`);
     }
     for (const tok of [
-      "version: 'v4.0.3'",
+      "version: 'v4.1.0'",
       'state.driverMode',
       'snapshotInternalBusGps',
       '_internalBusGps',
@@ -2549,7 +2559,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
 
   assert.ok(app328.includes('_favScheduleEnriched'), 'refreshFavoritesLiveStatus must enrich favorites with enrichCityFleetWithSchedules');
   assert.ok(app328.indexOf('state.trackedUnit?.buses') < app328.indexOf('state.favoritesLiveUnits'), 'buildFavoritesLivePool must prioritize enriched map/inspector units over raw favoritesLiveUnits');
-  assert.ok(idx328.includes('id="btn-insp-profile"') && idx328.includes('>3d</button>'), 'Inspector profile button must say 3d');
+  assert.ok(idx328.includes('id="btn-insp-profile"') && idx328.includes('>14d</button>'), 'Inspector profile button must say 14d');
   assert.ok(rc328.includes('projectUnitOnRouteWithContext') && rc328.includes('hasTrailMotion'), 'RouteDistanceCalculator must deduce true bandera from trail + schedule + geometry');
   assert.ok(svc328.includes('resolveScheduledLegBanderaForTime') && svc328.includes('projectUnitOnRouteWithContext'), 'DirectGpsTripService FavWatch must use trail + schedule + geometry bandera deduction');
   assert.ok(sched328.includes('"vacaciones"'), 'NativeScheduleLookup must support vacaciones day type');
@@ -3039,7 +3049,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   };
   const healthStatsRes = await workerMod333.default.fetch(new Request('https://worker.test/api/health?stats=1'), statsEnv, {});
   const healthStatsJson = await healthStatsRes.json();
-  assert.strictEqual(healthStatsJson.version, '4.0.3');
+  assert.strictEqual(healthStatsJson.version, '4.1.0');
   assert.ok(healthStatsJson.doStats?.ok && healthStatsJson.doStats?.stats?.doRequests >= 20, '/api/health?stats=1 must expose live DO stats');
 
   // 5) runLiveCityHubSweep DO ingest throttle: 1st sweep sends to DO, 2nd sweep (10s later, same driver) skips DO, 3rd sweep (relevo) sends immediately!
@@ -3382,7 +3392,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   const origDateNow = Date.now;
   let staleBunJson;
   try {
-    Date.now = () => origDateNow() + 180_000;
+    Date.now = () => origDateNow() + 305_000;
     const staleBunRes = await workerMod333.default.fetch(new Request('https://worker.test/api/offline-bundle'), failingDoEnv, {});
     staleBunJson = await staleBunRes.json();
   } finally {
@@ -3443,27 +3453,32 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
     'id="btn-map-fab"',
     'data-drawer-nav="mapa"',
     'data-drawer-nav="estado"',
-    'data-drawer-nav="cruces"',
+    'data-drawer-nav="prediccion"',
     'data-drawer-nav="sabana"',
     'data-drawer-nav="vehiculos"',
     'data-drawer-nav="personas"',
     'Estado actual',
-    'Cruces de puntos de paso',
+    'Predicción y patrones',
     'Sábana Horaria',
     'Módulo vehículos',
-    'Módulo personas'
+    'Módulo personas',
+    'Ficha histórica (14 días)'
   ]) {
     assert.ok(idx400.includes(reqTok), `docs/index.html must include Smart Move Pro element: ${reqTok}`);
   }
   assert.ok(!idx400.includes('DIRECT GPS'), 'docs/index.html must have zero leftover DIRECT GPS labels');
+  assert.ok(!idx400.includes('data-drawer-nav="cruces"') && !idx400.includes('Cruces de puntos de paso'), 'v4.1.0: Cruces de puntos de paso must be completely removed from docs/index.html');
+  assert.ok(!man400.includes('cruces de puntos de paso'), 'v4.1.0: Cruces must be removed from manifest.json');
   assert.ok(
     css400.includes('.nav-drawer') &&
       css400.includes('.direct-map-fab') &&
       css400.includes('.pro-module-overlay') &&
-      css400.includes('.pro-cruce-row') &&
+      css400.includes('.pred-service-card') &&
+      css400.includes('.pred-cal-strip') &&
       css400.includes('--brand-crimson: #c80000'),
-    'styles.css must define Direct Crimson AppBar, Material Drawer, Map FAB, and Pro Modules styles'
+    'styles.css must define Direct Crimson AppBar, Material Drawer, Map FAB, Pro Modules & Predicción 14d styles'
   );
+  assert.ok(!css400.includes('.pro-cruce-row') && !css400.includes('.pro-cruces-controls'), 'v4.1.0: obsolete Cruces CSS rules must be removed');
   assert.ok(!css400.includes('monospace') && !css400.includes('JetBrains'), 'styles.css must keep sober Inter font with zero monospace');
   const manObj400 = JSON.parse(man400);
   assert.strictEqual(manObj400.short_name, 'Direct');
@@ -3471,8 +3486,8 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.ok(strXml400.includes('<string name="app_name">Direct</string>'), 'Android strings.xml app_name must be Direct');
   assert.ok(bgXml400.includes('#C80000'), 'Android adaptive icon background must be Direct Crimson #C80000');
   assert.strictEqual(JSON.parse(capCfg400).appName, 'Direct');
-  assert.strictEqual(JSON.parse(verJson400).version, '4.0.3');
-  assert.strictEqual(JSON.parse(verJson400).versionCode, 403);
+  assert.strictEqual(JSON.parse(verJson400).version, '4.1.0');
+  assert.strictEqual(JSON.parse(verJson400).versionCode, 410);
   assert.ok(iconSvg400.includes('#C8000F') && iconSvg400.includes('fill-rule="evenodd"'), 'docs/icon.svg must be new Direct geometric crimson logo');
 
   // 1b) v4.0.1/v4.0.2/v4.0.3 Minimal AppBar, Drawer Quick Controls, Fixed Mobile Bar, Fullscreen Eventos & Android <select> Splash-Leak Regression Guard
@@ -3499,13 +3514,17 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
       idx400.includes('id="btn-events-refresh"'),
     'v4.0.3 regression: Eventos globales (#events-modal) must be a full-screen .pro-module-overlay workspace (NOT a popup .modal-backdrop)'
   );
-  const proModSrc403 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'pro-modules.js'), 'utf8');
+  const proModSrc410 = await fs.readFile(path.join(ROOT, 'docs', 'js', 'pro-modules.js'), 'utf8');
   assert.ok(
-    proModSrc403.includes("eventos: 'Eventos globales'") &&
-      proModSrc403.includes("if (kind === 'eventos')") &&
-      proModSrc403.includes("dest === 'eventos'"),
-    'v4.0.3 regression: pro-modules.js must manage Eventos globales as a first-class full-screen module'
+    proModSrc410.includes("eventos: 'Eventos globales'") &&
+      proModSrc410.includes("prediccion: 'Predicción y patrones'") &&
+      proModSrc410.includes("if (kind === 'eventos')") &&
+      proModSrc410.includes("dest === 'prediccion'") &&
+      !proModSrc410.includes('buildCrucesPuntosPaso') &&
+      !proModSrc410.includes("dest === 'cruces'"),
+    'v4.1.0: pro-modules.js must expose Predicción y patrones & Eventos globales and have Cruces completely removed'
   );
+  assert.strictEqual(proMod400.buildCrucesPuntosPaso, undefined, 'v4.1.0: buildCrucesPuntosPaso export must be removed');
   assert.ok(
     css400.includes('body.mobile-full-panel') &&
       css400.includes('body.mobile-radar-split') &&
@@ -3559,7 +3578,6 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
     ],
     bundleData: {
       activeUnits: [
-        // Duplicate of live 2976 must NOT duplicate; live unit must win
         {
           codigoLinea: 351,
           coche: '2976',
@@ -3583,64 +3601,7 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.strictEqual(row2976.choferNombre, 'DABRIO JUAN', 'Live unit must override stale bundle and keep driver name in ALL CAPS');
   assert.strictEqual(row2976.bandera, 'B° Nuevo - Puerto', 'Estado actual must format bandera cleanly');
 
-  // 3) Pure unit tests for Cruces de puntos de paso on REAL Corrientes 106B Vacaciones schedule!
-  const hor106B400 = JSON.parse(await fs.readFile(path.join(DATA_DIR, 'horarios', '351.json'), 'utf8'));
-  const brs106B400 = parseRouteBranches(JSON.parse(await fs.readFile(path.join(DATA_DIR, 'recorridos', '351.json'), 'utf8')));
-  const model106B400 = buildLineScheduleModel(351, brs106B400, hor106B400, 'vacaciones');
-  model106B400.codLinea = 351;
-  const firstTrip106B = model106B400.getTripsForBranch(brs106B400[0])[0];
-  const firstStopId106B = brs106B400[0].orderedStops[0].id;
-  const crucesRes = proMod400.buildCrucesPuntosPaso({
-    model: model106B400,
-    branchIdx: 0,
-    stopId: firstStopId106B,
-    trips: [
-      {
-        tripKey: firstTrip106B.tripKey,
-        coche: '2976',
-        choferNombre: 'DABRIO JUAN',
-        choferLegajo: '4001',
-        desvioRaw: '-04:00',
-        desvioSec: -240,
-        updatedAt: Date.now()
-      }
-    ],
-    dayKey: '2026-12-02',
-    isToday: true,
-    nowSec: firstTrip106B.startSec + 60
-  });
-  assert.ok(crucesRes.rows.length >= 10, `Cruces 106B must produce complete daily crossing rows (got ${crucesRes.rows.length})`);
-  assert.ok(
-    crucesRes.stops.every((s) => typeof s.nombre === 'string' && s.nombre.trim().length >= 3),
-    'v4.0.1 regression: every Cruces stop must resolve real non-empty formatted street name from orderedStops.descripcion'
-  );
-  const centroQuick = crucesRes.quickStops.find((q) => q.label.startsWith('Centro · '));
-  assert.ok(centroQuick && centroQuick.label.replace('Centro · ', '').trim().length >= 3, 'v4.0.1 regression: Centro quick chip must display real stop name');
-  assert.ok(
-    crucesRes.quickStops.some((q) => q.label === 'Salida cabecera') &&
-      crucesRes.quickStops.some((q) => q.label === 'Llegada cabecera'),
-    'Cruces must provide Salida cabecera & Llegada cabecera quick checkpoints'
-  );
-  const firstCruce = crucesRes.rows.find((r) => r.tripKey === firstTrip106B.tripKey);
-  assert.ok(firstCruce, 'First 106B trip must appear in Cruces');
-  assert.strictEqual(firstCruce.coche, '2976');
-  assert.strictEqual(firstCruce.choferNombre, 'DABRIO JUAN');
-  // Late by -240s => estimated crossing is 240s LATER (progSec - (-240) = progSec + 240)
-  assert.strictEqual(firstCruce.estSec, firstCruce.progSec + 240, 'Late desvio -04:00 must shift estimated crossing +240s later');
-  assert.strictEqual(firstCruce.desvioStatus, 'late');
-
-  // Verify Llegada cabecera (__cabecera_fin__) checkpoint also resolves all trips' endSec
-  const crucesCabFin = proMod400.buildCrucesPuntosPaso({
-    model: model106B400,
-    branchIdx: 0,
-    stopId: '__cabecera_fin__',
-    dayKey: '2026-12-02',
-    isToday: true,
-    nowSec: 12 * 3600
-  });
-  assert.ok(crucesCabFin.rows.length >= 10, 'Llegada cabecera checkpoint must include all trips endSec crossings');
-
-  // 4) Pure unit tests for Módulo vehículos & Módulo personas global multi-line directories
+  // 3) Pure unit tests for Módulo vehículos & Módulo personas global multi-line directories
   const now400 = Date.now();
   const sampleBundle400 = {
     dayKey: '2026-12-02',
@@ -3677,7 +3638,6 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
         codigoLinea: 350,
         descripcionLinea: '106A',
         coches: [
-          // Same bus #2976 ran 106A yesterday -> must dedupe into ONE entry with otherLines: ['106A']
           {
             coche: '2976',
             vistoHoy: false,
@@ -3713,8 +3673,418 @@ console.log('\nALL 10 END-TO-END VERIFICATION SUITES PASSED!');
   assert.deepStrictEqual(drvDir.rows[0].otherLines, ['106A']);
   assert.deepStrictEqual(drvDir.rows[0].otherCars, ['2905']);
 
-  console.log('  ✓ Verified v4.0.3 Direct (fullscreen Eventos globales module, Android <select> splash fix, AMOLED dark/light polish, flat 5-tab bar in Pro Modules & all v4.0.x features)');
+  // ── v4.1.0 Tiered 14-Day Cloudflare DO Optimization & Intelligent Pattern Prediction Suite ──
+  const patternMod = await importLocal('docs/js/pattern-engine.js');
+  const apiMod410 = await importLocal('docs/js/api.js');
+
+  // 4) Tiered 14d DO Quota Optimization: immutable past-day RAM archive, selective invalidation, tiered prune & _car skip
+  const do410SqlLog = [];
+  const do410Deletes = [];
+  const do410MockSql = {
+    exec(sql, ...params) {
+      const q = String(sql || '').trim();
+      do410SqlLog.push({ q, params });
+      if (/^DELETE\s+FROM\s+(\w+)/i.test(q)) {
+        const tbl = q.match(/^DELETE\s+FROM\s+(\w+)/i)[1];
+        do410Deletes.push({ tbl, params });
+        return { toArray: () => [], rowsWritten: 1, rowsRead: 0 };
+      }
+      if (/FROM\s+fleet_daily_obs\s+WHERE\s+day_key\s*<\s*\?\s+AND\s+last_seen_at\s*>=\s*\?/i.test(q)) {
+        return {
+          toArray: () => [
+            {
+              day_key: '2026-11-24',
+              codigo_linea: 351,
+              coche: '2976',
+              driver_key: 'leg:4001',
+              chofer_nombre: 'PEREZ JUAN',
+              chofer_legajo: '4001',
+              es_adaptado: 1,
+              last_bandera: 'B°NUEVO-PUERTO',
+              last_gps: '24/11/2026 07:15:00',
+              last_stop_id: '',
+              last_lat: -27.47,
+              last_lng: -58.83,
+              last_desvio_sec: 0,
+              last_desvio_raw: '+00:00',
+              last_trip_key: '351:I@06:00',
+              last_service_num: 1,
+              last_turno_idx: 1,
+              first_seen_at: Date.UTC(2026, 10, 24, 9, 0, 0),
+              last_seen_at: Date.UTC(2026, 10, 24, 15, 0, 0),
+              seen_count: 5
+            }
+          ],
+          rowsWritten: 0,
+          rowsRead: 1
+        };
+      }
+      if (/FROM\s+live_horarios_daily/i.test(q)) {
+        return { toArray: () => [], rowsWritten: 0, rowsRead: 1 };
+      }
+      return { toArray: () => [], rowsWritten: 0, rowsRead: 1 };
+    }
+  };
+  const do410 = new workerMod333.FleetMemory({ storage: { sql: do410MockSql } }, {});
+  const bundleReq1 = await do410.fetch(new Request('https://fleet-memory/offline-bundle'));
+  const bundleJson1 = await bundleReq1.json();
+  assert.strictEqual(bundleJson1.retentionDays, 14, 'DO /offline-bundle must report retentionDays = 14');
+  assert.strictEqual(bundleJson1.tripRetentionDays, 3, 'DO /offline-bundle must report tripRetentionDays = 3');
+  const histObsQueries1 = do410SqlLog.filter((x) =>
+    /FROM\s+fleet_daily_obs\s+WHERE\s+day_key\s*<\s*\?\s+AND\s+last_seen_at\s*>=\s*\?/i.test(x.q)
+  ).length;
+  const horAllQueries1 = do410SqlLog.filter((x) => /FROM\s+live_horarios_daily/i.test(x.q)).length;
+  assert.strictEqual(histObsQueries1, 1, 'First /offline-bundle loads immutable historical archive from SQLite once');
+  assert.strictEqual(horAllQueries1, 1, 'First /offline-bundle loads live_horarios_daily into DO RAM once');
+
+  // Force DO read cache miss (simulating 6 min later) + live single-unit ingest -> immutable past archive & horarios RAM MUST NOT re-query SQLite!
+  do410._readCache.delete('offline-bundle');
+  await do410.fetch(
+    new Request('https://fleet-memory/live-city-ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        units: [
+          {
+            codigoLinea: 351,
+            coche: '2976',
+            choferNombre: 'PEREZ JUAN',
+            choferLegajo: '4001',
+            bandera: 'B°NUEVO-PUERTO',
+            ultimaGps: '03/12/2026 07:10:00'
+          }
+        ]
+      })
+    })
+  );
+  // Immediately send a second driverless ping for the same car #2976 -> MUST NOT insert redundant '_car' dummy row!
+  const preDummyInserts = do410SqlLog.filter((x) => x.q.includes('INSERT INTO fleet_daily_obs') && x.params.includes('_car')).length;
+  await do410.fetch(
+    new Request('https://fleet-memory/live-city-ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        units: [
+          {
+            codigoLinea: 351,
+            coche: '2976',
+            choferNombre: '',
+            choferLegajo: '',
+            bandera: 'B°NUEVO-PUERTO',
+            ultimaGps: '03/12/2026 07:12:00'
+          }
+        ]
+      })
+    })
+  );
+  const postDummyInserts = do410SqlLog.filter((x) => x.q.includes('INSERT INTO fleet_daily_obs') && x.params.includes('_car')).length;
+  assert.strictEqual(postDummyInserts, preDummyInserts, 'DO must skip redundant _car dummy row in fleet_daily_obs when a real driver is already observed today');
+
+  do410._readCache.delete('offline-bundle');
+  await do410.fetch(new Request('https://fleet-memory/offline-bundle'));
+  const histObsQueries2 = do410SqlLog.filter((x) =>
+    /FROM\s+fleet_daily_obs\s+WHERE\s+day_key\s*<\s*\?\s+AND\s+last_seen_at\s*>=\s*\?/i.test(x.q)
+  ).length;
+  const horAllQueries2 = do410SqlLog.filter((x) => /FROM\s+live_horarios_daily/i.test(x.q)).length;
+  assert.strictEqual(histObsQueries2, 1, 'Subsequent /offline-bundle calls must serve past 13 days from _histBundleRam with ZERO extra SQLite reads');
+  assert.strictEqual(horAllQueries2, 1, 'Subsequent /offline-bundle calls must serve horarios from _horariosAllRam with ZERO extra SQLite reads');
+
+  // Verify tiered _pruneOld cutoffs (fleet_daily_obs/cars/drivers 14d vs trip_assignments 3d vs live_horarios_daily 3d)
+  do410Deletes.length = 0;
+  const pruneNow410 = Date.UTC(2026, 11, 3, 15, 0, 0); // 2026-12-03 12:00 ART
+  do410._pruneOld(pruneNow410);
+  const delObs = do410Deletes.find((d) => d.tbl === 'fleet_daily_obs');
+  const delTrips = do410Deletes.find((d) => d.tbl === 'trip_assignments');
+  const delHor = do410Deletes.find((d) => d.tbl === 'live_horarios_daily');
+  assert.strictEqual(delObs?.params?.[0], pruneNow410 - 14 * 86400_000, 'fleet_daily_obs cutoff must be 14 days');
+  assert.strictEqual(delTrips?.params?.[0], pruneNow410 - 3 * 86400_000, 'trip_assignments cutoff must be 3 days');
+  assert.strictEqual(delHor?.params?.[0], '2026-11-30', 'live_horarios_daily cutoff for 2026-12-03 with 3d retention must be 2026-11-30');
+
+  // 5) Client mergeOfflineBundleData tiered pruning (keeps 14d dayObs, prunes >14d dayObs and >3d dayTrips)
+  const mergedBundle410 = apiMod410.mergeOfflineBundleData(
+    {
+      dayKey: '2026-12-03',
+      retentionDays: 14,
+      tripRetentionDays: 3,
+      lines: {
+        '351': {
+          codigoLinea: 351,
+          descripcionLinea: '106B',
+          daysWithData: ['2026-12-03', '2026-11-24', '2026-11-10'],
+          coches: [],
+          choferes: [],
+          dayObsByDay: { '2026-12-03': [], '2026-11-24': [{ coche: '2976', driverKey: 'leg:4001', choferNombre: 'PEREZ JUAN' }], '2026-11-10': [{ coche: '2976' }] },
+          dayTripsByDay: { '2026-12-03': [], '2026-12-01': [], '2026-11-25': [{ tripKey: 'old' }] }
+        }
+      }
+    },
+    {
+      dayKey: '2026-12-03',
+      lines: {
+        '351': { codigoLinea: 351, descripcionLinea: '106B', coches: [], choferes: [], dayObsByDay: {}, dayTripsByDay: {} }
+      }
+    }
+  );
+  assert.ok(mergedBundle410.lines['351'].dayObsByDay['2026-11-24'], 'mergeOfflineBundleData must keep 9-day-old dayObsByDay');
+  assert.strictEqual(mergedBundle410.lines['351'].dayObsByDay['2026-11-10'], undefined, 'mergeOfflineBundleData must prune >14d dayObsByDay');
+  assert.ok(mergedBundle410.lines['351'].dayTripsByDay['2026-12-01'], 'mergeOfflineBundleData must keep 3-day-old dayTripsByDay');
+  assert.strictEqual(mergedBundle410.lines['351'].dayTripsByDay['2026-11-25'], undefined, 'mergeOfflineBundleData must prune >3d dayTripsByDay');
+
+  // 6) Intelligent 14-Day Pattern Recognition & Prediction Engine (pattern-engine.js) on realistic Corrientes fleet!
+  const today410 = '2026-12-03'; // Thursday
+  const mkDayMs = (dk, hhArt, mmArt = 0) => {
+    const [y, m, d] = dk.split('-').map(Number);
+    return Date.UTC(y, m - 1, d, hhArt + 3, mmArt, 0);
+  };
+  const mkObs = (dk, cod, coche, leg, nom, hhStart, hhEnd, srv, turno) => ({
+    dayKey: dk,
+    coche,
+    driverKey: `leg:${leg}`,
+    choferLegajo: leg,
+    choferNombre: nom,
+    esAdaptado: coche === '2976',
+    firstSeenAt: mkDayMs(dk, hhStart, 10),
+    lastSeenAt: mkDayMs(dk, hhEnd, 0),
+    lastGps: `${dk.split('-').reverse().join('/')} ${String(hhEnd).padStart(2, '0')}:00:00`,
+    lastServiceNum: srv,
+    lastTurnoIdx: turno
+  });
+
+  const synthBundle410 = {
+    dayKey: today410,
+    retentionDays: 14,
+    lines: {
+      '351': { codigoLinea: 351, descripcionLinea: '106B', coches: [], choferes: [], dayObsByDay: {}, dayTripsByDay: {} },
+      '350': { codigoLinea: 350, descripcionLinea: '106A', coches: [], choferes: [], dayObsByDay: {}, dayTripsByDay: {} },
+      '347': { codigoLinea: 347, descripcionLinea: '105C', coches: [], choferes: [], dayObsByDay: {}, dayTripsByDay: {} },
+      '343': { codigoLinea: 343, descripcionLinea: '103B', coches: [], choferes: [], dayObsByDay: {}, dayTripsByDay: {} }
+    }
+  };
+  const pushObs410 = (cod, o) => {
+    const line = synthBundle410.lines[String(cod)];
+    if (!line.dayObsByDay[o.dayKey]) line.dayObsByDay[o.dayKey] = [];
+    line.dayObsByDay[o.dayKey].push(o);
+  };
+
+  // Build 14 days (2026-11-20 .. 2026-12-03; skip 2026-11-21 completely to test missing-data outage guard!)
+  for (let delta = -13; delta <= 0; delta++) {
+    const dk = patternMod.shiftDayKeyIso(today410, delta);
+    if (dk === '2026-11-21') continue; // Simulated telemetry outage day -> MUST be marked 'nodata', NOT false franco!
+    const dow = patternMod.dayKeyToDow(dk);
+    const workIdx = delta + 13;
+
+    // Pair A (#2976 on 106B): PEREZ JUAN (fixed Mañana, off Sundays, rotating +1 service) + GOMEZ CARLOS (fixed Tarde, off Fridays = tomorrow 2026-12-04!)
+    if (dow !== 0) {
+      const rotSrv = (workIdx % 4) + 1;
+      pushObs410(351, mkObs(dk, 351, '2976', '4001', 'PEREZ JUAN', 5, 13, rotSrv, 1));
+    }
+    // GOMEZ CARLOS off on Fridays (2026-11-20 & 2026-11-27 -> 6-day streak on Thu 12-03 -> HIGH franco prob on Fri 12-04!)
+    if (dow !== 5 && delta < 0) {
+      const rotSrv = (workIdx % 4) + 1;
+      pushObs410(351, mkObs(dk, 351, '2976', '4002', 'GOMEZ CARLOS', 13, 21, rotSrv, 2));
+    }
+
+    // Pair B (#2977 on 106B): LOPEZ DIEGO (fixed Mañana, fixed Service 2, off Wednesdays) + RUIZ PEDRO (fixed Tarde, 6-day rotating cycle: off -11d and -5d -> due tomorrow +1d!)
+    if (dow !== 3) {
+      pushObs410(351, mkObs(dk, 351, '2977', '4003', 'LOPEZ DIEGO', 5, 13, 2, 1));
+    }
+    if (delta !== -11 && delta !== -5 && delta < 0) {
+      pushObs410(351, mkObs(dk, 351, '2977', '4004', 'RUIZ PEDRO', 13, 21, 2, 2));
+    }
+
+    // Pair C (#2978 on 106B): DIAZ LUCAS (Mañana, worked yesterday & today -> low franco tomorrow) + SOSA MARTIN (Tarde, off yesterday -1d -> fresh & available tomorrow!)
+    if (delta !== -7) {
+      pushObs410(351, mkObs(dk, 351, '2978', '4005', 'DIAZ LUCAS', 5, 13, 3, 1));
+    }
+    if (delta !== -8 && delta !== -1 && delta < 0) {
+      pushObs410(351, mkObs(dk, 351, '2978', '4006', 'SOSA MARTIN', 13, 21, 3, 2));
+    }
+
+    // Morning absent driver today: FERNANDEZ RAUL (worked -13..-1 every day except -6, absent today at 14:00 -> high franco TODAY!)
+    if (delta < 0 && delta !== -6) {
+      pushObs410(351, mkObs(dk, 351, '2979', '4007', 'FERNANDEZ RAUL', 5, 13, 4, 1));
+    }
+
+    // Multi-line Chofer Comodín (Tarde): SILVA MARIO hops across 106B, 106A, 105C, 103B (off -2d -> available today & tomorrow!)
+    if (delta !== -9 && delta !== -2 && delta < 0) {
+      const hopLines = [351, 350, 347, 343];
+      const hopCars = ['2999', '2980', '2981', '2982', '2983'];
+      const hCod = hopLines[workIdx % hopLines.length];
+      const hCar = hopCars[workIdx % hopCars.length];
+      pushObs410(hCod, mkObs(dk, hCod, hCar, '4010', 'SILVA MARIO', 14, 21, 1, 2));
+    }
+
+    // Multi-line Coche Comodín (#2999): hops across 106B, 106A, 105C, 103B with 6 distinct drivers (no fixed pair!)
+    if (delta < 0) {
+      const cLines = [351, 350, 347, 343];
+      const cDrvs = [
+        ['5001', 'ALVAREZ JOSE'],
+        ['5002', 'BENITEZ LUIS'],
+        ['5003', 'CASTRO HUGO'],
+        ['5004', 'DUARTE OMAR'],
+        ['5005', 'ENCINA RAUL'],
+        ['5006', 'FLORES NESTOR']
+      ];
+      const cCod = cLines[workIdx % cLines.length];
+      const [cLeg, cNom] = cDrvs[workIdx % cDrvs.length];
+      pushObs410(cCod, mkObs(dk, cCod, '2999', cLeg, cNom, 6, 12, 1, 1));
+    }
+  }
+
+  // Live unit busy on 106A right now (SOSA MARTIN driving 106A live -> must be excluded from 106B today-rest!)
+  const liveUnits410 = [
+    {
+      codigoLinea: 350,
+      descripcionLinea: '106A',
+      identificadorCoche: '2950',
+      choferNombre: 'SOSA MARTIN',
+      choferLegajo: '4006',
+      ultimaFechaHoraGPS: '03/12/2026 11:30:00'
+    }
+  ];
+
+  const patterns410 = patternMod.analyzeFleetPatterns({
+    bundleData: synthBundle410,
+    liveUnits: liveUnits410,
+    lineas: [
+      { codigo: 351, descripcion: '106B' },
+      { codigo: 350, descripcion: '106A' },
+      { codigo: 347, descripcion: '105C' },
+      { codigo: 343, descripcion: '103B' }
+    ],
+    todayKey: today410,
+    nowSec: 13.7 * 3600 // 13:42 ART (past morning window, before afternoon relevos)
+  });
+
+  // 6a) Data maturity & missing-data guard
+  assert.strictEqual(patterns410.observedDaysCount, 13, '13 of 14 days have observations (outage day 2026-11-21 excluded)');
+  assert.strictEqual(patterns410.dataMaturity.level, 'alta');
+  const pPerez = patternMod.getEntityPatternSummary('chofer', '4001', patterns410);
+  const pGomez = patternMod.getEntityPatternSummary('chofer', '4002', patterns410);
+  const pLopez = patternMod.getEntityPatternSummary('chofer', '4003', patterns410);
+  const pRuiz = patternMod.getEntityPatternSummary('chofer', '4004', patterns410);
+  const pFernandez = patternMod.getEntityPatternSummary('chofer', '4007', patterns410);
+  const pSilva = patternMod.getEntityPatternSummary('chofer', '4010', patterns410);
+  const car2976 = patternMod.getEntityPatternSummary('coche', '2976', patterns410);
+  const car2999 = patternMod.getEntityPatternSummary('coche', '2999', patterns410);
+
+  const outageCell = pPerez.calendar14d.find((c) => c.dayKey === '2026-11-21');
+  assert.strictEqual(outageCell?.status, 'nodata', 'Days with zero fleet telemetry must be marked nodata (never false franco)');
+
+  // 6b) Fixed Shift Detection (Mañana vs Tarde)
+  assert.strictEqual(pPerez.shiftProfile.dominantShift, 'manana');
+  assert.strictEqual(pPerez.shiftProfile.shiftConsistencyPct, 100);
+  assert.strictEqual(pGomez.shiftProfile.dominantShift, 'tarde');
+  assert.strictEqual(pGomez.shiftProfile.shiftConsistencyPct, 100);
+
+  // 6c) Service Pattern Detection (fixed vs rotating)
+  assert.strictEqual(pLopez.servicePattern.kind, 'fijo', 'LOPEZ DIEGO on Srv 2 every day must be detected as fixed service');
+  assert.strictEqual(pLopez.servicePattern.fixedServiceNum, 2);
+  assert.ok(pPerez.servicePattern.kind === 'ciclico' || pPerez.servicePattern.kind === 'rotativo', 'PEREZ JUAN rotating Srv 1->2->3->4 must be detected as cyclic/rotating');
+
+  // 6d) Chofer Comodín & Coche Comodín vs Pareja Titular Fija
+  assert.strictEqual(pSilva.isComodin, true, 'SILVA MARIO hopping 4 lines must be recognized as Chofer Comodín');
+  assert.ok(pSilva.comodinScore >= 60, `SILVA MARIO comodinScore must be >=60 (got ${pSilva.comodinScore})`);
+  assert.strictEqual(pPerez.isComodin, false, 'PEREZ JUAN fixed on 106B must NOT be marked Comodín');
+  assert.strictEqual(car2976.fixedPair.hasFixedPair, true, 'Car #2976 with PEREZ (M) + GOMEZ (T) must be detected as Pareja Titular Fija');
+  assert.strictEqual(car2976.isComodin, false, 'Car #2976 fixed pair must NOT be marked Coche Comodín');
+  assert.strictEqual(car2999.isComodin, true, 'Car #2999 hopping 4 lines with 6 drivers must be recognized as Coche Comodín');
+  assert.strictEqual(car2999.fixedPair.hasFixedPair, false);
+
+  // 6e) Franco Prediction Intelligence
+  assert.strictEqual(pPerez.francoToday.probabilityPct, 0, 'Driver who worked today must have 0% franco probability today');
+  assert.ok(pFernandez.francoToday.probabilityPct >= 75, `Morning driver absent at 13:42 must have >=75% franco today (got ${pFernandez.francoToday.probabilityPct}%)`);
+  assert.ok(pGomez.francoTomorrow.probabilityPct >= 70, `GOMEZ CARLOS (off last 2 Fridays + 6-day streak) must have >=70% franco on Friday (got ${pGomez.francoTomorrow.probabilityPct}%)`);
+  assert.strictEqual(pRuiz.detectedFrancoCycleDays, 6, 'RUIZ PEDRO off at -11d and -5d must detect 6-day rotating franco cycle');
+  assert.ok(pRuiz.francoTomorrow.probabilityPct >= 62, `RUIZ PEDRO due on 6-day cycle tomorrow must have >=62% franco (got ${pRuiz.francoTomorrow.probabilityPct}%)`);
+  assert.ok(!pGomez.francoTomorrow.reasons.some((r) => /s$/i.test(r) && /vierness|luness|miércoless/i.test(r)), 'Spanish weekday plurals must never double-s');
+
+  // 6f) Work Plan Prediction on REAL Corrientes 106B schedule (Resto de hoy + Mañana)
+  const hor106B410 = JSON.parse(await fs.readFile(path.join(DATA_DIR, 'horarios', '351.json'), 'utf8'));
+  const brs106B410 = parseRouteBranches(JSON.parse(await fs.readFile(path.join(DATA_DIR, 'recorridos', '351.json'), 'utf8')));
+  const model106B410 = buildLineScheduleModel(351, brs106B410, hor106B410, 'vacaciones');
+  model106B410.codLinea = 351;
+  const srv1 = model106B410.fleetSummary.services[0];
+  assert.ok(srv1 && srv1.turnos.length >= 2, '106B Vacaciones Service 1 must have T1 and T2 turnos');
+
+  // Resto de hoy: PEREZ JUAN is confirmed live on Srv 1 T1 (#2976) -> GOMEZ CARLOS (his habitual reliever, NOT on franco today!) must be predicted for T2 on #2976!
+  const todayAssign410 = new Map([
+    [
+      srv1.turnos[0].blockId,
+      { coche: '2976', choferNombre: 'PEREZ JUAN', choferLegajo: '4001', esAdaptado: true, enLineaAhora: true }
+    ]
+  ]);
+  const planTodayRest = patternMod.predictLineWorkPlan({
+    codLinea: 351,
+    lineName: '106B',
+    targetMode: 'today-rest',
+    targetDayKey: today410,
+    targetTipoDia: 'vacaciones',
+    model: model106B410,
+    patterns: patterns410,
+    todayAssignMap: todayAssign410,
+    liveUnits: liveUnits410,
+    nowSec: 11.5 * 3600
+  });
+  const s1Today = planTodayRest.services[0];
+  assert.strictEqual(s1Today.turnos[0].status, 'en_linea');
+  assert.strictEqual(s1Today.turnos[0].choferNombre, 'PEREZ JUAN');
+  assert.strictEqual(s1Today.turnos[1].status, 'predicho', 'Upcoming T2 relevo on Resto de hoy must be predicted');
+  assert.strictEqual(s1Today.turnos[1].choferNombre, 'GOMEZ CARLOS', 'Habitual reliever GOMEZ CARLOS must be predicted to relieve PEREZ JUAN on #2976');
+  assert.strictEqual(s1Today.turnos[1].coche, '2976', 'Relevo en línea must preserve car #2976 continuity');
+  assert.ok(s1Today.turnos[1].probabilityPct >= 40 && s1Today.turnos[1].probabilityPct <= 94, 'Predicted probability must be calibrated');
+  // SOSA MARTIN is live on 106A -> must NEVER be predicted for any 106B slot on today-rest!
+  for (const srv of planTodayRest.services) {
+    for (const t of srv.turnos) {
+      if (t.status === 'predicho') {
+        assert.notStrictEqual(t.choferNombre, 'SOSA MARTIN', 'Driver currently live on 106A must NEVER be double-booked onto 106B');
+      }
+    }
+  }
+
+  // Mañana (Friday 2026-12-04): Full conflict-free work plan + fixed-shift enforcement + titular-on-franco alert!
+  const planTomorrow = patternMod.predictLineWorkPlan({
+    codLinea: 351,
+    lineName: '106B',
+    targetMode: 'tomorrow',
+    targetDayKey: '2026-12-04',
+    targetTipoDia: 'vacaciones',
+    model: model106B410,
+    patterns: patterns410,
+    liveUnits: [],
+    nowSec: 11.5 * 3600
+  });
+  assert.ok(planTomorrow.kpi.predictedStarts >= 2, 'Tomorrow plan must predict T1 starting drivers');
+  assert.ok(planTomorrow.kpi.predictedRelevos >= 1, 'Tomorrow plan must predict T2 relieving drivers');
+  assert.ok(planTomorrow.expectedFrancos.some((f) => f.choferNombre === 'GOMEZ CARLOS'), 'GOMEZ CARLOS must appear in 106B expectedFrancos on Friday');
+
+  const seenTomorrowDrivers = new Set();
+  const seenTomorrowStartCars = new Set();
+  let sawTitularFrancoAlert = false;
+  for (const srv of planTomorrow.services) {
+    for (let ti = 0; ti < srv.turnos.length; ti++) {
+      const t = srv.turnos[ti];
+      if (t.status !== 'predicho') continue;
+      assert.ok(!seenTomorrowDrivers.has(t.driverKey), `Tomorrow plan must NOT double-book driver ${t.choferNombre}`);
+      seenTomorrowDrivers.add(t.driverKey);
+      if (ti === 0 && t.coche) {
+        assert.ok(!seenTomorrowStartCars.has(t.coche), `Tomorrow plan must NOT double-book starting car #${t.coche}`);
+        seenTomorrowStartCars.add(t.coche);
+      }
+      // Fixed-shift guard: Mañana-only driver must never be put on Tarde, Tarde-only must never be put on Mañana!
+      const dp = patterns410.driversByKey.get(t.driverKey);
+      if (dp && dp.shiftProfile.shiftConsistencyPct >= 80) {
+        if (t.shift === 'manana') assert.notStrictEqual(dp.shiftProfile.dominantShift, 'tarde', `Fixed Tarde driver ${t.choferNombre} must not be assigned to Mañana start`);
+        if (t.shift === 'tarde') assert.notStrictEqual(dp.shiftProfile.dominantShift, 'manana', `Fixed Mañana driver ${t.choferNombre} must not be assigned to Tarde relevo`);
+      }
+      if (t.titularFrancoAlert) sawTitularFrancoAlert = true;
+    }
+  }
+  assert.ok(sawTitularFrancoAlert, 'Tomorrow plan must emit titularFrancoAlert when habitual T2 reliever (GOMEZ/RUIZ) has high franco probability');
+
+  console.log('  ✓ Verified v4.1.0 Direct (Cruces removed, tiered 14d DO retention + immutable RAM archive, intelligent pattern engine: fixed shifts, service rotation, chofer/coche comodines, francos, Resto de hoy & Mañana work plans)');
 }
+
 
 
 

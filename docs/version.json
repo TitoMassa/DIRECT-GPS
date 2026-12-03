@@ -1,11 +1,12 @@
 {
-  "version": "4.0.3",
-  "versionCode": 403,
-  "releaseDate": "2026-12-02",
-  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.0.3/DIRECT-GPS-v4.0.3-android.apk",
-  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.0.3",
+  "version": "4.1.0",
+  "versionCode": 410,
+  "releaseDate": "2026-12-03",
+  "apkUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/download/v4.1.0/DIRECT-GPS-v4.1.0-android.apk",
+  "releaseUrl": "https://github.com/TitoMassa/DIRECT-GPS/releases/tag/v4.1.0",
   "notes": [
-    "Eventos globales ahora es un módulo completo a pantalla completa igual que Estado actual, Cruces de puntos de paso, Vehículos y Personas (con barra superior carmesí, recarga directa y navegación fluida con el menú inferior fijo)",
-    "Pulido final de la barra inferior fija en modo módulo operativo (sin sombra residual en la pestaña anterior)"
+    "Nuevo módulo «Predicción y patrones» con historial de 14 días: predice en % el plan de trabajo del resto de hoy (relevos y coches) y de mañana (inicios, relevos y coches), francos probables con calendario visual 14d, y detección automática de choferes y coches comodines",
+    "Durable Objects optimizados para guardar 14 días de historial de coches, choferes y turnos diarios cuidando la cuota gratuita de Cloudflare (archivo histórico inmutable en RAM + retención escalonada)",
+    "Se eliminó la función «Cruces de puntos de paso» y se actualizaron todas las fichas históricas a 14 días con resumen de patrones detectados"
   ]
 }

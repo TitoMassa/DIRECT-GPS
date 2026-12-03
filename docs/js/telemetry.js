@@ -605,7 +605,7 @@ export function findOppositeStop(activeStop, catalogo, routeBranchesCache) {
 }
 
 /**
- * Construye el perfil histórico completo de 7 días cruzado en todas las líneas para un Coche o un Chofer
+ * Construye el perfil histórico completo de hasta 14 días cruzado en todas las líneas para un Coche o un Chofer
  * fusionando todas las fuentes del offlineBundle (dayObsByDay, dayTripsByDay, coches/choferes) + datos en vivo.
  * Incluye choferes/coches asociados, turnos, servicios, horarios/salidas y última posición GPS (global y diaria).
  */

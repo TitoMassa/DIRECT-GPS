@@ -1,4 +1,4 @@
-const CACHE_NAME = 'direct-gps-v133';
+const CACHE_NAME = 'direct-gps-v134';
 const DATA_CACHE = 'direct-gps-data-v8';
 const TILE_CACHE = 'direct-gps-tiles-v2';
 const MAX_TILES = 2500;
@@ -26,6 +26,7 @@ const SHELL_ASSETS = [
   './js/predictor.js',
   './js/simulator.js',
   './js/holidays.js',
+  './js/pattern-engine.js',
   './js/schedule-image.js',
   './js/telemetry.js',
   './js/ride-mode.js',

@@ -1,14 +1,20 @@
 // ============================================================================
-// Direct · Smart Move Pro Operational Modules Suite (v4.0.0)
+// Direct · Smart Move Pro Operational Modules Suite (v4.1.0)
 // Pure data builders + UI controller for:
 //   1. Estado actual (live citywide fleet telemetry board)
-//   2. Cruces de puntos de paso (checkpoint scheduled vs live/actual crossings)
-//   3. Módulo vehículos (global 3-day + live vehicle directory across all lines)
-//   4. Módulo personas (global 3-day + live drivers directory across all lines)
+//   2. Predicción y patrones (14-day intelligent work plan, francos & comodines)
+//   3. Módulo vehículos (global 14-day + live vehicle directory across all lines)
+//   4. Módulo personas (global 14-day + live drivers directory across all lines)
 //   5. Sábana Horaria quick-launch picker & Smart Move Pro Navigation Drawer
 // ============================================================================
 
-import { formatBanderaName as formatBanderaPretty, formatStopName as formatStopNamePretty } from './text-format.js';
+import { formatBanderaName as formatBanderaPretty } from './text-format.js';
+import {
+  analyzeFleetPatterns,
+  predictLineWorkPlan,
+  getEntityPatternSummary,
+  shiftDayKeyIso
+} from './pattern-engine.js';
 
 function esc(s) {
   return String(s ?? '')
@@ -180,309 +186,42 @@ export function buildEstadoActualRows({
 }
 
 // ----------------------------------------------------------------------------
-// 2. PURE BUILDER: Cruces de puntos de paso (Scheduled vs Actual/Est Crossings)
+// 2. PREDICCIÓN & PATRONES 14D HELPERS
 // ----------------------------------------------------------------------------
-export function buildCrucesPuntosPaso({
-  model = null,
-  branchIdx = 0,
-  stopId = '',
-  trips = [],
-  dayObs = [],
-  allCoches = [],
-  allChoferes = [],
-  liveUnits = [],
-  dayKey = '',
-  isToday = true,
-  isFutureDay = false,
-  nowSec = 0,
-  buildFlotaDayAssignments = null,
-  sanitizeLiveFleetAgainstSchedule = null,
-  formatTimeSec = (sec) => {
-    const s = ((Math.round(sec) % 86400) + 86400) % 86400;
-    const hh = Math.floor(s / 3600);
-    const mm = Math.floor((s % 3600) / 60);
-    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-  }
-} = {}) {
-  const branches = Array.isArray(model?.branches) ? model.branches : [];
-  const safeBranchIdx = Math.max(0, Math.min(branches.length - 1, Number(branchIdx) || 0));
-  const branch = branches[safeBranchIdx] || null;
-  if (!branch) {
-    return {
-      branch: null,
-      stops: [],
-      quickStops: [],
-      selectedStopId: '',
-      selectedStopName: '',
-      services: [],
-      rows: [],
-      kpi: { total: 0, passed: 0, upcoming: 0, withUnit: 0, onTime: 0, late: 0, ahead: 0 }
-    };
-  }
+function probLevelClass(pct) {
+  const n = Number(pct) || 0;
+  if (n >= 72) return 'is-high';
+  if (n >= 48) return 'is-med';
+  return 'is-low';
+}
 
-  const orderedStops = Array.isArray(branch.orderedStops) ? branch.orderedStops : [];
-  const stops = orderedStops.map((st, idx) => {
-    const rawLabel = String(st.descripcion || st.nombre || '').trim();
-    const prettyLabel = formatStopNamePretty(rawLabel);
-    const nombre = prettyLabel || rawLabel || String(st.id || `Parada ${idx + 1}`);
-    return {
-      id: String(st.id || ''),
-      idx,
-      nombre,
-      isFirst: idx === 0,
-      isLast: idx === orderedStops.length - 1
-    };
-  });
-  // Always include final cabecera arrival checkpoint (even if end stop differs from last intermediate stop)
-  const CABECERA_FIN_ID = '__cabecera_fin__';
-  const lastStopLabel = stops.length > 0 ? stops[stops.length - 1].nombre : 'Cabecera final';
-  stops.push({
-    id: CABECERA_FIN_ID,
-    idx: stops.length,
-    nombre: `Llegada cabecera · ${lastStopLabel}`,
-    isFirst: false,
-    isLast: true,
-    isCabeceraArrival: true
-  });
+function francoLevelClass(pct) {
+  const n = Number(pct) || 0;
+  if (n >= 70) return 'is-franco-high';
+  if (n >= 50) return 'is-franco-med';
+  return 'is-franco-low';
+}
 
-  const validStopIds = new Set(stops.map((s) => s.id));
-  const selectedStopId = validStopIds.has(String(stopId)) ? String(stopId) : stops[0]?.id || CABECERA_FIN_ID;
-  const selectedStopObj = stops.find((s) => s.id === selectedStopId) || stops[0];
-
-  const quickStops = [];
-  if (stops[0]) quickStops.push({ id: stops[0].id, label: 'Salida cabecera' });
-  if (orderedStops.length >= 4) {
-    const mid = stops[Math.floor(orderedStops.length / 2)];
-    if (mid && mid.id !== stops[0]?.id) {
-      const shortMid = mid.nombre.length > 17 ? `${mid.nombre.slice(0, 16).trimEnd()}…` : mid.nombre;
-      quickStops.push({ id: mid.id, label: `Centro · ${shortMid}` });
-    }
-  }
-  quickStops.push({ id: CABECERA_FIN_ID, label: 'Llegada cabecera' });
-
-  // Merge live units for this line onto coches so today's crossings always reflect fresh 10s GPS
-  const codLinea = Number(model?.codLinea || 0);
-  const mergedCoches = Array.isArray(allCoches) ? [...allCoches] : [];
-  const liveByCoche = new Map();
-  if (isToday && Array.isArray(liveUnits) && liveUnits.length > 0) {
-    const byNum = new Map(mergedCoches.map((c) => [String(c.coche), c]));
-    for (const u of liveUnits) {
-      if (codLinea && Number(u.codigoLinea) !== codLinea) continue;
-      const num = String(u.identificadorCoche || u.coche || '').trim();
-      if (!num) continue;
-      liveByCoche.set(num, u);
-      const prev = byNum.get(num);
-      byNum.set(num, {
-        ...(prev || {}),
-        coche: num,
-        esAdaptado: Boolean(u.esAdaptado || prev?.esAdaptado),
-        vistoHoy: true,
-        enLineaAhora: true,
-        lastChoferNombre: u.choferNombre || prev?.lastChoferNombre || '',
-        lastChoferLegajo: u.choferLegajo || prev?.lastChoferLegajo || '',
-        lastBandera: u.realBandera || u.descripcionBandera || prev?.lastBandera || '',
-        lastGps: u.ultimaFechaHoraGPS || prev?.lastGps || '',
-        lastLat: Number.isFinite(Number(u.rawLat ?? u.lat)) ? Number(u.rawLat ?? u.lat) : prev?.lastLat ?? null,
-        lastLng: Number.isFinite(Number(u.rawLng ?? u.lng)) ? Number(u.rawLng ?? u.lng) : prev?.lastLng ?? null,
-        lastDesvioRaw: u.desvio?.raw || u.desvioRaw || prev?.lastDesvioRaw || '',
-        lastDesvioSec: Number(u.desvio?.seconds ?? u.desvioSec ?? prev?.lastDesvioSec) || 0,
-        lastSeenAt: Math.max(Number(u.lastSeenAt) || 0, Number(prev?.lastSeenAt) || 0, Date.now()),
-        lastDayKey: dayKey
-      });
-    }
-    mergedCoches.length = 0;
-    mergedCoches.push(...byNum.values());
-  }
-
-  let blockAssignMap = new Map();
-  let liveMatchByCoche = new Map();
-  if (!isFutureDay && typeof buildFlotaDayAssignments === 'function' && model) {
-    const sanitized =
-      isToday && typeof sanitizeLiveFleetAgainstSchedule === 'function'
-        ? sanitizeLiveFleetAgainstSchedule(mergedCoches, Array.isArray(allChoferes) ? allChoferes : [], model, nowSec)
-        : { coches: mergedCoches, choferes: Array.isArray(allChoferes) ? allChoferes : [], liveMatchByCoche: new Map() };
-    liveMatchByCoche = sanitized.liveMatchByCoche || new Map();
-    const built = buildFlotaDayAssignments({
-      model,
-      schedSummary: model.fleetSummary,
-      trips: Array.isArray(trips) ? trips : [],
-      dayObs: Array.isArray(dayObs) ? dayObs : [],
-      allCoches: sanitized.coches,
-      allChoferes: sanitized.choferes,
-      dayKey,
-      isToday,
-      nowSec: isToday ? nowSec : 26 * 3600,
-      liveMatchByCoche
-    });
-    blockAssignMap = built?.blockAssignMap || new Map();
-  }
-
-  const tripRecByKey = new Map();
-  for (const tr of Array.isArray(trips) ? trips : []) {
-    const tk = String(tr?.tripKey || '').trim();
-    if (tk && !tripRecByKey.has(tk)) tripRecByKey.set(tk, tr);
-  }
-
-  const effNowSvcSec = nowSec < 3 * 3600 ? nowSec + 86400 : nowSec;
-  const branchTrips =
-    typeof model?.getTripsForBranch === 'function'
-      ? model.getTripsForBranch(branch)
-      : Array.isArray(model?.trips)
-        ? model.trips.filter((t) => Number(t.branchIdx) === safeBranchIdx)
-        : [];
-  const selectedRawStop = orderedStops.find((s) => String(s.id || '') === selectedStopId) || null;
-
-  const serviceSet = new Set();
-  const rows = [];
-
-  for (const trip of branchTrips) {
-    let progSec = null;
-    if (selectedStopId === CABECERA_FIN_ID) {
-      progSec = Number.isFinite(trip.endSec) ? trip.endSec : null;
-    } else if (trip.stopTimeMap instanceof Map && trip.stopTimeMap.has(selectedStopId)) {
-      progSec = trip.stopTimeMap.get(selectedStopId);
-    } else if (trip.rawStopTimeMap instanceof Map && trip.rawStopTimeMap.has(selectedStopId)) {
-      progSec = trip.rawStopTimeMap.get(selectedStopId);
-    } else if (selectedRawStop && Number.isFinite(selectedRawStop.along) && Array.isArray(trip.points) && trip.points.length >= 2) {
-      // Interpolate along trip's timed polyline checkpoints for intermediate stops without explicit SOAP timing
-      const targetAlong = selectedRawStop.along;
-      const pts = trip.points;
-      if (targetAlong <= pts[0].along) {
-        progSec = pts[0].sec;
-      } else if (targetAlong >= pts[pts.length - 1].along) {
-        progSec = pts[pts.length - 1].sec;
-      } else {
-        for (let i = 0; i < pts.length - 1; i++) {
-          const p0 = pts[i];
-          const p1 = pts[i + 1];
-          if (targetAlong >= p0.along && targetAlong <= p1.along) {
-            const span = p1.along - p0.along;
-            const f = span > 0 ? (targetAlong - p0.along) / span : 0;
-            progSec = Math.round(p0.sec + (p1.sec - p0.sec) * f);
-            break;
-          }
-        }
-      }
-    }
-    if (!Number.isFinite(progSec)) continue;
-
-    const blockId = trip.blockId || '';
-    const blockInfo = blockId ? model.blockInfoById?.get(blockId) : null;
-    const svcNum = Number(blockInfo?.serviceNumber || trip.serviceNumber) || 0;
-    const turnoIndex = Number(blockInfo?.turnoIndex || trip.turnoIndex || 0) || 0;
-    if (svcNum > 0) serviceSet.add(svcNum);
-
-    const directRec = tripRecByKey.get(trip.tripKey) || null;
-    const blockAssign = blockId ? blockAssignMap.get(blockId) : null;
-    const coche = String(directRec?.coche || blockAssign?.coche || '').trim();
-    const choferNombre = String(directRec?.choferNombre || blockAssign?.choferNombre || '').trim();
-    const choferLegajo = String(directRec?.choferLegajo || blockAssign?.choferLegajo || '').trim();
-    const esAdaptado = Boolean(directRec?.esAdaptado || blockAssign?.esAdaptado);
-
-    const liveUnit = coche ? liveByCoche.get(coche) : null;
-    const liveMatch = coche ? liveMatchByCoche.get(coche) : null;
-    const isThisTripLiveNow = Boolean(
-      isToday &&
-        liveUnit &&
-        (liveMatch?.trip?.tripKey === trip.tripKey ||
-          (liveMatch?.blockInfo?.blockId && liveMatch.blockInfo.blockId === blockId && effNowSvcSec >= trip.startSec - 600 && effNowSvcSec <= trip.endSec + 1200))
-    );
-
-    const hasRecDesvio = Boolean(directRec && (directRec.desvioRaw || Number(directRec.desvioSec)));
-    const useLiveDesvio = Boolean(isThisTripLiveNow && (liveUnit?.desvio?.raw || liveUnit?.desvioRaw));
-
-    const desvioRaw = useLiveDesvio
-      ? String(liveUnit.desvio?.raw || liveUnit.desvioRaw || '')
-      : hasRecDesvio
-        ? String(directRec.desvioRaw || '')
-        : isToday && blockAssign?.enLineaAhora && effNowSvcSec >= trip.startSec - 900 && effNowSvcSec <= trip.endSec + 1500
-          ? String(blockAssign.desvioRaw || '')
-          : '';
-    const desvioSec = useLiveDesvio
-      ? Number(liveUnit.desvio?.seconds ?? liveUnit.desvioSec) || 0
-      : hasRecDesvio
-        ? Number(directRec.desvioSec) || 0
-        : desvioRaw
-          ? Number(blockAssign?.desvioSec) || 0
-          : null;
-
-    const hasRealDesvio = Boolean(desvioRaw || (Number.isFinite(desvioSec) && (useLiveDesvio || hasRecDesvio)));
-    // Positive desvioSec = ahead -> crosses EARLIER (progSec - desvioSec); negative = late -> crosses LATER
-    const estSec = hasRealDesvio ? progSec - (Number(desvioSec) || 0) : null;
-    const refSec = Number.isFinite(estSec) ? estSec : progSec;
-
-    let phase = 'scheduled';
-    if (isFutureDay) {
-      phase = 'scheduled';
-    } else if (!isToday) {
-      phase = 'past';
-    } else if (Math.abs(refSec - effNowSvcSec) <= 240) {
-      phase = 'now';
-    } else if (refSec < effNowSvcSec) {
-      phase = 'past';
-    } else {
-      phase = 'upcoming';
-    }
-
-    const desvioStatus = hasRealDesvio ? classifyDesvioStatus(desvioSec, desvioRaw) : 'unknown';
-
-    rows.push({
-      tripKey: trip.tripKey,
-      codigoLinea: codLinea,
-      serviceNumber: svcNum,
-      turnoIndex,
-      blockId,
-      progSec,
-      progLabel: formatTimeSec(progSec),
-      estSec,
-      estLabel: Number.isFinite(estSec) ? formatTimeSec(estSec) : '—',
-      desvioSec: hasRealDesvio ? Number(desvioSec) || 0 : null,
-      desvioRaw,
-      desvioLabel: hasRealDesvio ? formatDesvioPillText(desvioSec, desvioRaw) : '—',
-      desvioStatus,
-      coche,
-      choferNombre,
-      choferLegajo,
-      esAdaptado,
-      phase,
-      isLiveNow: isThisTripLiveNow,
-      enLineaAhora: Boolean(isToday && (liveUnit || blockAssign?.enLineaAhora)),
-      lat: liveUnit?.rawLat ?? liveUnit?.lat ?? directRec?.lat ?? blockAssign?.lat ?? null,
-      lng: liveUnit?.rawLng ?? liveUnit?.lng ?? directRec?.lng ?? blockAssign?.lng ?? null,
-      bandera: formatBanderaPretty(branch.bandera || '')
-    });
-  }
-
-  rows.sort((a, b) => a.progSec - b.progSec || a.serviceNumber - b.serviceNumber);
-
-  const kpi = {
-    total: rows.length,
-    passed: rows.filter((r) => r.phase === 'past').length,
-    upcoming: rows.filter((r) => r.phase === 'upcoming' || r.phase === 'now').length,
-    withUnit: rows.filter((r) => Boolean(r.coche || r.choferNombre)).length,
-    onTime: rows.filter((r) => r.desvioStatus === 'on-time').length,
-    late: rows.filter((r) => r.desvioStatus === 'late').length,
-    ahead: rows.filter((r) => r.desvioStatus === 'ahead').length
-  };
-
-  return {
-    branch: {
-      idx: safeBranchIdx,
-      bandera: formatBanderaPretty(branch.bandera || ''),
-      color: branch.color || '#C80000'
-    },
-    stops,
-    quickStops,
-    selectedStopId,
-    selectedStopName: selectedStopObj?.nombre || '',
-    services: Array.from(serviceSet).sort((a, b) => a - b),
-    rows,
-    kpi
-  };
+function renderMiniCalendar14d(calendar14d = []) {
+  if (!Array.isArray(calendar14d) || calendar14d.length === 0) return '';
+  const cells = calendar14d
+    .map((c) => {
+      const dd = String(c.dayKey || '').slice(8, 10);
+      const cls = c.status === 'worked' ? 'is-worked' : c.status === 'off' ? 'is-off' : 'is-nodata';
+      const detail =
+        c.status === 'worked'
+          ? `${c.dowShort} ${dd}: ${c.lineName || 'Trabajó'}${c.coche ? ` #${c.coche}` : ''}`
+          : c.status === 'off'
+            ? `${c.dowShort} ${dd}: Franco / sin actividad`
+            : `${c.dowShort} ${dd}: Sin datos registrados`;
+      return `<span class="pred-cal-cell ${cls}" title="${esc(detail)}"><span class="pred-cal-dow">${esc(String(c.dowShort || '').slice(0, 1))}</span><span class="pred-cal-day">${esc(dd)}</span></span>`;
+    })
+    .join('');
+  return `<div class="pred-cal-strip" role="img" aria-label="Calendario de actividad de los últimos 14 días">${cells}</div>`;
 }
 
 // ----------------------------------------------------------------------------
-// 3. PURE BUILDER: Módulo vehículos (Global 3-Day + Live Vehicle Directory)
+// 3. PURE BUILDER: Módulo vehículos (Global 14-Day + Live Vehicle Directory)
 // ----------------------------------------------------------------------------
 export function buildGlobalVehiclesDirectory({
   bundleData = null,
@@ -638,7 +377,7 @@ export function buildGlobalVehiclesDirectory({
 }
 
 // ----------------------------------------------------------------------------
-// 4. PURE BUILDER: Módulo personas (Global 3-Day + Live Drivers Directory)
+// 4. PURE BUILDER: Módulo personas (Global 14-Day + Live Drivers Directory)
 //    Strictly preserves driver names in ALL CAPS without commas!
 // ----------------------------------------------------------------------------
 export function buildGlobalDriversDirectory({
@@ -860,8 +599,8 @@ export function createProModulesController(deps) {
 
   const modState = {
     drawerOpen: false,
-    activeNav: 'mapa', // 'mapa' | 'estado' | 'cruces' | 'sabana' | 'vehiculos' | 'personas' | 'eventos'
-    activeModule: null, // null | 'estado' | 'cruces' | 'vehiculos' | 'personas' | 'sabana'
+    activeNav: 'mapa', // 'mapa' | 'estado' | 'prediccion' | 'sabana' | 'vehiculos' | 'personas' | 'eventos'
+    activeModule: null, // null | 'estado' | 'prediccion' | 'vehiculos' | 'personas' | 'sabana'
     tabTitle: 'Direct',
     loading: false,
     refreshTimerId: null,
@@ -870,18 +609,26 @@ export function createProModulesController(deps) {
     bundleIsFallback: false,
     bundleIsOffline: false,
     liveUnits: [],
+    // Memoized 14-day pattern analysis cache
+    patternsCacheKey: '',
+    patternsCache: null,
     // Estado actual filters
     estadoQuery: '',
     estadoLine: 'ALL',
     estadoStatus: 'all',
-    // Cruces filters
-    crucesCodLinea: 0,
-    crucesBranchIdx: 0,
-    crucesStopId: '',
-    crucesDayOffset: 0, // -2 .. 0 .. +7
-    crucesService: 'ALL',
-    crucesModel: null,
-    crucesLineData: null,
+    // Predicción y patrones filters
+    predSubTab: 'plan', // 'plan' | 'francos' | 'comodines'
+    predHorizon: 'today-rest', // 'today-rest' | 'tomorrow'
+    predCodLinea: 0,
+    predModel: null,
+    predLineData: null,
+    predFrancoDay: 'tomorrow', // 'today' | 'tomorrow'
+    predFrancoLine: 'ALL',
+    predFrancoShift: 'ALL',
+    predFrancoQuery: '',
+    predFrancoOnlyLikely: true,
+    predComodinKind: 'choferes', // 'choferes' | 'coches'
+    predComodinQuery: '',
     // Vehículos filters
     vehQuery: '',
     vehLine: 'ALL',
@@ -901,7 +648,7 @@ export function createProModulesController(deps) {
   const MODULE_TITLES = {
     mapa: 'Direct',
     estado: 'Estado actual',
-    cruces: 'Cruces de paso',
+    prediccion: 'Predicción y patrones',
     sabana: 'Sábana Horaria',
     vehiculos: 'Vehículos',
     personas: 'Personas',
@@ -1039,42 +786,69 @@ export function createProModulesController(deps) {
       byKey.set(k, u);
     }
     modState.liveUnits = Array.from(byKey.values());
+    modState.patternsCacheKey = '';
+    modState.patternsCache = null;
     updateDrawerBadges();
   }
 
-  async function loadCrucesData({ forceLine = false } = {}) {
-    const lineas = deps.getLineas?.() || [];
-    if (!modState.crucesCodLinea && lineas.length > 0) {
-      const activeCod = deps.getActiveLineCode?.();
-      modState.crucesCodLinea = activeCod || Number(lineas[0].codigo) || 351;
+  function getCachedPatterns() {
+    const todayKey = deps.getArgentinaDayKey();
+    const key = `${todayKey}|${modState.bundleSavedAt}|${modState.liveUnits.length}|${Math.floor(Date.now() / 60000)}`;
+    if (modState.patternsCache && modState.patternsCacheKey === key) {
+      return modState.patternsCache;
     }
-    const cod = Number(modState.crucesCodLinea);
+    const patterns = analyzeFleetPatterns({
+      bundleData: modState.bundleData,
+      liveUnits: modState.liveUnits,
+      lineas: deps.getLineas?.() || [],
+      todayKey,
+      nowSec: deps.getArgentinaSecOfDay(),
+      nowMs: Date.now()
+    });
+    modState.patternsCacheKey = key;
+    modState.patternsCache = patterns;
+    return patterns;
+  }
+
+  async function loadPrediccionData({ forceLine = false } = {}) {
+    const lineas = deps.getLineas?.() || [];
+    if (!modState.predCodLinea && lineas.length > 0) {
+      const activeCod = deps.getActiveLineCode?.();
+      modState.predCodLinea = activeCod || Number(lineas[0].codigo) || 351;
+    }
+    const cod = Number(modState.predCodLinea);
     if (!cod) return;
 
     const todayKey = deps.getArgentinaDayKey();
-    const targetDayKey = deps.shiftDayKey(todayKey, modState.crucesDayOffset);
+    const isTomorrow = modState.predHorizon === 'tomorrow';
+    const targetDayKey = isTomorrow ? shiftDayKeyIso(todayKey, 1) : todayKey;
     const targetTipo = deps.getTipoDiaForDayKey(targetDayKey);
 
     const [schedSummary, lineRes] = await Promise.all([
       deps.computeLineScheduledFleetSummary(cod, targetTipo, targetDayKey),
-      modState.crucesDayOffset > 0
-        ? Promise.resolve(null)
-        : deps.api.flotaLinea(cod, modState.crucesDayOffset === 0 ? '' : targetDayKey, {
-            live: modState.crucesDayOffset === 0
-          }).catch(() => null)
+      !isTomorrow && (forceLine || !modState.predLineData || Number(modState.predLineData.codigoLinea) !== cod)
+        ? deps.api.flotaLinea(cod, '', { live: true }).catch(() => null)
+        : Promise.resolve(null)
     ]);
 
-    modState.crucesModel = schedSummary?._model || null;
-    if (modState.crucesModel) modState.crucesModel.codLinea = cod;
-    modState.crucesLineData = lineRes?.data || null;
-    if (lineRes) {
+    modState.predModel = schedSummary?._model || null;
+    if (modState.predModel) modState.predModel.codLinea = cod;
+    if (lineRes?.data) {
+      modState.predLineData = lineRes.data;
       modState.bundleIsOffline = Boolean(lineRes.isOfflineCache);
       modState.bundleIsFallback = Boolean(lineRes.isServerFallback && !lineRes.isOfflineCache);
       modState.bundleSavedAt = Number(lineRes.savedAt) || Date.now();
+    } else if (!isTomorrow && modState.bundleData?.lines?.[String(cod)]) {
+      const bl = modState.bundleData.lines[String(cod)];
+      modState.predLineData = {
+        codigoLinea: cod,
+        descripcionLinea: bl.descripcionLinea || '',
+        todayTrips: bl.dayTripsByDay?.[todayKey] || [],
+        dayObs: bl.dayObsByDay?.[todayKey] || [],
+        coches: bl.coches || [],
+        choferes: bl.choferes || []
+      };
     }
-    // Validate branchIdx
-    const brCount = modState.crucesModel?.branches?.length || 0;
-    if (modState.crucesBranchIdx >= brCount) modState.crucesBranchIdx = 0;
   }
 
   function renderStatusSubtitle(prefix) {
@@ -1103,7 +877,7 @@ export function createProModulesController(deps) {
     }
 
     if (modState.activeModule === 'estado') renderEstadoActual();
-    else if (modState.activeModule === 'cruces') renderCrucesPuntosPaso();
+    else if (modState.activeModule === 'prediccion') renderPrediccionPatrones();
     else if (modState.activeModule === 'vehiculos') renderModuloVehiculos();
     else if (modState.activeModule === 'personas') renderModuloPersonas();
     else if (modState.activeModule === 'sabana') renderSabanaPicker();
@@ -1231,232 +1005,629 @@ export function createProModulesController(deps) {
     });
   }
 
-  function renderCrucesPuntosPaso() {
+  function buildTodayAssignMapForLine(codLinea, model) {
+    if (!model || typeof deps.buildFlotaDayAssignments !== 'function') return new Map();
+    const todayKey = deps.getArgentinaDayKey();
+    const nowSec = deps.getArgentinaSecOfDay();
+    const ld = modState.predLineData || {};
+    const mergedCoches = Array.isArray(ld.coches) ? [...ld.coches] : [];
+    const byNum = new Map(mergedCoches.map((c) => [String(c.coche), c]));
+    for (const u of modState.liveUnits || []) {
+      if (Number(u.codigoLinea) !== Number(codLinea)) continue;
+      const num = String(u.identificadorCoche || u.coche || '').trim();
+      if (!num) continue;
+      const prev = byNum.get(num);
+      byNum.set(num, {
+        ...(prev || {}),
+        coche: num,
+        esAdaptado: Boolean(u.esAdaptado || prev?.esAdaptado),
+        vistoHoy: true,
+        enLineaAhora: true,
+        lastChoferNombre: u.choferNombre || prev?.lastChoferNombre || '',
+        lastChoferLegajo: u.choferLegajo || prev?.lastChoferLegajo || '',
+        lastBandera: u.realBandera || u.descripcionBandera || prev?.lastBandera || '',
+        lastGps: u.ultimaFechaHoraGPS || prev?.lastGps || '',
+        lastLat: Number.isFinite(Number(u.rawLat ?? u.lat)) ? Number(u.rawLat ?? u.lat) : prev?.lastLat ?? null,
+        lastLng: Number.isFinite(Number(u.rawLng ?? u.lng)) ? Number(u.rawLng ?? u.lng) : prev?.lastLng ?? null,
+        lastDesvioRaw: u.desvio?.raw || u.desvioRaw || prev?.lastDesvioRaw || '',
+        lastDesvioSec: Number(u.desvio?.seconds ?? u.desvioSec ?? prev?.lastDesvioSec) || 0,
+        lastSeenAt: Math.max(Number(u.lastSeenAt) || 0, Number(prev?.lastSeenAt) || 0, Date.now()),
+        lastDayKey: todayKey
+      });
+    }
+    const cochesList = Array.from(byNum.values());
+    const choferesList = Array.isArray(ld.choferes) ? ld.choferes : [];
+    const sanitized =
+      typeof deps.sanitizeLiveFleetAgainstSchedule === 'function'
+        ? deps.sanitizeLiveFleetAgainstSchedule(cochesList, choferesList, model, nowSec)
+        : { coches: cochesList, choferes: choferesList, liveMatchByCoche: new Map() };
+    const built = deps.buildFlotaDayAssignments({
+      model,
+      schedSummary: model.fleetSummary,
+      trips: Array.isArray(ld.todayTrips) ? ld.todayTrips : [],
+      dayObs: Array.isArray(ld.dayObs) ? ld.dayObs : [],
+      allCoches: sanitized.coches,
+      allChoferes: sanitized.choferes,
+      dayKey: todayKey,
+      isToday: true,
+      nowSec,
+      liveMatchByCoche: sanitized.liveMatchByCoche || new Map()
+    });
+    return built?.blockAssignMap instanceof Map ? built.blockAssignMap : new Map();
+  }
+
+  function renderPrediccionPatrones() {
+    const patterns = getCachedPatterns();
     const lineas = deps.getLineas?.() || [];
     const todayKey = deps.getArgentinaDayKey();
-    const targetDayKey = deps.shiftDayKey(todayKey, modState.crucesDayOffset);
-    const navInfo = deps.formatDayNavLabel(targetDayKey, todayKey, modState.crucesDayOffset);
-    const isToday = modState.crucesDayOffset === 0;
-    const isFutureDay = modState.crucesDayOffset > 0;
-    const ld = modState.crucesLineData || {};
+    const tomorrowKey = shiftDayKeyIso(todayKey, 1);
+    const mat = patterns.dataMaturity;
 
-    const built = buildCrucesPuntosPaso({
-      model: modState.crucesModel,
-      branchIdx: modState.crucesBranchIdx,
-      stopId: modState.crucesStopId,
-      trips: isToday ? ld.todayTrips || [] : ld.dayTrips || [],
-      dayObs: ld.dayObs || [],
-      allCoches: ld.coches || [],
-      allChoferes: ld.choferes || [],
-      liveUnits: modState.liveUnits,
-      dayKey: targetDayKey,
-      isToday,
-      isFutureDay,
-      nowSec: deps.getArgentinaSecOfDay(),
-      buildFlotaDayAssignments: deps.buildFlotaDayAssignments,
-      sanitizeLiveFleetAgainstSchedule: deps.sanitizeLiveFleetAgainstSchedule,
-      formatTimeSec: deps.formatScheduledSec
-    });
+    renderStatusSubtitle(`${mat.observedDays}/14 días · ${patterns.driversList.length} chof. · ${patterns.carsList.length} coches`);
 
-    modState.crucesStopId = built.selectedStopId;
-    const shortNavMain = String(navInfo.main || '').replace(/^Hoy\s*·\s*/i, '');
-    renderStatusSubtitle(`${shortNavMain} · ${navInfo.tipoLabel}`);
-
-    const filteredRows =
-      modState.crucesService === 'ALL'
-        ? built.rows
-        : built.rows.filter((r) => String(r.serviceNumber) === String(modState.crucesService));
-
-    const targets = [];
-    let nowAnchorDone = false;
-    const tableRowsHtml =
-      filteredRows.length === 0
-        ? `<div class="pro-empty-state">No hay cruces programados para este punto de paso y filtro.</div>`
-        : filteredRows
-            .map((r) => {
-              const idx = targets.length;
-              targets.push({ kind: 'cruce', row: r });
-              const phaseBadge =
-                r.phase === 'now'
-                  ? `<span class="pro-phase-pill is-now">EN PUNTO</span>`
-                  : r.phase === 'upcoming'
-                    ? `<span class="pro-phase-pill is-upcoming">PRÓXIMO</span>`
-                    : r.phase === 'past'
-                      ? `<span class="pro-phase-pill is-past">PASÓ</span>`
-                      : `<span class="pro-phase-pill is-sched">PROG.</span>`;
-              const anchorAttr =
-                !nowAnchorDone && (r.phase === 'now' || r.phase === 'upcoming')
-                  ? ((nowAnchorDone = true), ' id="pro-cruces-now-row"')
-                  : '';
-              const unitHtml =
-                r.coche || r.choferNombre
-                  ? `<div class="pro-cruce-unit">${r.coche ? `<span class="pro-car-num-sm">#${esc(r.coche)}</span>` : ''}${r.esAdaptado ? ' ♿' : ''}<span class="pro-cruce-driver">${esc(r.choferNombre || '')}</span></div>`
-                  : `<div class="pro-cruce-unit is-empty">${isFutureDay ? 'Programado' : 'Sin registro'}</div>`;
-              return `
-                <button type="button" class="pro-cruce-row is-${esc(r.phase)}${r.isLiveNow ? ' is-live-match' : ''}" data-pro-click="${idx}"${anchorAttr}>
-                  <div class="pro-cruce-col-time">
-                    <span class="pro-cruce-prog">${esc(r.progLabel)}</span>
-                    <span class="pro-cruce-est">${r.estLabel !== '—' ? `Est. ${esc(r.estLabel)}` : '—'}</span>
-                  </div>
-                  <div class="pro-cruce-col-mid">
-                    <div class="pro-cruce-meta-top">
-                      <span class="pro-meta-chip">S${r.serviceNumber}${r.turnoIndex ? ` · T${r.turnoIndex}` : ''}</span>
-                      ${phaseBadge}
-                    </div>
-                    ${unitHtml}
-                  </div>
-                  <div class="pro-cruce-col-desv">
-                    <span class="pro-desvio-badge is-${esc(r.desvioStatus)}">${esc(r.desvioLabel)}</span>
-                  </div>
-                </button>
-              `;
-            })
-            .join('');
-
-    modState.clickItems = targets;
-
-    const branches = modState.crucesModel?.branches || [];
-    const lineOpts = lineas
-      .map(
-        (l) =>
-          `<option value="${esc(l.codigo)}"${Number(l.codigo) === Number(modState.crucesCodLinea) ? ' selected' : ''}>Línea ${esc(l.descripcion)}</option>`
-      )
-      .join('');
-    const branchOpts = branches
-      .map(
-        (b, i) =>
-          `<option value="${i}"${i === modState.crucesBranchIdx ? ' selected' : ''}>${esc(formatBanderaPretty(b.bandera || `Ramal ${i + 1}`))}</option>`
-      )
-      .join('');
-    const stopOpts = built.stops
-      .map(
-        (s) =>
-          `<option value="${esc(s.id)}"${s.id === built.selectedStopId ? ' selected' : ''}>${s.isFirst ? '⚑ ' : s.isCabeceraArrival ? '🏁 ' : `${s.idx + 1}. `}${esc(s.nombre)}</option>`
-      )
-      .join('');
-
-    moduleBody.innerHTML = `
-      <div class="pro-cruces-controls">
-        <div class="pro-day-nav">
-          <button type="button" id="pro-cruces-prev" class="pro-day-btn" ${modState.crucesDayOffset <= -2 ? 'disabled' : ''} aria-label="Día anterior">‹</button>
-          <button type="button" id="pro-cruces-today" class="pro-day-center">
-            <strong>${esc(navInfo.main)}</strong>
-            <span>${esc(navInfo.tipoLabel)} · ${built.kpi.total} cruces</span>
-          </button>
-          <button type="button" id="pro-cruces-next" class="pro-day-btn" ${modState.crucesDayOffset >= 7 ? 'disabled' : ''} aria-label="Día siguiente">›</button>
-        </div>
-        <div class="pro-select-grid">
-          <label class="pro-field">
-            <span>Línea</span>
-            <select id="pro-cruces-line" class="pro-select">${lineOpts}</select>
-          </label>
-          <label class="pro-field">
-            <span>Bandera / Sentido</span>
-            <select id="pro-cruces-branch" class="pro-select">${branchOpts}</select>
-          </label>
-        </div>
-        <label class="pro-field">
-          <span>Punto de paso (parada / cabecera)</span>
-          <select id="pro-cruces-stop" class="pro-select">${stopOpts}</select>
-        </label>
-        <div class="pro-chip-row">
-          ${built.quickStops
-            .map(
-              (qs) =>
-                `<button type="button" class="pro-filter-chip ${qs.id === built.selectedStopId ? 'active' : ''}" data-cruces-qstop="${esc(qs.id)}">${esc(qs.label)}</button>`
-            )
-            .join('')}
-          ${isToday ? `<button type="button" id="pro-cruces-jump-now" class="pro-filter-chip is-accent">● Ir a ahora</button>` : ''}
-        </div>
-        ${
-          built.services.length > 1
-            ? `<div class="pro-chip-row">
-                <button type="button" class="pro-filter-chip ${modState.crucesService === 'ALL' ? 'active' : ''}" data-cruces-srv="ALL">Todos</button>
-                ${built.services
-                  .map(
-                    (s) =>
-                      `<button type="button" class="pro-filter-chip ${String(modState.crucesService) === String(s) ? 'active' : ''}" data-cruces-srv="${s}">Srv ${s}</button>`
-                  )
-                  .join('')}
-              </div>`
-            : ''
-        }
+    const maturityBannerHtml = `
+      <div class="pred-maturity-bar is-${esc(mat.level)}">
+        <span class="pred-maturity-dot" aria-hidden="true"></span>
+        <span class="pred-maturity-text">${esc(mat.label)}</span>
+        <span class="pred-maturity-counts">${patterns.driverComodines.length + patterns.carComodines.length} comodines</span>
       </div>
-      <div class="pro-kpi-strip">
-        <div class="pro-kpi-card"><strong>${built.kpi.total}</strong><span>Cruces</span></div>
-        <div class="pro-kpi-card is-ok"><strong>${built.kpi.onTime}</strong><span>En hora</span></div>
-        <div class="pro-kpi-card is-late"><strong>${built.kpi.late}</strong><span>Atraso</span></div>
-        <div class="pro-kpi-card is-crimson"><strong>${built.kpi.withUnit}</strong><span>Con coche</span></div>
-      </div>
-      <div class="pro-table-head">
-        <span>Prog. / Est.</span>
-        <span>Servicio · Coche · Chofer</span>
-        <span>Desvío</span>
-      </div>
-      <div class="pro-list-wrap">${tableRowsHtml}</div>
     `;
 
-    moduleBody.querySelector('#pro-cruces-prev')?.addEventListener('click', async () => {
-      if (modState.crucesDayOffset <= -2) return;
-      modState.crucesDayOffset--;
-      modState.loading = true;
-      renderActiveModule();
-      await loadCrucesData();
-      modState.loading = false;
-      renderActiveModule();
-    });
-    moduleBody.querySelector('#pro-cruces-next')?.addEventListener('click', async () => {
-      if (modState.crucesDayOffset >= 7) return;
-      modState.crucesDayOffset++;
-      modState.loading = true;
-      renderActiveModule();
-      await loadCrucesData();
-      modState.loading = false;
-      renderActiveModule();
-    });
-    moduleBody.querySelector('#pro-cruces-today')?.addEventListener('click', async () => {
-      if (modState.crucesDayOffset === 0) return;
-      modState.crucesDayOffset = 0;
-      modState.loading = true;
-      renderActiveModule();
-      await loadCrucesData();
-      modState.loading = false;
-      renderActiveModule();
-    });
-    moduleBody.querySelector('#pro-cruces-line')?.addEventListener('change', async (e) => {
-      modState.crucesCodLinea = Number(e.target.value);
-      modState.crucesBranchIdx = 0;
-      modState.crucesStopId = '';
-      modState.crucesService = 'ALL';
-      modState.loading = true;
-      renderActiveModule();
-      await loadCrucesData({ forceLine: true });
-      modState.loading = false;
-      renderActiveModule();
-    });
-    moduleBody.querySelector('#pro-cruces-branch')?.addEventListener('change', (e) => {
-      modState.crucesBranchIdx = Number(e.target.value) || 0;
-      modState.crucesStopId = '';
-      renderCrucesPuntosPaso();
-    });
-    moduleBody.querySelector('#pro-cruces-stop')?.addEventListener('change', (e) => {
-      modState.crucesStopId = e.target.value;
-      renderCrucesPuntosPaso();
-    });
-    moduleBody.querySelectorAll('[data-cruces-qstop]').forEach((b) => {
-      b.addEventListener('click', () => {
-        modState.crucesStopId = b.dataset.crucesQstop;
-        renderCrucesPuntosPaso();
+    const subTabsHtml = `
+      <div class="pred-subtabs" role="tablist" aria-label="Secciones de predicción y patrones">
+        <button type="button" class="pred-subtab-btn ${modState.predSubTab === 'plan' ? 'active' : ''}" data-pred-tab="plan" role="tab" aria-selected="${modState.predSubTab === 'plan'}">Plan de trabajo</button>
+        <button type="button" class="pred-subtab-btn ${modState.predSubTab === 'francos' ? 'active' : ''}" data-pred-tab="francos" role="tab" aria-selected="${modState.predSubTab === 'francos'}">Francos</button>
+        <button type="button" class="pred-subtab-btn ${modState.predSubTab === 'comodines' ? 'active' : ''}" data-pred-tab="comodines" role="tab" aria-selected="${modState.predSubTab === 'comodines'}">Comodines (${patterns.driverComodines.length + patterns.carComodines.length})</button>
+      </div>
+    `;
+
+    const targets = [];
+    let bodySectionHtml = '';
+
+    // ------------------------------------------------------------------
+    // SUB-TAB 1: PLAN DE TRABAJO (Resto de hoy / Mañana)
+    // ------------------------------------------------------------------
+    if (modState.predSubTab === 'plan') {
+      const isTomorrow = modState.predHorizon === 'tomorrow';
+      const targetDayKey = isTomorrow ? tomorrowKey : todayKey;
+      const navInfo = deps.formatDayNavLabel(targetDayKey, todayKey, isTomorrow ? 1 : 0);
+      const cod = Number(modState.predCodLinea) || Number(lineas[0]?.codigo) || 0;
+      const lineObj = lineas.find((l) => Number(l.codigo) === cod);
+      const lineName = lineObj?.descripcion || (cod ? `L${cod}` : '');
+      const lineColor = deps.getLineColor?.(lineName) || '#C80000';
+      const todayAssignMap = !isTomorrow ? buildTodayAssignMapForLine(cod, modState.predModel) : null;
+
+      const plan = predictLineWorkPlan({
+        codLinea: cod,
+        lineName,
+        targetMode: isTomorrow ? 'tomorrow' : 'today-rest',
+        targetDayKey,
+        targetTipoDia: deps.getTipoDiaForDayKey(targetDayKey),
+        model: modState.predModel,
+        patterns,
+        todayAssignMap,
+        liveUnits: modState.liveUnits,
+        nowSec: deps.getArgentinaSecOfDay()
+      });
+
+      const lineOpts = lineas
+        .map(
+          (l) =>
+            `<option value="${esc(l.codigo)}"${Number(l.codigo) === cod ? ' selected' : ''}>Línea ${esc(l.descripcion)}</option>`
+        )
+        .join('');
+
+      const holidayChip = plan.targetHoliday
+        ? `<span class="pred-holiday-pill">Feriado: ${esc(plan.targetHoliday.name)}</span>`
+        : '';
+
+      const servicesHtml =
+        plan.services.length === 0
+          ? `<div class="pro-empty-state">No hay servicios programados o historial disponible todavía para Línea ${esc(lineName || cod)}.</div>`
+          : plan.services
+              .map((srv) => {
+                const turnosHtml = srv.turnos
+                  .map((t, ti) => {
+                    const handoverHtml =
+                      ti > 0
+                        ? `<div class="pred-handover-sep"><span>${t.isRelevo ? '↳ Relevo en línea' : t.isCortado ? '↳ Retoma turno cortado' : '↳ Siguiente turno'} · ${esc(t.startHHMM)}</span></div>`
+                        : '';
+
+                    const isConfirmed = t.status === 'en_linea' || t.status === 'confirmado' || t.status === 'finalizado';
+                    const isPred = t.status === 'predicho';
+
+                    const drvClickIdx = t.choferNombre
+                      ? (targets.push({
+                          kind: 'pred-driver',
+                          choferNombre: t.choferNombre,
+                          choferLegajo: t.choferLegajo,
+                          codigoLinea: cod
+                        }),
+                        targets.length - 1)
+                      : -1;
+                    const carClickIdx = t.coche
+                      ? (targets.push({ kind: 'pred-car', coche: t.coche, codigoLinea: cod }), targets.length - 1)
+                      : -1;
+
+                    const statusBadge =
+                      t.status === 'en_linea'
+                        ? `<span class="pro-status-pill is-online">● En línea</span>`
+                        : t.status === 'confirmado'
+                          ? `<span class="pro-status-pill is-today">Confirmado</span>`
+                          : t.status === 'finalizado'
+                            ? `<span class="pro-status-pill is-hist">Finalizado</span>`
+                            : isPred
+                              ? `<span class="pred-prob-pill ${probLevelClass(t.probabilityPct)}">${t.probabilityPct}%</span>`
+                              : `<span class="pro-status-pill is-hist">${t.status === 'sin_registro' ? 'Sin registro' : 'Sin datos'}</span>`;
+
+                    const carPillHtml = t.coche
+                      ? `<button type="button" class="pred-car-chip" data-pro-click="${carClickIdx}" title="${esc(t.cocheReason || 'Ver ficha 14d del coche')}">#${esc(t.coche)}${t.esAdaptado ? ' ♿' : ''}${isPred && t.cochePct ? ` <span class="pred-car-pct">${t.cochePct}%</span>` : ''}${t.carIsComodin ? ' · Com.' : ''}</button>`
+                      : '';
+
+                    const driverBtnHtml = t.choferNombre
+                      ? `<button type="button" class="pred-driver-btn" data-pro-click="${drvClickIdx}">${esc(t.choferNombre)}${t.driverIsComodin ? ' <span class="pred-mini-tag is-comodin">Comodín</span>' : ''}</button>`
+                      : `<span class="pred-driver-empty">${esc(t.reasons?.[0] || 'Sin datos suficientes')}</span>`;
+
+                    const francoAlertHtml = t.titularFrancoAlert
+                      ? `<div class="pred-franco-alert">⚠ Titular habitual <strong>${esc(t.titularFrancoAlert.choferNombre)}</strong> con ${t.titularFrancoAlert.francoPct}% prob. de franco (${esc(t.titularFrancoAlert.reason)})</div>`
+                      : '';
+
+                    const probBarHtml = isPred
+                      ? `<div class="pred-prob-track" aria-hidden="true"><div class="pred-prob-fill ${probLevelClass(t.probabilityPct)}" style="width:${Math.max(6, Math.min(100, t.probabilityPct))}%"></div></div>`
+                      : '';
+
+                    const reasonsHtml =
+                      Array.isArray(t.reasons) && t.reasons.length > 0 && (isPred || isConfirmed)
+                        ? `<div class="pred-reasons-row">${t.reasons.map((r) => `<span class="pred-reason-chip">${esc(r)}</span>`).join('')}</div>`
+                        : '';
+
+                    const altsHtml =
+                      isPred && Array.isArray(t.alternatives) && t.alternatives.length > 0
+                        ? `<div class="pred-alts-row"><span class="pred-alts-lbl">Alternativas:</span>${t.alternatives
+                            .map((a) => {
+                              const aIdx = targets.length;
+                              targets.push({
+                                kind: 'pred-driver',
+                                choferNombre: a.choferNombre,
+                                choferLegajo: a.choferLegajo,
+                                codigoLinea: cod
+                              });
+                              return `<button type="button" class="pred-alt-chip" data-pro-click="${aIdx}">${esc(a.choferNombre)} <strong>${a.probabilityPct}%</strong></button>`;
+                            })
+                            .join('')}</div>`
+                        : '';
+
+                    return `
+                      ${handoverHtml}
+                      <div class="pred-turno-slot is-${esc(t.status)}">
+                        <div class="pred-turno-head">
+                          <span class="pred-turno-tag">T${t.turnoIndex} · ${esc(t.shiftLabel)}</span>
+                          <span class="pred-turno-hours">${esc(t.startHHMM)}–${esc(t.endHHMM)}</span>
+                          ${statusBadge}
+                        </div>
+                        <div class="pred-turno-main">
+                          <div class="pred-turno-driver-wrap">${driverBtnHtml}</div>
+                          ${carPillHtml}
+                        </div>
+                        ${probBarHtml}
+                        ${francoAlertHtml}
+                        ${reasonsHtml}
+                        ${altsHtml}
+                      </div>
+                    `;
+                  })
+                  .join('');
+
+                return `
+                  <article class="pred-service-card">
+                    <header class="pred-service-head">
+                      <span class="fleet-roster-line-pill" style="background:${esc(lineColor)}">${esc(lineName)}</span>
+                      <strong class="pred-service-title">Servicio ${srv.serviceNumber}</strong>
+                      <span class="pred-service-turns">${srv.turnos.length} ${srv.turnos.length === 1 ? 'turno' : 'turnos'}</span>
+                    </header>
+                    <div class="pred-service-body">${turnosHtml}</div>
+                  </article>
+                `;
+              })
+              .join('');
+
+      const lineFrancosHtml =
+        plan.expectedFrancos.length > 0
+          ? `
+            <div class="pred-section-block">
+              <div class="pred-section-title">Francos probables en Línea ${esc(lineName)} (${plan.expectedFrancos.length})</div>
+              <div class="pred-line-francos-list">
+                ${plan.expectedFrancos
+                  .map((f) => {
+                    const idx = targets.length;
+                    targets.push({
+                      kind: 'pred-driver',
+                      choferNombre: f.choferNombre,
+                      choferLegajo: f.choferLegajo,
+                      codigoLinea: cod
+                    });
+                    return `
+                      <button type="button" class="pred-franco-mini-row" data-pro-click="${idx}">
+                        <div class="pred-franco-mini-copy">
+                          <strong>${esc(f.choferNombre)}</strong>
+                          <span>Turno ${esc(f.shiftLabel)}${f.primaryCar ? ` · #${esc(f.primaryCar)}` : ''} · ${esc(f.reasons[0] || 'Probable franco')}</span>
+                        </div>
+                        <span class="pred-franco-badge ${francoLevelClass(f.francoPct)}">${f.francoPct}%</span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+          : '';
+
+      bodySectionHtml = `
+        <div class="pro-toolbar pred-plan-toolbar">
+          <div class="pred-horizon-toggle" role="group" aria-label="Elegir horizonte de predicción">
+            <button type="button" class="pred-horizon-btn ${!isTomorrow ? 'active' : ''}" data-pred-horizon="today-rest">Resto de hoy</button>
+            <button type="button" class="pred-horizon-btn ${isTomorrow ? 'active' : ''}" data-pred-horizon="tomorrow">Mañana</button>
+          </div>
+          <div class="pro-select-grid">
+            <label class="pro-field">
+              <span>Línea</span>
+              <select id="pro-pred-line" class="pro-select">${lineOpts}</select>
+            </label>
+            <div class="pro-field">
+              <span>Jornada objetivo</span>
+              <div class="pred-day-summary-box">${esc(navInfo.main)} · ${esc(navInfo.tipoLabel)}${holidayChip}</div>
+            </div>
+          </div>
+        </div>
+        <div class="pro-kpi-strip">
+          <div class="pro-kpi-card"><strong>${plan.kpi.totalServices}</strong><span>Servicios</span></div>
+          ${
+            !isTomorrow
+              ? `<div class="pro-kpi-card is-ok"><strong>${plan.kpi.confirmedTurnos}</strong><span>Confirm.</span></div>`
+              : `<div class="pro-kpi-card is-crimson"><strong>${plan.kpi.predictedStarts}</strong><span>Inicios</span></div>`
+          }
+          <div class="pro-kpi-card is-ahead"><strong>${plan.kpi.predictedRelevos}</strong><span>Relevos</span></div>
+          <div class="pro-kpi-card is-late"><strong>${plan.kpi.expectedFrancos}</strong><span>Francos</span></div>
+        </div>
+        <div class="pro-list-wrap">${servicesHtml}</div>
+        ${lineFrancosHtml}
+      `;
+    }
+    // ------------------------------------------------------------------
+    // SUB-TAB 2: FRANCOS (Hoy / Mañana + Calendario 14d)
+    // ------------------------------------------------------------------
+    else if (modState.predSubTab === 'francos') {
+      const isTomorrow = modState.predFrancoDay === 'tomorrow';
+      const targetDayKey = isTomorrow ? tomorrowKey : todayKey;
+      const navInfo = deps.formatDayNavLabel(targetDayKey, todayKey, isTomorrow ? 1 : 0);
+      const normQ = normSearch(modState.predFrancoQuery);
+
+      const allItems = patterns.driversList.map((d) => {
+        const f = isTomorrow ? d.francoTomorrow : d.francoToday;
+        return { driver: d, franco: f };
+      });
+
+      const likelyTotal = allItems.filter((x) => x.franco.probabilityPct >= 50).length;
+      const highTotal = allItems.filter((x) => x.franco.probabilityPct >= 70).length;
+      const filtered = allItems
+        .filter(({ driver, franco }) => {
+          if (modState.predFrancoOnlyLikely && franco.probabilityPct < 50) return false;
+          if (modState.predFrancoLine !== 'ALL' && String(driver.primaryLineCode) !== String(modState.predFrancoLine)) {
+            const onSelected = driver.linesBreakdown.some((l) => String(l.codigoLinea) === String(modState.predFrancoLine));
+            if (!onSelected) return false;
+          }
+          if (modState.predFrancoShift !== 'ALL' && driver.shiftProfile.dominantShift !== modState.predFrancoShift) {
+            return false;
+          }
+          if (!normQ) return true;
+          return normSearch(
+            `${driver.choferNombre} ${driver.choferLegajo} ${driver.primaryLineName} ${driver.primaryCar}`
+          ).includes(normQ);
+        })
+        .sort((a, b) => b.franco.probabilityPct - a.franco.probabilityPct || b.driver.daysWorked - a.driver.daysWorked);
+
+      const listHtml =
+        filtered.length === 0
+          ? `<div class="pro-empty-state">${
+              modState.predFrancoOnlyLikely
+                ? 'No hay choferes con ≥50% de probabilidad de franco para este filtro. Tocá «Todos» para ver el detalle completo.'
+                : 'No se encontraron choferes con ese filtro.'
+            }</div>`
+          : filtered
+              .slice(0, 120)
+              .map(({ driver, franco }) => {
+                const idx = targets.length;
+                targets.push({
+                  kind: 'pred-driver',
+                  choferNombre: driver.choferNombre,
+                  choferLegajo: driver.choferLegajo,
+                  codigoLinea: driver.primaryLineCode
+                });
+                const lineColor = deps.getLineColor?.(driver.primaryLineName) || '#C80000';
+                const francoBadgeText =
+                  !isTomorrow && driver.workedToday
+                    ? '0% · Hoy trabajó'
+                    : `${franco.probabilityPct}% Franco`;
+                return `
+                  <div class="pro-entity-card pred-franco-card">
+                    <div class="pro-entity-head">
+                      <div class="pro-row-top">
+                        <span class="pro-driver-title">${esc(driver.choferNombre)}</span>
+                        ${driver.choferLegajo ? `<span class="pro-leg-tag">Leg. ${esc(driver.choferLegajo)}</span>` : ''}
+                      </div>
+                      <span class="pred-franco-badge ${francoLevelClass(franco.probabilityPct)}">${esc(francoBadgeText)}</span>
+                    </div>
+                    <div class="pro-entity-body">
+                      <div class="pro-row-top">
+                        <span class="fleet-roster-line-pill" style="background:${esc(lineColor)}">${esc(driver.primaryLineName)}</span>
+                        <span class="pred-shift-pill is-${esc(driver.shiftProfile.dominantShift)}">${esc(driver.shiftProfile.shiftLabel)} ${driver.shiftProfile.shiftConsistencyPct}%</span>
+                        ${driver.primaryCar ? `<span class="pro-car-num-sm">#${esc(driver.primaryCar)}</span>` : ''}
+                        ${driver.isComodin ? `<span class="pred-mini-tag is-comodin">Comodín</span>` : ''}
+                        ${franco.detectedCycleDays ? `<span class="pro-meta-chip">Ciclo ${franco.detectedCycleDays}d</span>` : ''}
+                      </div>
+                      <div class="pred-reasons-row">
+                        ${(franco.reasons || []).map((r) => `<span class="pred-reason-chip">${esc(r)}</span>`).join('')}
+                      </div>
+                      ${renderMiniCalendar14d(driver.calendar14d)}
+                    </div>
+                    <div class="pro-entity-actions">
+                      <button type="button" class="pro-act-btn" data-pro-click="${idx}">Ficha 14d</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+
+      bodySectionHtml = `
+        <div class="pro-kpi-strip">
+          <div class="pro-kpi-card"><strong>${allItems.length}</strong><span>Analizados</span></div>
+          <div class="pro-kpi-card is-late"><strong>${likelyTotal}</strong><span>Prob. ≥50%</span></div>
+          <div class="pro-kpi-card is-crimson"><strong>${highTotal}</strong><span>Alta ≥70%</span></div>
+        </div>
+        <div class="pro-toolbar">
+          <div class="pred-horizon-toggle" role="group" aria-label="Elegir día para predicción de francos">
+            <button type="button" class="pred-horizon-btn ${!isTomorrow ? 'active' : ''}" data-pred-fday="today">Hoy · ${esc(deps.formatDayNavLabel(todayKey, todayKey, 0).main.replace(/^Hoy\s*·\s*/i, ''))}</button>
+            <button type="button" class="pred-horizon-btn ${isTomorrow ? 'active' : ''}" data-pred-fday="tomorrow">Mañana · ${esc(navInfo.main.replace(/^Mañana\s*·\s*/i, ''))}</button>
+          </div>
+          <div class="pro-toolbar-row">
+            <input type="search" id="pro-pred-fsearch" class="pro-input" placeholder="Buscar chofer, legajo o #coche..." value="${esc(modState.predFrancoQuery)}" />
+            <select id="pro-pred-fline" class="pro-select" aria-label="Filtrar francos por línea">${renderLineOptions(modState.predFrancoLine)}</select>
+          </div>
+          <div class="pro-chip-row">
+            <button type="button" class="pro-filter-chip ${modState.predFrancoOnlyLikely ? 'active' : ''}" data-pred-fonly="1">Prob. franco ≥50% (${likelyTotal})</button>
+            <button type="button" class="pro-filter-chip ${!modState.predFrancoOnlyLikely ? 'active' : ''}" data-pred-fonly="0">Todos (${allItems.length})</button>
+            ${[
+              ['ALL', 'Todo turno'],
+              ['manana', 'Mañana'],
+              ['tarde', 'Tarde']
+            ]
+              .map(
+                ([k, lbl]) =>
+                  `<button type="button" class="pro-filter-chip ${modState.predFrancoShift === k ? 'active' : ''}" data-pred-fshift="${k}">${lbl}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="pred-cal-legend">
+            <span><i class="pred-leg-dot is-worked"></i>Trabajó</span>
+            <span><i class="pred-leg-dot is-off"></i>Franco / ausente</span>
+            <span><i class="pred-leg-dot is-nodata"></i>Sin datos</span>
+          </div>
+        </div>
+        <div class="pro-list-wrap">${listHtml}</div>
+      `;
+    }
+    // ------------------------------------------------------------------
+    // SUB-TAB 3: COMODINES (Choferes comodines + Coches comodines)
+    // ------------------------------------------------------------------
+    else {
+      const isCars = modState.predComodinKind === 'coches';
+      const normQ = normSearch(modState.predComodinQuery);
+      let listHtml = '';
+
+      if (!isCars) {
+        const list = patterns.driverComodines.filter((d) => {
+          if (!normQ) return true;
+          const linesStr = d.linesBreakdown.map((l) => l.lineName).join(' ');
+          return normSearch(`${d.choferNombre} ${d.choferLegajo} ${linesStr}`).includes(normQ);
+        });
+        listHtml =
+          list.length === 0
+            ? `<div class="pro-empty-state">Todavía no se detectaron choferes comodines${normQ ? ' con esa búsqueda' : ' (se requieren varios días de historial cruzado)'}.</div>`
+            : list
+                .map((d) => {
+                  const idx = targets.length;
+                  targets.push({
+                    kind: 'pred-driver',
+                    choferNombre: d.choferNombre,
+                    choferLegajo: d.choferLegajo,
+                    codigoLinea: d.primaryLineCode
+                  });
+                  const linePills = d.linesBreakdown
+                    .slice(0, 6)
+                    .map(
+                      (l) =>
+                        `<span class="fleet-roster-line-pill pred-line-count-pill" style="background:${esc(deps.getLineColor?.(l.lineName) || '#C80000')}">${esc(l.lineName)} <em>${l.days}d</em></span>`
+                    )
+                    .join('');
+                  return `
+                    <div class="pro-entity-card">
+                      <div class="pro-entity-head">
+                        <div class="pro-row-top">
+                          <span class="pro-driver-title">${esc(d.choferNombre)}</span>
+                          ${d.choferLegajo ? `<span class="pro-leg-tag">Leg. ${esc(d.choferLegajo)}</span>` : ''}
+                        </div>
+                        <span class="pred-mini-tag is-comodin">${d.isComodin ? 'Multi-línea' : 'Comodín línea'} · ${d.comodinScore}%</span>
+                      </div>
+                      <div class="pro-entity-body">
+                        <div class="pro-row-top">
+                          <span class="pred-shift-pill is-${esc(d.shiftProfile.dominantShift)}">${esc(d.shiftProfile.shiftLabel)} ${d.shiftProfile.shiftConsistencyPct}%</span>
+                          <span class="pro-meta-chip">${d.daysWorked}d activos · ${d.carsCount} coches</span>
+                          <span class="pred-franco-badge ${francoLevelClass(d.francoTomorrow.probabilityPct)}">Franco mañ. ${d.francoTomorrow.probabilityPct}%</span>
+                        </div>
+                        <div class="pred-lines-pills-row">${linePills}</div>
+                        <div class="pro-row-bandera">${esc(d.comodinReason)}</div>
+                      </div>
+                      <div class="pro-entity-actions">
+                        <button type="button" class="pro-act-btn" data-pro-click="${idx}">Ficha 14d</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('');
+      } else {
+        const list = patterns.carComodines.filter((c) => {
+          if (!normQ) return true;
+          const linesStr = c.linesBreakdown.map((l) => l.lineName).join(' ');
+          return normSearch(`${c.coche} ${linesStr} ${c.todayChoferNombre}`).includes(normQ);
+        });
+        listHtml =
+          list.length === 0
+            ? `<div class="pro-empty-state">Todavía no se detectaron coches comodines${normQ ? ' con esa búsqueda' : ' (se identifican coches sin 2 choferes fijos que rotan entre líneas)'}.</div>`
+            : list
+                .map((c) => {
+                  const idx = targets.length;
+                  targets.push({ kind: 'pred-car', coche: c.coche, codigoLinea: c.todayLineCode || c.primaryLineCode });
+                  const linePills = c.linesBreakdown
+                    .slice(0, 6)
+                    .map(
+                      (l) =>
+                        `<span class="fleet-roster-line-pill pred-line-count-pill" style="background:${esc(deps.getLineColor?.(l.lineName) || '#C80000')}">${esc(l.lineName)} <em>${l.days}d</em></span>`
+                    )
+                    .join('');
+                  const top2Pct = Math.round((c.top2DriversShare || 0) * 100);
+                  return `
+                    <div class="pro-entity-card">
+                      <div class="pro-entity-head">
+                        <div class="pro-row-top">
+                          <span class="pro-car-num-lg">#${esc(c.coche)}</span>
+                          ${c.esAdaptado ? '<span class="adapted-icon-badge" title="Adaptado">♿</span>' : ''}
+                          ${c.enLineaAhora ? `<span class="pro-status-pill is-online">● En línea</span>` : ''}
+                        </div>
+                        <span class="pred-mini-tag is-comodin">Coche comodín · ${c.comodinScore}%</span>
+                      </div>
+                      <div class="pro-entity-body">
+                        <div class="pro-row-top">
+                          <span class="pro-meta-chip">${c.linesCount} ${c.linesCount === 1 ? 'línea' : 'líneas'} · ${c.daysActive}d</span>
+                          <span class="pro-meta-chip">${c.distinctDriversCount} choferes (top 2: ${top2Pct}%)</span>
+                        </div>
+                        <div class="pred-lines-pills-row">${linePills}</div>
+                        <div class="pro-row-bandera">${esc(c.comodinReason)}</div>
+                      </div>
+                      <div class="pro-entity-actions">
+                        <button type="button" class="pro-act-btn" data-pro-click="${idx}">Ficha 14d</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('');
+      }
+
+      bodySectionHtml = `
+        <div class="pro-kpi-strip">
+          <div class="pro-kpi-card is-crimson"><strong>${patterns.driverComodines.length}</strong><span>Chof. comodín</span></div>
+          <div class="pro-kpi-card is-ahead"><strong>${patterns.carComodines.length}</strong><span>Coches comodín</span></div>
+          <div class="pro-kpi-card is-ok"><strong>${patterns.carsList.filter((c) => c.fixedPair?.hasFixedPair).length}</strong><span>Pareja fija</span></div>
+        </div>
+        <div class="pro-toolbar">
+          <div class="pred-horizon-toggle" role="group" aria-label="Elegir tipo de comodines">
+            <button type="button" class="pred-horizon-btn ${!isCars ? 'active' : ''}" data-pred-ckind="choferes">Choferes comodines (${patterns.driverComodines.length})</button>
+            <button type="button" class="pred-horizon-btn ${isCars ? 'active' : ''}" data-pred-ckind="coches">Coches comodines (${patterns.carComodines.length})</button>
+          </div>
+          <input type="search" id="pro-pred-csearch" class="pro-input" placeholder="${isCars ? 'Buscar #coche o línea...' : 'Buscar chofer, legajo o línea...'}" value="${esc(modState.predComodinQuery)}" />
+        </div>
+        <div class="pro-list-wrap">${listHtml}</div>
+      `;
+    }
+
+    modState.clickItems = targets;
+    moduleBody.innerHTML = `${maturityBannerHtml}${subTabsHtml}${bodySectionHtml}`;
+
+    // Wire sub-tab switches
+    moduleBody.querySelectorAll('[data-pred-tab]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const nextTab = b.dataset.predTab;
+        if (nextTab === modState.predSubTab) return;
+        modState.predSubTab = nextTab;
+        if (nextTab === 'plan' && !modState.predModel) {
+          modState.loading = true;
+          renderActiveModule();
+          await loadPrediccionData();
+          modState.loading = false;
+        }
+        renderPrediccionPatrones();
       });
     });
-    moduleBody.querySelectorAll('[data-cruces-srv]').forEach((b) => {
-      b.addEventListener('click', () => {
-        modState.crucesService = b.dataset.crucesSrv;
-        renderCrucesPuntosPaso();
+
+    // Plan sub-tab events
+    moduleBody.querySelectorAll('[data-pred-horizon]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const nextH = b.dataset.predHorizon;
+        if (nextH === modState.predHorizon) return;
+        modState.predHorizon = nextH;
+        modState.loading = true;
+        renderActiveModule();
+        await loadPrediccionData({ forceLine: nextH === 'today-rest' });
+        modState.loading = false;
+        renderActiveModule();
       });
     });
-    moduleBody.querySelector('#pro-cruces-jump-now')?.addEventListener('click', () => {
-      moduleBody.querySelector('#pro-cruces-now-row')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    moduleBody.querySelector('#pro-pred-line')?.addEventListener('change', async (e) => {
+      modState.predCodLinea = Number(e.target.value);
+      modState.loading = true;
+      renderActiveModule();
+      await loadPrediccionData({ forceLine: true });
+      modState.loading = false;
+      renderActiveModule();
+    });
+
+    // Francos sub-tab events
+    moduleBody.querySelectorAll('[data-pred-fday]').forEach((b) => {
+      b.addEventListener('click', () => {
+        modState.predFrancoDay = b.dataset.predFday;
+        renderPrediccionPatrones();
+      });
+    });
+    moduleBody.querySelector('#pro-pred-fsearch')?.addEventListener('input', (e) => {
+      modState.predFrancoQuery = e.target.value;
+      renderPrediccionPatrones();
+      const inp = moduleBody.querySelector('#pro-pred-fsearch');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+    moduleBody.querySelector('#pro-pred-fline')?.addEventListener('change', (e) => {
+      modState.predFrancoLine = e.target.value;
+      renderPrediccionPatrones();
+    });
+    moduleBody.querySelectorAll('[data-pred-fonly]').forEach((b) => {
+      b.addEventListener('click', () => {
+        modState.predFrancoOnlyLikely = b.dataset.predFonly === '1';
+        renderPrediccionPatrones();
+      });
+    });
+    moduleBody.querySelectorAll('[data-pred-fshift]').forEach((b) => {
+      b.addEventListener('click', () => {
+        modState.predFrancoShift = b.dataset.predFshift;
+        renderPrediccionPatrones();
+      });
+    });
+
+    // Comodines sub-tab events
+    moduleBody.querySelectorAll('[data-pred-ckind]').forEach((b) => {
+      b.addEventListener('click', () => {
+        modState.predComodinKind = b.dataset.predCkind;
+        renderPrediccionPatrones();
+      });
+    });
+    moduleBody.querySelector('#pro-pred-csearch')?.addEventListener('input', (e) => {
+      modState.predComodinQuery = e.target.value;
+      renderPrediccionPatrones();
+      const inp = moduleBody.querySelector('#pro-pred-csearch');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
     });
   }
 
@@ -1467,15 +1638,22 @@ export function createProModulesController(deps) {
       lineas: deps.getLineas?.() || [],
       getLineColor: deps.getLineColor
     });
+    const patterns = getCachedPatterns();
+    const enriched = rows.map((r) => {
+      const pat = getEntityPatternSummary('coche', r.coche, patterns);
+      return { ...r, _pat: pat };
+    });
+    const comodinesCount = enriched.filter((r) => r._pat?.isComodin).length;
 
-    renderStatusSubtitle(`${kpi.total} coches (3d)`);
+    renderStatusSubtitle(`${kpi.total} coches (14d)`);
 
     const normQ = normSearch(modState.vehQuery);
-    let filtered = rows.filter((r) => {
+    let filtered = enriched.filter((r) => {
       if (modState.vehLine !== 'ALL' && String(r.codigoLinea) !== String(modState.vehLine)) return false;
       if (modState.vehStatus === 'online' && !r.enLineaAhora) return false;
       if (modState.vehStatus === 'today' && !r.vistoHoy) return false;
       if (modState.vehStatus === 'adapted' && !r.esAdaptado) return false;
+      if (modState.vehStatus === 'comodin' && !r._pat?.isComodin) return false;
       if (!normQ) return true;
       return normSearch(`${r.coche} ${r.lineName} ${r.choferNombre} ${r.bandera}`).includes(normQ);
     });
@@ -1498,10 +1676,15 @@ export function createProModulesController(deps) {
                 ? `<span class="pro-status-pill is-online">● En línea</span>`
                 : r.vistoHoy
                   ? `<span class="pro-status-pill is-today">Hoy</span>`
-                  : `<span class="pro-status-pill is-hist">Últ. 3d</span>`;
+                  : `<span class="pro-status-pill is-hist">Últ. 14d</span>`;
               const otherHtml = r.otherLines.length
                 ? `<span class="pro-meta-chip">+ ${esc(r.otherLines.join(', '))}</span>`
                 : '';
+              const patBadge = r._pat?.isComodin
+                ? `<span class="pred-mini-tag is-comodin" title="${esc(r._pat.comodinReason || '')}">Comodín</span>`
+                : r._pat?.fixedPair?.hasFixedPair
+                  ? `<span class="pred-mini-tag is-fixed-pair" title="${esc(r._pat.comodinReason || '')}">Pareja fija</span>`
+                  : '';
               const isFav = deps.isFavCar?.(r.coche);
               return `
                 <div class="pro-entity-card">
@@ -1511,6 +1694,7 @@ export function createProModulesController(deps) {
                       <span class="fleet-roster-line-pill" style="background:${esc(r.lineColor)}">${esc(r.lineName)}</span>
                       ${r.esAdaptado ? '<span class="adapted-icon-badge" title="Adaptado">♿</span>' : ''}
                       ${statusPill}
+                      ${patBadge}
                       ${otherHtml}
                     </div>
                     ${r.desvioRaw ? `<span class="pro-desvio-badge is-${esc(r.desvioStatus)}">${esc(r.desvioRaw)}</span>` : ''}
@@ -1521,7 +1705,7 @@ export function createProModulesController(deps) {
                   </div>
                   <div class="pro-entity-actions">
                     ${r.lat != null && r.lng != null ? `<button type="button" class="pro-act-btn is-primary" data-pro-act="map" data-pro-click="${idx}">Ver en mapa</button>` : ''}
-                    <button type="button" class="pro-act-btn" data-pro-act="profile" data-pro-click="${idx}">Ficha 3d</button>
+                    <button type="button" class="pro-act-btn" data-pro-act="profile" data-pro-click="${idx}">Ficha 14d</button>
                     <button type="button" class="pro-act-btn ${isFav ? 'is-fav' : ''}" data-pro-act="fav-car" data-pro-click="${idx}">${isFav ? '★ Siguiendo' : '☆ Seguir'}</button>
                   </div>
                 </div>
@@ -1533,10 +1717,10 @@ export function createProModulesController(deps) {
 
     moduleBody.innerHTML = `
       <div class="pro-kpi-strip">
-        <div class="pro-kpi-card"><strong>${kpi.total}</strong><span>Total 3d</span></div>
+        <div class="pro-kpi-card"><strong>${kpi.total}</strong><span>Total 14d</span></div>
         <div class="pro-kpi-card is-crimson"><strong>${kpi.online}</strong><span>En línea</span></div>
         <div class="pro-kpi-card is-ok"><strong>${kpi.seenToday}</strong><span>Hoy</span></div>
-        <div class="pro-kpi-card is-ahead"><strong>${kpi.adapted}</strong><span>♿ Adapt.</span></div>
+        <div class="pro-kpi-card is-ahead"><strong>${comodinesCount}</strong><span>Comodines</span></div>
       </div>
       <div class="pro-toolbar">
         <div class="pro-toolbar-row">
@@ -1548,6 +1732,7 @@ export function createProModulesController(deps) {
             ['all', `Todos (${kpi.total})`],
             ['online', `En línea (${kpi.online})`],
             ['today', `Hoy (${kpi.seenToday})`],
+            ['comodin', `Comodines (${comodinesCount})`],
             ['adapted', `♿ Adaptados (${kpi.adapted})`]
           ]
             .map(
@@ -1597,14 +1782,25 @@ export function createProModulesController(deps) {
       lineas: deps.getLineas?.() || [],
       getLineColor: deps.getLineColor
     });
+    const patterns = getCachedPatterns();
+    const enriched = rows.map((r) => {
+      const pat = getEntityPatternSummary('chofer', r.choferLegajo || r.choferNombre, patterns);
+      return { ...r, _pat: pat };
+    });
+    const comodinesCount = enriched.filter((r) => r._pat?.isComodin || r._pat?.isLineComodin).length;
+    const francoMañCount = enriched.filter((r) => (r._pat?.francoTomorrow?.probabilityPct || 0) >= 52).length;
 
-    renderStatusSubtitle(`${kpi.total} choferes (3d)`);
+    renderStatusSubtitle(`${kpi.total} choferes (14d)`);
 
     const normQ = normSearch(modState.perQuery);
-    let filtered = rows.filter((r) => {
+    let filtered = enriched.filter((r) => {
       if (modState.perLine !== 'ALL' && String(r.codigoLinea) !== String(modState.perLine)) return false;
       if (modState.perStatus === 'online' && !r.enLineaAhora) return false;
       if (modState.perStatus === 'today' && !r.vistoHoy) return false;
+      if (modState.perStatus === 'manana' && r._pat?.shiftProfile?.dominantShift !== 'manana') return false;
+      if (modState.perStatus === 'tarde' && r._pat?.shiftProfile?.dominantShift !== 'tarde') return false;
+      if (modState.perStatus === 'comodin' && !r._pat?.isComodin && !r._pat?.isLineComodin) return false;
+      if (modState.perStatus === 'franco' && (r._pat?.francoTomorrow?.probabilityPct || 0) < 52) return false;
       if (!normQ) return true;
       return normSearch(`${r.choferNombre} ${r.choferLegajo} ${r.coche} ${r.lineName}`).includes(normQ);
     });
@@ -1627,7 +1823,19 @@ export function createProModulesController(deps) {
                 ? `<span class="pro-status-pill is-online">● Conduciendo</span>`
                 : r.vistoHoy
                   ? `<span class="pro-status-pill is-today">Hoy</span>`
-                  : `<span class="pro-status-pill is-hist">Últ. 3d</span>`;
+                  : `<span class="pro-status-pill is-hist">Últ. 14d</span>`;
+              const shiftPill = r._pat?.shiftProfile
+                ? `<span class="pred-shift-pill is-${esc(r._pat.shiftProfile.dominantShift)}">${esc(r._pat.shiftProfile.shiftLabel)} ${r._pat.shiftProfile.shiftConsistencyPct}%</span>`
+                : '';
+              const comodinPill = r._pat?.isComodin
+                ? `<span class="pred-mini-tag is-comodin">Comodín</span>`
+                : r._pat?.isLineComodin
+                  ? `<span class="pred-mini-tag is-comodin">Com. línea</span>`
+                  : '';
+              const francoPill =
+                (r._pat?.francoTomorrow?.probabilityPct || 0) >= 55
+                  ? `<span class="pred-franco-badge ${francoLevelClass(r._pat.francoTomorrow.probabilityPct)}">Franco mañ. ${r._pat.francoTomorrow.probabilityPct}%</span>`
+                  : '';
               const isFav = deps.isFavDriver?.(r.choferNombre);
               return `
                 <div class="pro-entity-card">
@@ -1642,6 +1850,9 @@ export function createProModulesController(deps) {
                     <div class="pro-row-top">
                       <span class="fleet-roster-line-pill" style="background:${esc(r.lineColor)}">${esc(r.lineName)}</span>
                       ${r.coche ? `<span class="pro-car-num-sm">#${esc(r.coche)}</span>` : ''}
+                      ${shiftPill}
+                      ${comodinPill}
+                      ${francoPill}
                       ${r.serviceNumber ? `<span class="pro-meta-chip">Srv ${r.serviceNumber}${r.turnoIndex ? ` · T${r.turnoIndex}` : ''}</span>` : ''}
                       ${r.desvioRaw ? `<span class="pro-desvio-badge is-${esc(r.desvioStatus)}">${esc(r.desvioRaw)}</span>` : ''}
                     </div>
@@ -1649,7 +1860,7 @@ export function createProModulesController(deps) {
                   </div>
                   <div class="pro-entity-actions">
                     ${r.lat != null && r.lng != null ? `<button type="button" class="pro-act-btn is-primary" data-pro-act="map" data-pro-click="${idx}">Ver en mapa</button>` : ''}
-                    <button type="button" class="pro-act-btn" data-pro-act="profile" data-pro-click="${idx}">Ficha 3d</button>
+                    <button type="button" class="pro-act-btn" data-pro-act="profile" data-pro-click="${idx}">Ficha 14d</button>
                     <button type="button" class="pro-act-btn ${isFav ? 'is-fav' : ''}" data-pro-act="fav-driver" data-pro-click="${idx}">${isFav ? '★ Siguiendo' : '☆ Seguir'}</button>
                   </div>
                 </div>
@@ -1661,9 +1872,10 @@ export function createProModulesController(deps) {
 
     moduleBody.innerHTML = `
       <div class="pro-kpi-strip">
-        <div class="pro-kpi-card"><strong>${kpi.total}</strong><span>Choferes 3d</span></div>
+        <div class="pro-kpi-card"><strong>${kpi.total}</strong><span>Choferes 14d</span></div>
         <div class="pro-kpi-card is-crimson"><strong>${kpi.online}</strong><span>En línea</span></div>
         <div class="pro-kpi-card is-ok"><strong>${kpi.seenToday}</strong><span>Hoy</span></div>
+        <div class="pro-kpi-card is-ahead"><strong>${comodinesCount}</strong><span>Comodines</span></div>
       </div>
       <div class="pro-toolbar">
         <div class="pro-toolbar-row">
@@ -1674,7 +1886,11 @@ export function createProModulesController(deps) {
           ${[
             ['all', `Todos (${kpi.total})`],
             ['online', `Conduciendo (${kpi.online})`],
-            ['today', `Hoy (${kpi.seenToday})`]
+            ['today', `Hoy (${kpi.seenToday})`],
+            ['manana', 'Mañana'],
+            ['tarde', 'Tarde'],
+            ['comodin', `Comodines (${comodinesCount})`],
+            ['franco', `Prob. franco (${francoMañCount})`]
           ]
             .map(
               ([k, lbl]) =>
@@ -1787,7 +2003,7 @@ export function createProModulesController(deps) {
 
     try {
       await refreshSharedData({ force: false });
-      if (kind === 'cruces') await loadCrucesData({ forceLine: false });
+      if (kind === 'prediccion') await loadPrediccionData({ forceLine: false });
     } finally {
       modState.loading = false;
       if (modState.activeModule === kind) {
@@ -1805,8 +2021,8 @@ export function createProModulesController(deps) {
       const savedScroll = moduleBody?.scrollTop || 0;
       try {
         await refreshSharedData({ force: true });
-        if (modState.activeModule === 'cruces' && modState.crucesDayOffset === 0) {
-          await loadCrucesData({ forceLine: false });
+        if (modState.activeModule === 'prediccion' && modState.predSubTab === 'plan' && modState.predHorizon === 'today-rest') {
+          await loadPrediccionData({ forceLine: false });
         }
         if (modState.activeModule) {
           renderActiveModule();
@@ -1832,6 +2048,25 @@ export function createProModulesController(deps) {
       return;
     }
 
+    if (item.kind === 'pred-driver') {
+      deps.openProfile?.({
+        type: 'chofer',
+        choferNombre: item.choferNombre,
+        choferLegajo: item.choferLegajo,
+        codigoLinea: item.codigoLinea
+      });
+      return;
+    }
+
+    if (item.kind === 'pred-car') {
+      deps.openProfile?.({
+        type: 'coche',
+        coche: item.coche,
+        codigoLinea: item.codigoLinea
+      });
+      return;
+    }
+
     if (item.kind === 'live-bus' || (act === 'map' && (item.kind === 'vehicle' || item.kind === 'driver'))) {
       const r = item.row;
       closeProModule({ focusMap: true });
@@ -1849,30 +2084,6 @@ export function createProModulesController(deps) {
         desvioSec: r.desvioSec,
         enLineaAhora: r.enLineaAhora
       });
-      return;
-    }
-
-    if (item.kind === 'cruce') {
-      const r = item.row;
-      if (!r.coche && !r.choferNombre) return;
-      if (r.enLineaAhora && r.lat != null && r.lng != null) {
-        closeProModule({ focusMap: true });
-        deps.focusUnitOnMap?.({
-          codigoLinea: r.codigoLinea,
-          coche: r.coche,
-          choferNombre: r.choferNombre,
-          choferLegajo: r.choferLegajo,
-          esAdaptado: r.esAdaptado,
-          lat: r.lat,
-          lng: r.lng,
-          bandera: r.bandera,
-          desvioRaw: r.desvioRaw,
-          desvioSec: r.desvioSec,
-          enLineaAhora: true
-        });
-      } else if (r.coche) {
-        deps.openProfile?.({ type: 'coche', coche: r.coche, codigoLinea: r.codigoLinea });
-      }
       return;
     }
 
@@ -1921,7 +2132,7 @@ export function createProModulesController(deps) {
     renderActiveModule();
     try {
       await refreshSharedData({ force: true });
-      if (modState.activeModule === 'cruces') await loadCrucesData({ forceLine: true });
+      if (modState.activeModule === 'prediccion') await loadPrediccionData({ forceLine: true });
     } finally {
       modState.loading = false;
       renderActiveModule();
@@ -1951,7 +2162,7 @@ export function createProModulesController(deps) {
       if (dest === 'mapa') {
         setDrawerOpen(false);
         closeProModule({ focusMap: true });
-      } else if (dest === 'estado' || dest === 'cruces' || dest === 'vehiculos' || dest === 'personas' || dest === 'sabana' || dest === 'eventos') {
+      } else if (dest === 'estado' || dest === 'prediccion' || dest === 'vehiculos' || dest === 'personas' || dest === 'sabana' || dest === 'eventos') {
         openProModule(dest);
       } else if (dest === 'cercanas') {
         setDrawerOpen(false);

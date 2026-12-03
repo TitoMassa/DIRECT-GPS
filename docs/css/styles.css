@@ -8001,8 +8001,7 @@ body:not(.pro-module-open) .direct-map-fab,
   color: var(--info);
 }
 
-.pro-toolbar,
-.pro-cruces-controls {
+.pro-toolbar {
   background: var(--surface-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -8323,129 +8322,633 @@ body:not(.pro-module-open) .direct-map-fab,
   flex-shrink: 0;
 }
 
-/* Cruces de puntos de paso Table */
-.pro-table-head {
-  display: grid;
-  grid-template-columns: 92px 1fr 72px;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-}
-
-.pro-table-head span:last-child {
-  text-align: right;
-}
-
-.pro-cruce-row {
-  width: 100%;
-  text-align: left;
-  display: grid;
-  grid-template-columns: 92px 1fr 72px;
+/* Predicción y patrones (14 días) */
+.pred-maturity-bar {
+  display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
   background: var(--surface-0);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  font-size: 12px;
+  color: var(--text-2);
   box-shadow: var(--shadow-sm);
 }
 
-.pro-cruce-row.is-now {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.pred-maturity-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--warn);
 }
 
-.pro-cruce-row.is-past {
-  opacity: 0.78;
+.pred-maturity-bar.is-alta .pred-maturity-dot {
+  background: var(--ok);
 }
 
-.pro-cruce-col-time {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.pred-maturity-bar.is-media .pred-maturity-dot {
+  background: var(--info);
+}
+
+.pred-maturity-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.pred-maturity-counts {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
-.pro-cruce-prog {
-  font-size: 15px;
+.pred-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.pred-subtab-btn {
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 8px 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-2);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.16s var(--ease), color 0.16s var(--ease);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pred-subtab-btn.active {
+  background: var(--brand-crimson);
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.pred-horizon-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.pred-horizon-btn {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pred-horizon-btn.active {
+  border-color: var(--brand-crimson);
+  background: var(--accent-soft);
+  color: var(--brand-crimson);
+}
+
+.pred-day-summary-box {
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pred-holiday-pill {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.pred-service-card {
+  background: var(--surface-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.pred-service-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.pred-service-title {
+  font-size: 14px;
   font-weight: 800;
   color: var(--text-1);
 }
 
-.pro-cruce-est {
+.pred-service-turns {
+  margin-left: auto;
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--text-2);
+  color: var(--text-3);
 }
 
-.pro-cruce-col-mid {
-  min-width: 0;
+.pred-service-body {
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
 }
 
-.pro-cruce-meta-top {
+.pred-handover-sep {
   display: flex;
   align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--info);
+  font-variant-numeric: tabular-nums;
+}
+
+.pred-handover-sep::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.pred-turno-slot {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+}
+
+.pred-turno-slot.is-en_linea {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.pred-turno-slot.is-predicho {
+  border-left: 3px solid var(--brand-crimson);
+}
+
+.pred-turno-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
-.pro-cruce-unit {
+.pred-turno-tag {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text-1);
+}
+
+.pred-turno-hours {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  margin-right: auto;
+}
+
+.pred-turno-main {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
-.pro-cruce-unit.is-empty {
+.pred-turno-driver-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.pred-driver-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-1);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pred-driver-btn:hover {
+  text-decoration: underline;
+}
+
+.pred-driver-empty {
   font-size: 12px;
   color: var(--text-3);
   font-style: italic;
 }
 
-.pro-cruce-driver {
-  font-size: 12px;
-  font-weight: 700;
+.pred-car-chip {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-0);
   color: var(--text-1);
-  overflow-wrap: anywhere;
-}
-
-.pro-cruce-col-desv {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.pro-phase-pill {
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
 
-.pro-phase-pill.is-now {
-  background: var(--accent);
-  color: #ffffff;
+.pred-car-pct {
+  color: var(--text-3);
+  font-weight: 700;
+  font-size: 11px;
 }
 
-.pro-phase-pill.is-upcoming {
+.pred-prob-pill {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.pred-prob-pill.is-high {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pred-prob-pill.is-med {
   background: var(--info-soft);
   color: var(--info);
 }
 
-.pro-phase-pill.is-past {
+.pred-prob-pill.is-low {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pred-prob-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
   background: var(--surface-2);
+  overflow: hidden;
+}
+
+.pred-prob-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+}
+
+.pred-prob-fill.is-high {
+  background: var(--ok);
+}
+
+.pred-prob-fill.is-med {
+  background: var(--info);
+}
+
+.pred-prob-fill.is-low {
+  background: var(--warn);
+}
+
+.pred-franco-alert {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--warn-soft);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text-1);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.pred-reasons-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pred-reason-chip {
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pred-alts-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.pred-alts-lbl {
+  font-size: 11px;
+  font-weight: 600;
   color: var(--text-3);
 }
 
-.pro-phase-pill.is-sched {
+.pred-alt-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-0);
+  color: var(--text-2);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.pred-alt-chip strong {
+  color: var(--text-1);
+}
+
+.pred-franco-badge {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.pred-franco-badge.is-franco-high {
+  background: var(--late-soft);
+  color: var(--late);
+}
+
+.pred-franco-badge.is-franco-med {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pred-franco-badge.is-franco-low {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pred-shift-pill {
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pred-shift-pill.is-manana {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pred-shift-pill.is-tarde {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.pred-shift-pill.is-cortado,
+.pred-shift-pill.is-noche {
   background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.pred-mini-tag {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.pred-mini-tag.is-comodin {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pred-mini-tag.is-fixed-pair {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pred-cal-strip {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.pred-cal-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 1px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.pred-cal-dow {
+  font-size: 8.5px;
+  font-weight: 700;
+  opacity: 0.82;
+}
+
+.pred-cal-day {
+  font-size: 9.5px;
+  font-weight: 800;
+}
+
+.pred-cal-cell.is-worked {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.pred-cal-cell.is-off {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+.pred-cal-cell.is-nodata {
+  background: var(--surface-2);
+  color: var(--text-3);
+  border: 1px dashed var(--border);
+}
+
+.pred-cal-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.pred-cal-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pred-leg-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.pred-leg-dot.is-worked {
+  background: var(--ok);
+}
+
+.pred-leg-dot.is-off {
+  background: var(--warn);
+}
+
+.pred-leg-dot.is-nodata {
+  background: var(--surface-3);
+  border: 1px dashed var(--border-strong);
+}
+
+.pred-lines-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pred-line-count-pill em {
+  font-style: normal;
+  opacity: 0.88;
+  font-weight: 600;
+  margin-left: 2px;
+}
+
+.pred-section-block {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pred-section-title {
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  padding: 0 2px;
+}
+
+.pred-line-francos-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pred-franco-mini-row {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-0);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+}
+
+.pred-franco-mini-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pred-franco-mini-copy strong {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-1);
+}
+
+.pred-franco-mini-copy span {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+/* Ficha 14d Pattern Summary Card */
+.profile-pattern-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.profile-pattern-pills,
+.profile-pattern-francos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.profile-pattern-line {
+  font-size: 12.5px;
+  color: var(--text-1);
+  line-height: 1.35;
+}
+
+.profile-pattern-reason {
+  font-size: 11.5px;
   color: var(--text-2);
 }
 
@@ -8838,12 +9341,21 @@ body:not(.pro-module-open) .direct-map-fab,
     text-overflow: ellipsis;
   }
 
-  .pro-table-head,
-  .pro-cruce-row {
-    grid-template-columns: 78px minmax(0, 1fr) auto;
-    gap: 6px;
-    padding-left: 10px;
-    padding-right: 10px;
+  .pred-subtab-btn {
+    font-size: 11.5px;
+    padding: 7px 4px;
+  }
+
+  .pred-cal-strip {
+    gap: 2px;
+  }
+
+  .pred-cal-dow {
+    font-size: 7.5px;
+  }
+
+  .pred-cal-day {
+    font-size: 8.5px;
   }
 
   .pro-desvio-badge {

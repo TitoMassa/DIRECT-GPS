@@ -1,6 +1,7 @@
 import { getLineColor } from './config.js';
 import { formatDistance, formatBlocks, getApiBase } from './api.js';
 import { formatSecHHMM } from './predictor.js';
+import { analyzeFleetPatterns, getEntityPatternSummary } from './pattern-engine.js';
 import {
   getScheduleTimePrecision,
   setScheduleTimePrecision,
@@ -1000,7 +1001,7 @@ export function createUiExtras(ctx) {
       const liveTxt = profile.liveNow
         ? `● En línea ahora (${profile.liveNow.descripcionLinea || ''})`
         : profile.lines.length > 0
-          ? `${profile.subtitle && !profile.subtitle.startsWith('Unidad ') && profile.subtitle !== 'Chofer registrado' ? `${profile.subtitle} · ` : ''}Líneas 3d: ${profile.lines.join(', ')}`
+          ? `${profile.subtitle && !profile.subtitle.startsWith('Unidad ') && profile.subtitle !== 'Chofer registrado' ? `${profile.subtitle} · ` : ''}Líneas 14d: ${profile.lines.join(', ')}`
           : profile.subtitle;
       profileSub.textContent = liveTxt;
     }
@@ -1010,6 +1011,100 @@ export function createUiExtras(ctx) {
       btnProfileFav.textContent = isFav ? '★ Favorito' : '☆ Seguir';
     }
     syncProfileLiveNotifBtn();
+
+    // Compute 14-day behavioral patterns summary for this Coche or Chofer
+    let patternHtml = '';
+    try {
+      const lineasList = state.catalogo?.lineByCode ? Array.from(state.catalogo.lineByCode.values()) : [];
+      const patterns = analyzeFleetPatterns({
+        bundleData: bundle,
+        liveUnits,
+        lineas: lineasList
+      });
+      const pat =
+        getEntityPatternSummary(type, id, patterns) ||
+        getEntityPatternSummary(type, profile.id, patterns) ||
+        (type === 'chofer' ? getEntityPatternSummary(type, profile.title, patterns) : null);
+
+      const renderMiniCal = (cal) => {
+        if (!Array.isArray(cal) || cal.length === 0) return '';
+        const cells = cal
+          .map((c) => {
+            const dd = String(c.dayKey || '').slice(8, 10);
+            const cls = c.status === 'worked' ? 'is-worked' : c.status === 'off' ? 'is-off' : 'is-nodata';
+            const tip =
+              c.status === 'worked'
+                ? `${c.dowShort} ${dd}: ${c.lineName || 'Activo'}${c.coche ? ` #${c.coche}` : ''}`
+                : c.status === 'off'
+                  ? `${c.dowShort} ${dd}: Franco / sin actividad`
+                  : `${c.dowShort} ${dd}: Sin datos`;
+            return `<span class="pred-cal-cell ${cls}" title="${esc(tip)}"><span class="pred-cal-dow">${esc(String(c.dowShort || '').slice(0, 1))}</span><span class="pred-cal-day">${esc(dd)}</span></span>`;
+          })
+          .join('');
+        return `<div class="pred-cal-strip" role="img" aria-label="Actividad de los últimos 14 días">${cells}</div>`;
+      };
+
+      if (pat && type === 'chofer') {
+        const roleTag = pat.isComodin
+          ? `<span class="pred-mini-tag is-comodin">Chofer comodín multi-línea (${pat.comodinScore}%)</span>`
+          : pat.isLineComodin
+            ? `<span class="pred-mini-tag is-comodin">Comodín de línea (${pat.comodinScore}%)</span>`
+            : `<span class="pred-mini-tag is-fixed-pair">Titular habitual · ${esc(pat.primaryLineName)}</span>`;
+        const shiftTag = `<span class="pred-shift-pill is-${esc(pat.shiftProfile.dominantShift)}">Turno ${esc(pat.shiftProfile.shiftLabel)} (${pat.shiftProfile.shiftConsistencyPct}%)</span>`;
+        const partner =
+          pat.shiftProfile.dominantShift === 'tarde' && pat.usualRelieves?.[0]
+            ? `Suele relevar a <strong>${esc(pat.usualRelieves[0].choferNombre)}</strong> (${pat.usualRelieves[0].sharePct}%)`
+            : pat.usualRelievers?.[0]
+              ? `Suele relevarlo <strong>${esc(pat.usualRelievers[0].choferNombre)}</strong> (${pat.usualRelievers[0].sharePct}%)`
+              : pat.usualRelieves?.[0]
+                ? `Suele relevar a <strong>${esc(pat.usualRelieves[0].choferNombre)}</strong> (${pat.usualRelieves[0].sharePct}%)`
+                : '';
+        const srvPatLabel = pat.servicePattern?.label ? esc(pat.servicePattern.label) : '';
+        const fToday = pat.francoToday;
+        const fTom = pat.francoTomorrow;
+        const fClass = (pct) => (pct >= 70 ? 'is-franco-high' : pct >= 50 ? 'is-franco-med' : 'is-franco-low');
+        patternHtml = `
+          <div class="profile-section profile-pattern-card">
+            <div class="profile-section-title">Patrones detectados (14 días · ${pat.daysWorked}d trabajados)</div>
+            <div class="profile-pattern-pills">
+              ${roleTag}
+              ${shiftTag}
+              ${srvPatLabel ? `<span class="pro-meta-chip">${srvPatLabel}</span>` : ''}
+            </div>
+            ${partner ? `<div class="profile-pattern-line">${partner}</div>` : ''}
+            <div class="profile-pattern-francos">
+              <span class="pred-franco-badge ${fClass(fToday.probabilityPct)}">Franco hoy: ${pat.workedToday ? '0% (trabajó)' : `${fToday.probabilityPct}%`}</span>
+              <span class="pred-franco-badge ${fClass(fTom.probabilityPct)}">Franco mañana: ${fTom.probabilityPct}%</span>
+            </div>
+            ${fTom.reasons?.[0] ? `<div class="profile-pattern-reason">${esc(fTom.reasons[0])}</div>` : ''}
+            ${renderMiniCal(pat.calendar14d)}
+          </div>
+        `;
+      } else if (pat && type === 'coche') {
+        const roleTag = pat.isComodin
+          ? `<span class="pred-mini-tag is-comodin">Coche comodín (${pat.comodinScore}%)</span>`
+          : pat.fixedPair?.hasFixedPair
+            ? `<span class="pred-mini-tag is-fixed-pair">Pareja titular fija (${pat.fixedPair.pairCoveragePct}%)</span>`
+            : `<span class="pro-meta-chip">Habitual ${esc(pat.primaryLineName)}</span>`;
+        const pairLine = pat.fixedPair?.hasFixedPair
+          ? `Mañana: <strong>${esc(pat.fixedPair.manana?.choferNombre || '—')}</strong> · Tarde: <strong>${esc(pat.fixedPair.tarde?.choferNombre || '—')}</strong>`
+          : esc(pat.comodinReason || '');
+        patternHtml = `
+          <div class="profile-section profile-pattern-card">
+            <div class="profile-section-title">Patrones detectados (14 días · ${pat.daysActive}d activo)</div>
+            <div class="profile-pattern-pills">
+              ${roleTag}
+              <span class="pro-meta-chip">${pat.linesCount} ${pat.linesCount === 1 ? 'línea' : 'líneas'} · ${pat.distinctDriversCount} choferes</span>
+              <span class="pro-meta-chip">Top 2 chof.: ${Math.round((pat.top2DriversShare || 0) * 100)}%</span>
+            </div>
+            ${pairLine ? `<div class="profile-pattern-line">${pairLine}</div>` : ''}
+            ${renderMiniCal(pat.calendar14d)}
+          </div>
+        `;
+      }
+    } catch {
+      // Non-fatal pattern summary fallback
+    }
 
     const linesHtml = profile.lines
       .map(
@@ -1022,7 +1117,7 @@ export function createUiExtras(ctx) {
       profile.companions.length > 0
         ? `
           <div class="profile-section">
-            <div class="profile-section-title">${type === 'coche' ? 'Choferes en los últimos 3 días' : 'Coches manejados en los últimos 3 días'}</div>
+            <div class="profile-section-title">${type === 'coche' ? 'Choferes en los últimos 14 días' : 'Coches manejados en los últimos 14 días'}</div>
             <div class="profile-chips">
               ${profile.companions
                 .slice(0, 12)
@@ -1114,7 +1209,7 @@ export function createUiExtras(ctx) {
             </div>
           </div>
         `
-        : `<div class="fleet-roster-empty">Aún no hay observaciones históricas en los últimos 3 días para esta unidad.</div>`;
+        : `<div class="fleet-roster-empty">Aún no hay observaciones históricas en los últimos 14 días para esta unidad.</div>`;
 
     const lp = profile.lastPosition;
     const lpHasCoords =
@@ -1170,6 +1265,7 @@ export function createUiExtras(ctx) {
     profileBody.innerHTML = `
       ${statusBannerHtml}
       ${linesHtml ? `<div class="profile-lines-row">${linesHtml}</div>` : ''}
+      ${patternHtml}
       ${companionsHtml}
       ${daysHtml}
     `;
@@ -1225,7 +1321,7 @@ export function createUiExtras(ctx) {
       if (!rendered) return;
       profileModal.classList.remove('hidden');
 
-      // If no days matched in the memory snapshot, silently refresh the 7-day bundle once and re-render if still open
+      // If no days matched in the memory snapshot, silently refresh the 14-day bundle once and re-render if still open
       if (rendered.days.length === 0 && typeof api?.getOfflineBundleCached === 'function') {
         try {
           const fresh = await api.getOfflineBundleCached({ maxAgeMs: 60000, force: true });
@@ -1243,8 +1339,8 @@ export function createUiExtras(ctx) {
     // Memory bundle not hydrated yet (e.g. cold boot or IndexedDB cache hit): open modal with loading state and hydrate immediately!
     const fallbackTitle = type === 'coche' ? `Coche #${String(id || '').trim()}` : String(meta.label || id || '').trim();
     if (profileTitle) profileTitle.textContent = fallbackTitle;
-    if (profileSub) profileSub.textContent = 'Sincronizando historial de 3 días…';
-    profileBody.innerHTML = `<div class="fleet-roster-empty">Cargando historial completo de 3 días…</div>`;
+    if (profileSub) profileSub.textContent = 'Sincronizando historial de 14 días…';
+    profileBody.innerHTML = `<div class="fleet-roster-empty">Cargando historial completo de 14 días…</div>`;
     profileModal.classList.remove('hidden');
 
     let loadedBundle = null;
@@ -2327,7 +2423,7 @@ export function createUiExtras(ctx) {
     diagEl.innerHTML = `
       ${nativeRows}
       <div class="diag-row"><span>Servidor Worker</span><strong class="mono">${health?.ok ? `v${esc(health.version || '?')} · Online` : 'Sin conexión'}</strong></div>
-      <div class="diag-row"><span>Retención historial</span><strong>${health?.autoFleetScan?.retentionDays || 3} días</strong></div>
+      <div class="diag-row"><span>Retención historial</span><strong>${health?.autoFleetScan?.retentionDays || 14} días</strong></div>
       <div class="diag-row"><span>Escáner horarios</span><strong>${esc(schedWin)}</strong></div>
       <div class="diag-row"><span>Almacenamiento offline</span><strong class="mono">${esc(storageTxt)}</strong></div>
     `;

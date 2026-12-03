@@ -2,7 +2,7 @@
   "id": "/DIRECT-GPS/",
   "name": "Direct · Corrientes",
   "short_name": "Direct",
-  "description": "Direct: seguimiento satelital en tiempo real, estado actual de flota, cruces de puntos de paso, sábana horaria, vehículos y choferes de Corrientes Capital.",
+  "description": "Direct: seguimiento satelital en tiempo real, estado actual de flota, predicción inteligente de servicios y francos (14 días), sábana horaria, vehículos y choferes de Corrientes Capital.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -20,8 +20,10 @@ const MIME_TYPES = {
 };
 
 const FLEET_STORE_FILE = path.join(__dirname, '.cache', 'fleet-memory.json');
-const ROSTER_RETENTION_DAYS = 3;
+const ROSTER_RETENTION_DAYS = 14;
 const ROSTER_RETENTION_MS = ROSTER_RETENTION_DAYS * 86400 * 1000;
+const TRIP_ASSIGNMENTS_RETENTION_DAYS = 3;
+const TRIP_ASSIGNMENTS_RETENTION_MS = TRIP_ASSIGNMENTS_RETENTION_DAYS * 86400 * 1000;
 const BG_SCAN_INTERVAL_MIN = 5;
 const BG_SCAN_BATCH_SIZE = 18;
 const BG_SCAN_CONCURRENCY = 3;
@@ -328,8 +330,8 @@ function scheduleFleetStoreSave() {
     fleetSaveTimer = null;
     try {
       const nowMs = Date.now();
-      const cutoffTrips = nowMs - ROSTER_RETENTION_MS;
-      const cutoffUnits = nowMs - ROSTER_RETENTION_MS;
+      const cutoffTrips = nowMs - TRIP_ASSIGNMENTS_RETENTION_MS;
+      const cutoffUnits = nowMs - TRIP_ASSIGNMENTS_RETENTION_MS;
       const cutoffRoster = nowMs - ROSTER_RETENTION_MS;
       for (const [k, v] of Object.entries(fleetStore.trips)) {
         if ((v.updatedAt || 0) < cutoffTrips) delete fleetStore.trips[k];
